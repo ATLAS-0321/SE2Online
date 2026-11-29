@@ -11,21 +11,21 @@ using Y51_SE2Online.Core;
 
 namespace Y51_SE2Online.KeenNetcode;
 
-/// <summary>With VSync off, a joined game shows split-second jitter of its own character and ship (ship pulled in or the
-/// cockpit missing for a frame); with VSync on it is smooth. Until that is fixed at its source, VSync is held on while
-/// SE2 Online is loaded: the display settings the game creates at start and every change from the options menu are
-/// given VSync before they reach the render. The options menu shows VSync only as "On (Forced ON by SE2 Online)" with
-/// its selector disabled; the saved setting is left as it is.
-/// -y51online:vsync:free leaves VSync to the options menu.</summary>
+/// <summary>Historically held VSync on to mask split-second character and ship jitter on joined clients (ship pulled in
+/// or cockpit missing for a frame). The root cause (stuck <c>SystemSettings.AllowIncompleteFrames</c> on network
+/// clients without an in-process server) is now fixed in <see cref="ClientRenderFlags"/>, so VSync is left to the
+/// user's options menu by default.
+/// -y51online:vsync:force re-enables forced VSync as a fallback; -y51online:vsync:free remains accepted as a no-op.</summary>
 internal static class ForceVSync
 {
 	private const string Label = "On (Forced ON by SE2 Online)";
-	private static readonly bool Free = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "vsync:free");
+	private static readonly bool Forced = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "vsync:force")
+		&& !MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "vsync:free");
 	private static int _logged;
 
 	public static void Install(Harmony harmony)
 	{
-		if (Free || Dedicated.DedicatedRuntime.Headless) return;
+		if (!Forced || Dedicated.DedicatedRuntime.Headless) return;
 		var system = typeof(Keen.VRage.Render.Contracts.RenderSystem);
 		harmony.Patch(AccessTools.Method(system, nameof(Keen.VRage.Render.Contracts.RenderSystem.SetDisplaySettings)), prefix: new HarmonyMethod(typeof(ForceVSync), nameof(SettingsPrefix)));
 		harmony.Patch(AccessTools.Method(system, nameof(Keen.VRage.Render.Contracts.RenderSystem.SetFacadeDisplaySettings)), prefix: new HarmonyMethod(typeof(ForceVSync), nameof(SettingsPrefix)));
@@ -56,6 +56,6 @@ internal static class ForceVSync
 		if (settings.VSync == VSyncMode.VSync) return;
 		settings.VSync = VSyncMode.VSync;
 		if (System.Threading.Interlocked.Exchange(ref _logged, 1) == 0)
-			GameLog.Instance.Info("display: VSync held on while SE2 Online is loaded (multiplayer jitter with VSync off); -y51online:vsync:free turns this off");
+			GameLog.Instance.Info("display: VSync held on by launch option (-y51online:vsync:force)");
 	}
 }
