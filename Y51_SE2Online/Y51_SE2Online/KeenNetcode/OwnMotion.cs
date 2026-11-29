@@ -296,6 +296,14 @@ internal static class OwnMotion
 	private static bool Seated(Entity character)
 		=> character.TryGet<CharacterMovementComponent>()?.CurrentMovementState == CharacterMovementState.Sitting || character.AsInterface<ISeatable>()?.CurrentSeat != null;
 
+	// The ship a seated character's seat is on (its top grid), when that is a dynamic body: the frame it stands up in.
+	private static Entity? SeatGridOf(Entity character)
+	{
+		Entity? grid = character.AsInterface<ISeatable>()?.CurrentSeat?.Entity;
+		for (int depth = 0; grid?.TryGet<HierarchyComponent>()?.Parent is { } up && depth < 16; depth++) grid = up;
+		return grid != null && !EngineCodec.IsDead(grid) && grid.Data.Has<DynamicTag>() ? grid : null;
+	}
+
 	private static bool Alive(Entity character) => !EngineCodec.IsDead(character) && character.TryGet<CharacterLifeComponent>()?.IsAlive == true;
 
 	/// <summary>Client session thread, after each update (one simulation tick).</summary>
@@ -363,6 +371,15 @@ internal static class OwnMotion
 				Correction.Reset();
 				StateCheck.Reset();
 				OwnStatePrediction.Reset();
+				_pendingResync = null;
+				// A resync that comes while this game still has the character seated (the server saw it stand up first) is
+				// kept for a second: dropped, the character stayed where this game's own stand-up put it, 3-4 m from the
+				// server's in a moving ship (the server sends a resync once). Applied below when it stands up.
+				if (!drive && own != null)
+				{
+					_pendingResync = pose;
+					_pendingResyncMs = MpClock.NowMs();
+				}
 				if (drive)
 				{
 					Rebase(own!, pose, ids, $"the server moved this character (epoch {_epoch})");
@@ -382,6 +399,15 @@ internal static class OwnMotion
 			_deckWas = null;
 			MotionSmoothing.Deck = null;
 			return;
+		}
+		if (_pendingResync is { } waiting)
+		{
+			_pendingResync = null;
+			if (waiting.Epoch == _epoch && now - _pendingResyncMs <= 1000)
+			{
+				Rebase(own!, waiting, ids, $"the server moved this character (epoch {_epoch}; the resync came while seated, applied {now - _pendingResyncMs} ms later)");
+				if (waiting.State is byte resynced && _serverStates && OwnStatePrediction.Differs(own!, resynced)) OwnStatePrediction.Take(own!, resynced, "resync");
+			}
 		}
 		_ownEntity = own;
 		_own = own!.DEntity;
@@ -690,6 +716,9 @@ internal static class OwnMotion
 	private static long _deckWasFrame;
 	private static Vector3 _carried;
 	private static bool _carriedValid;
+	// A resync that came while this game had the character seated, and when (ms).
+	private static OwnPose? _pendingResync;
+	private static long _pendingResyncMs;
 	private static WorldTransform _deckWasAt;
 	internal static long DeckCarried;
 	internal static double DeckCarryMax;
@@ -845,6 +874,8 @@ internal static class OwnMotion
 		public bool Held, Driving, Sprint, Boost, BoostHeld, Holding, ResyncHeld;
 		public int HeldTicks;
 		public Frozen? Frozen;
+		// The moving ship whose seat the character sits in: its frame when it stands up (Resync).
+		public Entity? SeatGrid;
 		public byte Expected;
 		public uint AppliedSeq;
 		public long Resyncs, LogMs, ResyncMs, RealMs, RealSeen, HeldSinceMs;
@@ -924,6 +955,9 @@ internal static class OwnMotion
 		var teleported = new HashSet<Entity>();
 		while (TeleportedQueue.TryDequeue(out var entity)) teleported.Add(entity);
 		var driven = new HashSet<DEntity>();
+		// Held frames kept at the end of this tick: every driven character, and one that just left a seat, whose ship was put
+		// in HeldFrames for its resync (it is not driven until its first input; KeepOnly(driven) dropped that ship at once).
+		var keepFrames = new HashSet<DEntity>();
 		var toggles = new HashSet<DEntity>();
 		var online = new HashSet<ushort>();
 		foreach (var (clientId, character) in players)
@@ -941,6 +975,7 @@ internal static class OwnMotion
 				player.Character = character;
 				player.Held = false;
 				player.Driving = false;
+				player.SeatGrid = null;
 				Resync(host, clientId, player, character, ids, now, "a new body");
 				continue;
 			}
@@ -948,12 +983,15 @@ internal static class OwnMotion
 			{
 				if (player.Driving) StopDriving(player, character);
 				player.Held = true;
+				player.SeatGrid = SeatGridOf(character) ?? player.SeatGrid;
 				continue;
 			}
 			if (player.Held)
 			{
 				player.Held = false;
-				Resync(host, clientId, player, character, ids, now, "left a seat");
+				Resync(host, clientId, player, character, ids, now, "left a seat", player.SeatGrid);
+				player.SeatGrid = null;
+				keepFrames.Add(character.DEntity);
 				continue;
 			}
 			if (teleported.Contains(character))
@@ -1004,7 +1042,7 @@ internal static class OwnMotion
 				lock (player.Gate) waiting = !player.Inputs.HasNext;
 				if (waiting && now - player.HeldSinceMs < ResyncHoldMs)
 				{
-					Hold(character);
+					Hold(character, player.Frozen);
 					driven.Add(character.DEntity);
 					if (player.Toggles) toggles.Add(character.DEntity);
 					continue;
@@ -1077,7 +1115,8 @@ internal static class OwnMotion
 		foreach (var gone in Players.Keys)
 			if (!online.Contains(gone)) Players.TryRemove(gone, out _);
 		// Held frames of players who left (or stopped being driven) would keep their ships' entities.
-		lock (HeldFrames) HeldFrames.KeepOnly(driven);
+		keepFrames.UnionWith(driven);
+		lock (HeldFrames) HeldFrames.KeepOnly(keepFrames);
 		_drivenServer = driven;
 		_togglesServer = toggles;
 	}
@@ -1139,11 +1178,12 @@ internal static class OwnMotion
 		}
 	}
 
-	private static Frozen Freeze(Entity character)
+	// <paramref name="fallback"/>: the frame when nothing is under the feet or moves it yet (the ship of the seat just left).
+	private static Frozen Freeze(Entity character, Entity? fallback = null)
 	{
 		var at = character.Data.GetWorldTransform();
 		character.Data.TryGet<RigidBodyData>(out var body);
-		var parent = Parent(character);
+		var parent = Parent(character) ?? fallback;
 		if (parent == null || EngineCodec.IsDead(parent)) return new Frozen(null, at, body.LinearVelocity, body.AngularVelocity);
 		var frame = parent.Data.GetWorldTransform();
 		// Relative to the deck's own motion at the character's point: thawed on a deck that changed speed meanwhile (a 0.6 s
@@ -1185,12 +1225,15 @@ internal static class OwnMotion
 		if (MotionTrace.Recording) MotionTrace.Own(character, "thaw", at, Vector3.Zero);
 	}
 
-	// One tick standing still in time: no input, no momentum, and the boost charge (game time) waits too.
-	private static void Hold(Entity character)
+	// One tick standing still in time: no input, no momentum, and the boost charge (game time) waits too. Held relative to
+	// a ship (<paramref name="frozen"/> has a parent), it keeps the ship's motion at its point: still on the deck, not left
+	// behind in space while the ship flies on.
+	private static void Hold(Entity character, Frozen? frozen = null)
 	{
 		character.Data.Set(new ControlData());
 		character.Data.Set(new AngularControlData());
-		character.Data.Set(new RigidBodyData(Vector3.Zero, Vector3.Zero));
+		var deck = frozen?.Parent is { } ship && !EngineCodec.IsDead(ship) ? PointVelocity(ship, character.Data.GetWorldTransform().Position) : Vector3.Zero;
+		character.Data.Set(new RigidBodyData(deck, Vector3.Zero));
 		if (character.TryGet<ServerJetpackBoostComponent>() is { BoostState: CharacterBoostState.Charging } boost)
 		{
 			var tick = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 60);
@@ -1259,7 +1302,11 @@ internal static class OwnMotion
 	}
 
 	/// <summary>The server's pose wins: the player's game jumps there and inputs sent before it are ignored (new epoch).</summary>
-	private static void Resync(HostSession host, ushort clientId, Player player, Entity character, SessionIds ids, long now, string why)
+	// <paramref name="seatGrid"/>: out of a seat in a moving ship. The ship stays the frame, as after a step (FrameHold): the
+	// pose goes out relative to it, so the player's game puts the character on its own copy of the ship (a playout behind
+	// the server's), and the hold keeps it there. Without it the character was held still in space while the ship flew on,
+	// metres behind its seat by the first input, more with speed.
+	private static void Resync(HostSession host, ushort clientId, Player player, Entity character, SessionIds ids, long now, string why, Entity? seatGrid = null)
 	{
 		ushort epoch;
 		lock (player.Gate)
@@ -1270,7 +1317,12 @@ internal static class OwnMotion
 			player.Holding = false;
 		}
 		player.SkipsToAsk = 0;
-		lock (HeldFrames) HeldFrames.Forget(character.DEntity);
+		if (seatGrid != null && EngineCodec.IsDead(seatGrid)) seatGrid = null;
+		lock (HeldFrames)
+		{
+			if (seatGrid != null) HeldFrames.Choose(character.DEntity, seatGrid, e => !EngineCodec.IsDead(e));
+			else HeldFrames.Forget(character.DEntity);
+		}
 		player.AppliedSeq = 0;
 		player.Resyncs++;
 		player.ResyncMs = now;
@@ -1278,11 +1330,11 @@ internal static class OwnMotion
 		player.ResyncHeld = !ResyncHoldOff;
 		if (player.ResyncHeld)
 		{
-			player.Frozen = Freeze(character);
+			player.Frozen = Freeze(character, seatGrid);
 			player.HeldSinceMs = now;
-			Hold(character);
+			Hold(character, player.Frozen);
 		}
-		GameLog.Instance.Info($"own motion: ClientId {clientId}: {why}; resync (epoch {epoch})");
+		GameLog.Instance.Info($"own motion: ClientId {clientId}: {why}; resync (epoch {epoch}){(seatGrid != null ? " in its ship's frame" : "")}");
 	}
 
 	/// <summary>The rig and logs: whether the server moves a player's character from their inputs, and how its inputs fared.</summary>
