@@ -130,9 +130,11 @@ internal static partial class ServerAccess
 		var who = IdentityOf(sender);
 		if (target == null) return false;
 		var interactor = AccessTools.Field(type, "interactor");
-		bool ownBody = interactor == null || Field<SkipOnReplicationFail<Entity>>(story, "interactor").Value is { } body
+		Entity body = interactor != null ? Field<SkipOnReplicationFail<Entity>>(story, "interactor").Value : null;
+		bool ownBody = interactor == null || body != null
 			&& body.TryGet<CharacterLifeComponent>() is { IsAlive: true } && TeamPermissions.OwnerOf(body) == (long)who;
-		if ((long)who != 0 && ownBody && MayUse(null, who, target, basicUse: true, useKey: use.Key)) return false;
+		bool inReach = body == null || HasClient(sender, "bypass.requests") || !TooFar(body, target, slackMeters: 2.0f);
+		if ((long)who != 0 && ownBody && inReach && MayUse(null, who, target, basicUse: true, useKey: use.Key)) return false;
 		if (AccessTools.Field(type, "slotIndex") is { } slot) slot.SetValue(story, -1);
 		else if (AccessTools.Field(type, "toolbarIndex") is { } toolbar) toolbar.SetValue(story, -1);
 		else interactor?.SetValue(story, new SkipOnReplicationFail<Entity>(target));
@@ -166,8 +168,10 @@ internal static partial class ServerAccess
 		}
 		catch (Exception ex)
 		{
-			GameLog.Instance.WarnOnce("toolbar-check-failed", $"access: could not find the toolbar a story names ({ex.GetType().Name}: {ex.Message}); allowed");
-			return false;
+			Refused++;
+			GameLog.Instance.WarnOnce("toolbar-check-failed", $"access: could not find the toolbar a story names ({ex.GetType().Name}: {ex.Message}); refused");
+			story = new CancelledStory("toolbar access check failed");
+			return true;
 		}
 		if (block == null) return false;
 		var who = IdentityOf(sender);
@@ -200,6 +204,9 @@ internal static partial class ServerAccess
 		{
 			long now = MpClock.NowMs();
 			if (_lastAutosave.TryGetValue(caller, out long last) && now - last < AutosaveEveryMs) return $"an autosave {(now - last) / 1000} s after the last one it asked for (one per {AutosaveEveryMs / 60_000} min)";
+			if (_lastAutosave.Count > 64)
+				foreach (var (id, at) in _lastAutosave)
+					if (now - at >= AutosaveEveryMs) _lastAutosave.TryRemove(id, out _);
 			_lastAutosave[caller] = now;
 			return null;
 		}
@@ -255,9 +262,9 @@ internal static partial class ServerAccess
 		return false;
 	}
 
-	private static bool TooFar(Entity interactor, Entity interacted)
+	private static bool TooFar(Entity interactor, Entity interacted, float slackMeters = 0f)
 	{
-		float max = Singleton<DefinitionManager>.Instance.GetConfiguration<InteractionConfiguration>().MaxInteractionDistance;
+		float max = Singleton<DefinitionManager>.Instance.GetConfiguration<InteractionConfiguration>().MaxInteractionDistance + slackMeters;
 		var (a, b, extension) = InteractionBoundsEstimator.GetInteractionData(interactor, interacted, includeInteractorBounds: true, includeInteractedBounds: true);
 		return Vector3D.DistanceSquared(in a, in b) > (double)((max + extension) * (max + extension));
 	}
