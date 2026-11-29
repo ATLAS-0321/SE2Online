@@ -37,12 +37,16 @@ public readonly record struct OwnInput(Vector3 Movement, Vector3 Rotation, bool 
 public static class OwnInputs
 {
 	public const int Redundancy = 6, InputSize = 25, HeaderSize = 8;
+	// After the inputs, under the reference model: the server time of the picture the player's game showed while it worked
+	// out the newest input (its playback clock, 100 ns ticks); the server moves the character as that picture has it when
+	// its frame switches. 0: not sent.
+	public const int ShownSize = 8;
 	public const byte TogglesFlag = 0x80, PaceFlag = 0x40;
 
-	public static byte[] Encode(ushort epoch, uint newest, IReadOnlyList<OwnInput> newestFirst, bool toggles = true, bool paced = false)
+	public static byte[] Encode(ushort epoch, uint newest, IReadOnlyList<OwnInput> newestFirst, bool toggles = true, bool paced = false, long shownAt = 0)
 	{
 		int count = Math.Min(newestFirst.Count, Redundancy);
-		var w = new WireWriter(HeaderSize + count * InputSize).U8((byte)SyncMsg.OwnMotion).U16(epoch).U32(newest).U8((byte)count);
+		var w = new WireWriter(HeaderSize + count * InputSize + (shownAt != 0 ? ShownSize : 0)).U8((byte)SyncMsg.OwnMotion).U16(epoch).U32(newest).U8((byte)count);
 		for (int i = 0; i < count; i++)
 		{
 			var input = newestFirst[i];
@@ -50,18 +54,20 @@ public static class OwnInputs
 				w.I32(BitConverter.SingleToInt32Bits(f));
 			w.U8((byte)((input.Jump ? 1 : 0) | (input.Sprint ? 2 : 0) | (input.Boost ? 4 : 0) | ((int)(input.Toggles & OwnToggles.All) << 3) | (toggles ? TogglesFlag : 0) | (paced ? PaceFlag : 0)));
 		}
+		if (shownAt != 0) w.I64(shownAt);
 		return w.ToArray();
 	}
 
 	/// <summary>Null when <paramref name="d"/> is not a whole input message.</summary>
-	public static (ushort Epoch, uint Newest, OwnInput[] NewestFirst, bool Toggles, bool Paced)? Decode(ReadOnlySpan<byte> d)
+	public static (ushort Epoch, uint Newest, OwnInput[] NewestFirst, bool Toggles, bool Paced, long ShownAt)? Decode(ReadOnlySpan<byte> d)
 	{
 		if (d.Length < HeaderSize || d[0] != (byte)SyncMsg.OwnMotion) return null;
 		var r = new WireReader(d.Slice(1));
 		ushort epoch = r.U16();
 		uint newest = r.U32();
 		int count = r.U8();
-		if (count > Redundancy || d.Length != HeaderSize + count * InputSize) return null;
+		int extra = d.Length - (HeaderSize + count * InputSize);
+		if (count > Redundancy || (extra != 0 && extra != ShownSize)) return null;
 		var inputs = new OwnInput[count];
 		bool toggles = false, paced = false;
 		for (int i = 0; i < count; i++)
@@ -73,7 +79,8 @@ public static class OwnInputs
 			toggles |= (flags & TogglesFlag) != 0;
 			paced |= (flags & PaceFlag) != 0;
 		}
-		return (epoch, newest, inputs, toggles, paced);
+		long shownAt = extra == ShownSize ? r.I64() : 0;
+		return (epoch, newest, inputs, toggles, paced, shownAt);
 		static float F(ref WireReader r) => BitConverter.Int32BitsToSingle(r.I32());
 	}
 }

@@ -330,6 +330,8 @@ internal static class OwnMotion
 			while (OwnMotionInbox.Poses.TryDequeue(out _)) { }
 			_serverParentWas = 0;
 			_clientDropSeq = 0;
+			_exitFromSeq = 0;
+			_exitUntilSeq = 0;
 		}
 		if (!ClientEnabled || client == null)
 		{
@@ -425,7 +427,11 @@ internal static class OwnMotion
 			bool atRest = ownControl.Movement == Vector3.Zero && !_jumpPending && RelativeSpeed(own, ownBody) < 0.3f;
 			// Aiming a placement turns the mouse, which would leave only the 0.5 deg band: placing uses the steady 2 deg one.
 			Correction.FlyingSpeed = Flying(own) ? RelativeSpeed(own, ownBody) : 0;
-			if (RefModel) AdoptServerFrame(own!, a, ids);
+			if (RefModel)
+			{
+				AdoptServerExit(own!, a);
+				AdoptServerFrame(own!, a, ids);
+			}
 			switch (Correction.Measure(a.Seq, a.Parent, a.Position, a.Velocity, a.Rotation, standing: atRest, steady: ownControl.Rotation == Vector3.Zero || SyncEngine.BuildGhosts.LocalPlacing, onDeck: !DeckVelocityOff && OnMovingDeck(own)))
 			{
 			case OwnCorrection.Outcome.Rebase:
@@ -527,7 +533,7 @@ internal static class OwnMotion
 		_ownAt = own.Data.GetWorldTransform().Position;
 		Recent.Insert(0, input);
 		if (Recent.Count > OwnInputs.Redundancy) Recent.RemoveAt(Recent.Count - 1);
-		client.SendOwnInputs(OwnInputs.Encode(_epoch, _seq, Recent, toggles: !OwnStatePrediction.Off, paced: !TickPaceOff && !OwnStatePrediction.Off));
+		client.SendOwnInputs(OwnInputs.Encode(_epoch, _seq, Recent, toggles: !OwnStatePrediction.Off, paced: !TickPaceOff && !OwnStatePrediction.Off, shownAt: RefModel ? MotionSmoothing.ShownServerTime : 0));
 		if (MotionTrace.Recording)
 		{
 			_inputsThisSecond++;
@@ -842,6 +848,11 @@ internal static class OwnMotion
 	// The reference model (ReferenceFrame) runs on both sides alike: a server only lets in games with its own plugin version.
 	// -y51online:refmodel:off goes back to the rule above (set it on the server and in the player's game, as gridframe:off).
 	private static readonly bool RefModel = !System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "refmodel:off");
+	// Server, while PoseOf works out a frame: how many seconds behind the player's picture was for the input (0: unknown),
+	// and the ship a switch there came into or left (ShiftToPicture).
+	[System.ThreadStatic] private static float _pictureLag;
+	[System.ThreadStatic] private static Entity? _shiftShip;
+	[System.ThreadStatic] private static bool _shiftEnter;
 	private static readonly FrameHold<DEntity, Entity> HeldFrames = new();
 
 	private static (uint Id, WorldTransform? Frame) FrameOf(Entity character, SessionIds ids)
@@ -901,23 +912,56 @@ internal static class OwnMotion
 			var zone = ground ? ShipZone.Outside : ZoneOf(held, at);
 			if (zone == ShipZone.Box)
 			{
+				EndExitWait(ids.IsServer, character.DEntity);
 				return held;
 			}
 			// The way out: switching the dampers off in the margin (outside the box) lets the ship go, as leaving the margin
 			// does (a ship someone else flies away). Only the switch, not dampers that are off: drifting over the box's edge with
-			// them off would flip the frame at each crossing. Inside the box nothing lets it go.
-			if (zone == ShipZone.Margin && !switchedOff)
+			// them off would flip the frame at each crossing. Inside the box nothing lets it go. The exit waits while the
+			// character, here or in the player's picture, is still within the ship as it really is (moved into that picture it
+			// would go into the hull): the server judges when, this game takes it from the ack (AdoptServerExit). Dampers on
+			// again or back in the box call it off.
+			if (zone == ShipZone.Margin)
 			{
-				return held;
+				bool waiting;
+				if (ids.IsServer)
+				{
+					if (switchedOff) ServerExitWaits.Add(character.DEntity);
+					else if (dampersOn) ServerExitWaits.Remove(character.DEntity);
+					waiting = ServerExitWaits.Contains(character.DEntity);
+				}
+				else
+				{
+					if (switchedOff)
+					{
+						_exitFromSeq = _seq + 1;
+						_exitUntilSeq = uint.MaxValue;
+					}
+					else if (dampersOn && _exitUntilSeq == uint.MaxValue) _exitUntilSeq = _seq + 1;
+					waiting = _exitFromSeq != 0 && _exitUntilSeq == uint.MaxValue;
+				}
+				if (!waiting || !ids.IsServer || ExitWaitsForPicture(character, held, at)) return held;
+				ServerExitWaits.Remove(character.DEntity);
 			}
+			else EndExitWait(ids.IsServer, character.DEntity);
 			lock (HeldFrames) HeldFrames.Forget(character.DEntity);
 			if (!ids.IsServer) _clientDropSeq = _seq + 1;
+			else
+			{
+				_shiftShip = held;
+				_shiftEnter = false;
+			}
 		}
-		// Coming into a box is the server's to judge (this game takes it from the server's ack, AdoptServerFrame); not on fixed
-		// ground.
-		if (ids.IsServer && !ground && BoxAround(ids.Session, at) is { } ship)
+		// Coming into a box is the server's to judge (this game takes it from the server's ack, AdoptServerFrame): the box as
+		// the player's game showed it (its picture _pictureLag seconds behind), or the box where the ship really is, a little
+		// wider at speed (in front of a fast ship the real one comes first: an invisible wall before the hull the player
+		// sees). Not in the tick a ship was let go, nor on fixed ground.
+		Entity? ship = ids.IsServer && held == null && !ground ? BoxAround(ids.Session, at, _pictureLag) ?? BoxAround(ids.Session, at, 0, character) : null;
+		if (ship != null)
 		{
 			lock (HeldFrames) HeldFrames.Set(character.DEntity, ship);
+			_shiftShip = ship;
+			_shiftEnter = true;
 			return ship;
 		}
 		return null;
@@ -1008,15 +1052,32 @@ internal static class OwnMotion
 	}
 
 	// The moving (dynamic) top-level grid whose box holds the point; of several, the one with the most blocks (the ship,
-	// not a small one parked in its hangar), alike on both sides.
-	private static Entity? BoxAround(Session session, Vector3D at)
+	// not a small one parked in its hangar), alike on both sides. <paramref name="lag"/>: each box as the player's game
+	// showed it that many seconds ago (0: as it is now); <paramref name="body"/>: each box as it is now, a little wider at
+	// speed (ShipReach), against that character's whole body (BodyPoints).
+	private static Entity? BoxAround(Session session, Vector3D at, float lag = 0, Entity? body = null)
 	{
 		Entity? best = null;
 		int most = -1;
+		bool picture = lag > 0 && lag <= MaxPictureLagS;
+		var points = body != null ? BodyPoints(body, at) : null;
 		foreach (Entity grid in session.GetEntitiesOfType<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>())
 		{
 			if (EngineCodec.IsDead(grid) || !grid.Data.Has<DynamicTag>() || grid.TryGet<HierarchyComponent>()?.Parent != null) continue;
-			if (BoundingBoxData.TryGetWorldOriented(grid.Data) is not { } box || !box.Contains(in at)) continue;
+			if (BoundingBoxData.TryGetWorldOriented(grid.Data) is not { } box) continue;
+			bool inside = false;
+			if (points != null)
+			{
+				var wide = box.Inflate(ShipReach(grid));
+				foreach (var p in points)
+					if (wide.Contains(in p)) { inside = true; break; }
+			}
+			else
+			{
+				var point = picture ? (grid.Data.GetWorldTransform() * WorldTransform.GetRelativeTransform(new WorldTransform(at), RewoundFrame(grid, lag))).Position : at;
+				inside = box.Contains(in point);
+			}
+			if (!inside) continue;
 			int blocks = grid.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() is { } cube ? cube.CubeBlockStorage.CubeBlockCount : 0;
 			if (blocks > most)
 			{
@@ -1025,6 +1086,151 @@ internal static class OwnMotion
 			}
 		}
 		return best;
+	}
+
+	// The player's game shows a moving ship a playback behind the server (0.15-0.23 s) and switches the frame there, so its
+	// character stepped by the ship's flight in that time at every switch (5.5-6 m at 100 km/h). The server moves its own
+	// character as the player's picture has it instead: coming into a box, to the place the player had in the ship it saw;
+	// leaving, to where the player saw the ship. The player's game makes no step; others see the character move once by
+	// that flight. Not for a picture over half a second old, not on leaving if that put the character inside the box, and
+	// not for less than a centimetre (a ship at rest).
+	private const float MaxPictureLagS = 0.5f;
+
+	// The player's game is one tick further than the picture time it sends (measured at each switch).
+	private const double ShownLagExtraMs = 1000.0 / 60;
+
+	// The lag of the player's picture for an input it sent (NaN: no picture time for it, or none from the server yet).
+	private static double ShownLagMs(Player player, uint seq)
+	{
+		long shown = 0;
+		lock (player.Gate)
+		{
+			int k = (int)(seq % (uint)player.ShownSeq.Length);
+			if (player.ShownSeq[k] == seq) shown = player.ShownAt[k];
+		}
+		long serverNow = global::Y51_SE2Online.Engine.CorpseMotion.LatestServerTime.Ticks;
+		return shown == 0 || serverNow == 0 ? double.NaN : (serverNow - shown) / (double)TimeSpan.TicksPerMillisecond;
+	}
+
+	// A ship as it was <paramref name="lag"/> seconds ago: rewound with its velocity and spin about its centre of mass (as
+	// MotionSmoothing carries a sample forward).
+	private static WorldTransform RewoundFrame(Entity ship, float lag)
+	{
+		var now = ship.Data.GetWorldTransform();
+		if (!ship.Data.TryGet<RigidBodyData>(out var body)) return now;
+		var com = ship.Data.TryGet<RigidBodyMassProperties>(out var mass) ? (Vector3D)mass.CenterOfMass : Vector3D.Zero;
+		var centre = WorldTransform.Transform(in com, in now) - (Vector3D)(body.LinearVelocity * lag);
+		var shown = now;
+		float spin = body.AngularVelocity.Length();
+		if (spin > 1e-4f) shown.Orientation = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(body.AngularVelocity / spin, -spin * lag) * now.Orientation);
+		shown.Position = centre - WorldTransform.TransformDirection(com, shown);
+		return shown;
+	}
+
+	private static void ShiftToPicture(Entity character, Entity ship, bool enter, float lag)
+	{
+		if (lag <= 0 || lag > MaxPictureLagS || EngineCodec.IsDead(ship)) return;
+		var now = ship.Data.GetWorldTransform();
+		var shown = RewoundFrame(ship, lag);
+		var at = character.Data.GetWorldTransform();
+		var (from, to) = enter ? (shown, now) : (now, shown);
+		var put = to * WorldTransform.GetRelativeTransform(at, from);
+		if ((put.Position - at.Position).LengthSquared() < 1e-4 || !enter && ZoneOf(ship, put.Position) == ShipZone.Box) return;
+		character.Data.TryGet<RigidBodyData>(out var body);
+		var v = WorldTransform.TransformDirection(WorldTransform.TransformDirectionInv(body.LinearVelocity, from), to);
+		var w = WorldTransform.TransformDirection(WorldTransform.TransformDirectionInv(body.AngularVelocity, from), to);
+		character.Data.SetWorldTransform(put);
+		character.Data.Set(new RigidBodyData(v, w));
+		if (!SoftSyncOff && character.Data.TryGet<SoftTransform>(out var soft))
+		{
+			soft.Value = put;
+			character.Data.Set(soft);
+		}
+		GameLog.Instance.Info(FormattableString.Invariant($"own motion: frame (server): moved the character {(put.Position - at.Position).Length():0.00} m to the player's picture ({lag * 1000:0} ms behind; it {(enter ? "came into a ship's box" : "left a ship")})"));
+	}
+
+	// How much wider than its box a ship as it really is takes a character in, tested against the character's whole body
+	// (BodyPoints): nothing at rest; at speed half a metre and two ticks of its flight, at most 3 m (a ship ramming a
+	// character at 100 km/h moves 0.46 m a tick: its hull met the body before the point at the feet came in, and the
+	// server's physics gave the character the ship's speed while the player's game still braked against space). The exit
+	// waits until the body is out of that and ExitRoom more.
+	private const double ReachBodyM = 0.5, ReachTicksS = 2.0 / 60, MaxReachM = 3.0, ExitRoom = 0.25;
+
+	private static double ShipReach(Entity ship)
+	{
+		if (!ship.Data.TryGet<RigidBodyData>(out var body)) return 0.0;
+		double speed = body.LinearVelocity.Length();
+		return speed < 0.05 ? 0.0 : Math.Min(MaxReachM, ReachBodyM + ReachTicksS * speed);
+	}
+
+	// A character's body as points: the corners of its own box, and its position (the point at its feet).
+	private static Vector3D[] BodyPoints(Entity character, Vector3D at)
+	{
+		if (!character.Data.TryGet<BoundingBoxData>(out var data)) return new[] { at };
+		var box = data.BoundingBox;
+		var wt = character.Data.GetWorldTransform();
+		var centre = (Vector3D)box.Center;
+		var half = box.HalfExtents;
+		var points = new Vector3D[9];
+		for (int i = 0; i < 8; i++)
+		{
+			var corner = centre + new Vector3D((i & 1) != 0 ? half.X : -half.X, (i & 2) != 0 ? half.Y : -half.Y, (i & 4) != 0 ? half.Z : -half.Z);
+			points[i] = WorldTransform.Transform(in corner, in wt);
+		}
+		points[8] = at;
+		return points;
+	}
+
+	// Server: characters whose dampers asked for the exit in the margin, while it waits (ReferenceFrame).
+	private static readonly HashSet<DEntity> ServerExitWaits = new();
+
+	private static void EndExitWait(bool server, DEntity character)
+	{
+		if (server) ServerExitWaits.Remove(character);
+		else
+		{
+			_exitFromSeq = 0;
+			_exitUntilSeq = 0;
+		}
+	}
+
+	// Server: whether the character, here or as the player's game shows it (moved into that picture, as ShiftToPicture would
+	// on the exit), is still within the ship as it really is, with the reach and ExitRoom: any part of its body (BodyPoints),
+	// as coming in is judged.
+	private static bool ExitWaitsForPicture(Entity character, Entity ship, Vector3D at)
+	{
+		if (BoundingBoxData.TryGetWorldOriented(ship.Data) is not { } box) return false;
+		var room = box.Inflate(ShipReach(ship) + ExitRoom);
+		var points = BodyPoints(character, at);
+		foreach (var p in points)
+			if (room.Contains(in p)) return true;
+		float lag = _pictureLag;
+		if (lag <= 0 || lag > MaxPictureLagS) return false;
+		var real = ship.Data.GetWorldTransform();
+		var picture = RewoundFrame(ship, lag);
+		foreach (var p in points)
+		{
+			var shown = (picture * WorldTransform.GetRelativeTransform(new WorldTransform(p), real)).Position;
+			if (room.Contains(in shown)) return true;
+		}
+		return false;
+	}
+
+	// This game: the exit its dampers asked for in the margin goes when the server lets the ship go (an ack for an input from
+	// the switch on, before dampers on called it off, names space), while this game still holds the ship.
+	private static uint _exitFromSeq, _exitUntilSeq;
+
+	private static void AdoptServerExit(Entity own, in OwnPose ack)
+	{
+		if (_exitFromSeq == 0 || ack.Parent != 0 || ack.Seq < _exitFromSeq || ack.Seq >= _exitUntilSeq) return;
+		Entity? ship;
+		lock (HeldFrames) ship = HeldFrames.Peek(own.DEntity);
+		_exitFromSeq = 0;
+		_exitUntilSeq = 0;
+		if (ship == null) return;
+		lock (HeldFrames) HeldFrames.Forget(own.DEntity);
+		_clientDropSeq = _seq + 1;
+		GameLog.Instance.Info($"own motion: frame (this game): space taken from the server's ack for input {ack.Seq} (it let the ship go there: dampers switched off in the margin)");
 	}
 
 	private static WorldTransform ToWorld(in OwnPose pose, SessionIds ids, out Entity? parent)
@@ -1060,6 +1266,9 @@ internal static class OwnMotion
 		public long Resyncs, LogMs, ResyncMs, RealMs, RealSeen, HeldSinceMs;
 		public int DepthPeak, SkipsToAsk;
 		public readonly SkipAsker Asker = new();
+		// The picture time (the server time its game showed, 100 ns ticks) each recent input was worked out with (under Gate).
+		public readonly uint[] ShownSeq = new uint[64];
+		public readonly long[] ShownAt = new long[64];
 	}
 
 	private static readonly bool DrainOff = System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "drain:off");
@@ -1105,6 +1314,12 @@ internal static class OwnMotion
 			player.LastInputMs = now;
 			player.Toggles |= inputs.Toggles;
 			player.Paced |= inputs.Paced && !TickPaceOff;
+			if (inputs.ShownAt != 0)
+			{
+				int k = (int)(inputs.Newest % (uint)player.ShownSeq.Length);
+				player.ShownSeq[k] = inputs.Newest;
+				player.ShownAt[k] = inputs.ShownAt;
+			}
 			for (int i = inputs.NewestFirst.Length - 1; i >= 0; i--) player.Inputs.Offer(inputs.Newest - (uint)i, inputs.NewestFirst[i]);
 		}
 	}
@@ -1234,7 +1449,9 @@ internal static class OwnMotion
 			}
 			if (player.AppliedSeq != 0)
 			{
-				var pose = PoseOf(character, player.AppliedSeq, player.Epoch, ids, player.Toggles);
+				// How far behind the player's picture was for this input: a frame switch now moves the character as it saw it.
+				double lagMs = RefModel ? ShownLagMs(player, player.AppliedSeq) : double.NaN;
+				var pose = PoseOf(character, player.AppliedSeq, player.Epoch, ids, player.Toggles, double.IsNaN(lagMs) ? 0f : (float)((lagMs + ShownLagExtraMs) / 1000.0));
 				if (pose.State is byte after && OwnState.ForcedBy(player.Expected, after, player.BoostHeld)) pose = pose with { State = (byte)(after | OwnState.Forced) };
 				// Skips ride one per ack; a lost ack loses its skip, and the queue asks again later.
 				if (player.SkipsToAsk > 0 && pose.State is byte asked)
@@ -1500,12 +1717,22 @@ internal static class OwnMotion
 		Apply(player, character, default);
 	}
 
-	private static OwnPose PoseOf(Entity character, uint seq, ushort epoch, SessionIds ids, bool state)
+	// <paramref name="pictureLag"/>: how many seconds behind the player's game showed the world for this input; a frame
+	// switch now moves the character as that picture has it (ShiftToPicture). 0: unknown, no move.
+	private static OwnPose PoseOf(Entity character, uint seq, ushort epoch, SessionIds ids, bool state, float pictureLag = 0)
 	{
+		_pictureLag = pictureLag;
+		_shiftShip = null;
+		var (parentId, frame) = FrameOf(character, ids);
+		_pictureLag = 0;
+		if (_shiftShip is { } shiftShip)
+		{
+			_shiftShip = null;
+			ShiftToPicture(character, shiftShip, _shiftEnter, pictureLag);
+		}
 		var at = character.Data.GetWorldTransform();
 		character.Data.TryGet<RigidBodyData>(out var body);
 		Vector3 v = body.LinearVelocity, w = body.AngularVelocity;
-		var (parentId, frame) = FrameOf(character, ids);
 		if (RefModel) BrakeAgainstFrame(character, parentId, ids);
 		if (frame is { } f)
 		{
