@@ -144,11 +144,21 @@ internal static class Y51Replication
 		long identity = cache.Identity;
 		if (identity == 0) return Refuse(client, type, target, "no identity yet");
 		if (target.TryGet<CharacterComponent>() != null)
-			return TeamPermissions.OwnerOf(target) == identity || Refuse(client, type, target, "another player's character");
+		{
+			if (TeamPermissions.OwnerOf(target) != identity) return Refuse(client, type, target, "another player's character");
+			if (target.TryGet<CharacterLifeComponent>() is { IsAlive: false }) return Refuse(client, type, target, "a dead character");
+			return true;
+		}
 		var root = target.GetTopLevelParent();
 		// The keys a pilot let go of as they stood up arrive after the seat is empty.
 		bool leaving = target.Scene != null && ReferenceEquals(root, cache.LeftRoot) && now - cache.LeftMs <= LeftSeatGraceMs;
 		if (!leaving && (target.Scene == null || !cache.Roots.Contains(root))) return Refuse(client, type, target, "a ship the player is not seated in");
+		// After leaving a seat, stop accepting any client writes once another pilot has taken over the grid.
+		if (leaving && root.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() != null)
+		{
+			if (!cache.Pilots.TryGetValue(root, out long pilot)) cache.Pilots[root] = pilot = KeenNetcode.OnePilot.PilotOf(root);
+			if (pilot != 0 && pilot != identity) return Refuse(client, type, target, "a ship now piloted by another player");
+		}
 		// The host's one-pilot setting: flight input for a ship counts only from the player who flies it.
 		if (KeenNetcode.OnePilot.IsFlightInput(type) && KeenNetcode.OnePilot.Enabled && root.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() != null)
 		{

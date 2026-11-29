@@ -117,6 +117,8 @@ public sealed partial class HostSession : IStorySink
 
 		public long CommandsRejected;
 
+		public int MalformedUpstream;
+
 		public long InputApplied;
 
 		public long CommandsApplied;
@@ -330,8 +332,17 @@ public sealed partial class HostSession : IStorySink
 			_world.CancelCapture(peer);
 		}
 		PlayerRecord player = client.Player;
-		if (player != null && client.Status == ClientStatus.Synced) NoteSeen(PeerAlias.SteamOf(peer.Value), player.Name, player.IdentityId);
-		lock (_sync) _chatReplies.Remove(peer);
+		if (player != null)
+		{
+			if (client.Status == ClientStatus.Synced) NoteSeen(PeerAlias.SteamOf(peer.Value), player.Name, player.IdentityId);
+			_voice.Forget(player.ClientId);
+		}
+		lock (_infoAsked) _infoAsked.Remove(peer);
+		lock (_sync)
+		{
+			_chatReplies.Remove(peer);
+			_adminQueries.Remove(peer);
+		}
 		_world.ForgetStories(peer);
 		_world.PeerLeft(peer);
 		if (player != null)
@@ -445,7 +456,7 @@ public sealed partial class HostSession : IStorySink
 				break;
 			}
 		}
-		catch (Exception ex) when (ex is ArgumentOutOfRangeException or IndexOutOfRangeException)
+		catch (Exception ex) when (ex is ArgumentOutOfRangeException or IndexOutOfRangeException or System.Text.Json.JsonException)
 		{
 			_log.Warn($"sync(host): malformed {(SyncMsg)data[0]} from {peer} ({data.Length} B); disconnecting");
 			_t.Disconnect(peer, DisconnectCodes.ProtocolError, $"malformed {(SyncMsg)data[0]}");
@@ -721,6 +732,8 @@ public sealed partial class HostSession : IStorySink
 		return false;
 	}
 
+	private const int MaxMalformedUpstream = 5;
+
 	private void HandleUpstream(PeerId peer, Channel ch, byte[] data)
 	{
 		try
@@ -730,6 +743,22 @@ public sealed partial class HostSession : IStorySink
 		catch (Exception ex) when (ex is not ArgumentOutOfRangeException and not IndexOutOfRangeException)
 		{
 			_log.WarnOnce($"host-upstream-{data[0]}", $"sync(host): handling {(SyncMsg)data[0]} from {peer} failed: {ex.GetType().Name}: {ex.Message}");
+			if (ex is ArgumentException or FormatException or System.Text.Json.JsonException)
+			{
+				bool disconnect = false;
+				lock (_sync)
+				{
+					if (_clients.TryGetValue(peer, out RemoteClient c) && ++c.MalformedUpstream >= MaxMalformedUpstream)
+					{
+						disconnect = true;
+					}
+				}
+				if (disconnect)
+				{
+					_log.Warn($"sync(host): {peer} sent {MaxMalformedUpstream} malformed upstream messages (last: {(SyncMsg)data[0]}); disconnecting");
+					_t.Disconnect(peer, DisconnectCodes.ProtocolError, $"malformed {(SyncMsg)data[0]}");
+				}
+			}
 		}
 	}
 

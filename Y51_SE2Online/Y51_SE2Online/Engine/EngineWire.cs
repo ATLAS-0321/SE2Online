@@ -235,6 +235,7 @@ internal static class EngineWire
 
 	public interface IUnitSink
 	{
+		bool Stopped => false;
 		void OnArchive(Unit unit, byte[] bytes);
 		void OnTypeDef(ushort key, string name);
 		void OnData(uint netId, ushort key, ReadOnlySpan<byte> bytes);
@@ -264,7 +265,7 @@ internal static class EngineWire
 			body = inflated;
 		}
 		using var r = new BinaryReader(body, Encoding.UTF8);
-		while (r.BaseStream.Position < r.BaseStream.Length)
+		while (!sink.Stopped && r.BaseStream.Position < r.BaseStream.Length)
 		{
 			var unit = (Unit)r.ReadByte();
 			switch (unit)

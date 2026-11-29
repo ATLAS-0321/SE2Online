@@ -488,6 +488,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	/// or this side's own wait for it ends as skipped, instead of the story waiting forever.</summary>
 	public void OnStory(long id, bool fromServer, bool completion, byte[] bytes)
 	{
+		if (Host.IsServer && _overflowed) return;
 		var storyId = new StoryId(id, fromServer);
 		bool handled = false;
 		try
@@ -521,6 +522,8 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 			{
 				_overflowed = true;
 				GameLog.Instance.Warn($"engine {Name}: the player sent more than {LostStoriesPerMinute} stories a minute the server cannot read; disconnecting it");
+				OnOverflow("too many unreadable stories");
+				return;
 			}
 		}
 		if (_storiesInFlight.Remove(storyId, out var tcs))
@@ -738,11 +741,15 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		}
 	}
 
+	bool EngineWire.IUnitSink.Stopped => Host.IsServer && _overflowed;
+
+	protected virtual void OnOverflow(string reason) { }
+
 	private void TakeFrames()
 	{
 		// Within the job's budget (the server's, OwnArchive): this player's first frame always, further ones while it lasts.
 		bool first = true;
-		while ((first || !OwnArchive.BudgetSpent) && _frames.TryTake(out _, out byte[] frame))
+		while (!(Host.IsServer && _overflowed) && (first || !OwnArchive.BudgetSpent) && _frames.TryTake(out _, out byte[] frame))
 		{
 			first = false;
 			FramesIn++;
@@ -764,7 +771,9 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		try
 		{
 			var type = OwnUnits.Find(name);
-			if (type != null && type.IsValueType && OwnSignals.Raw.IsUnmanaged(type))
+			if (type != null && type.IsValueType && OwnSignals.Raw.IsUnmanaged(type)
+				&& ReplicatedDataValidator.IsSerializable(type)
+				&& (!Host.IsServer || type.IsDefined(typeof(Keen.VRage.Multiplayer.Annotations.SyncFromClients), inherit: false)))
 			{
 				var info = RuntimeDataInfo.Of(type);
 				resolved = (type, info.TypeId, info.Size);
@@ -921,8 +930,8 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	{
 		SampledIn++;
 		if (Leaving(netId)) return;
-		if (!Fresh(netId, key, stamp, reliable)) { StaleSampled++; return; }
 		if (!Resolve(netId, key, bytes.Length, out var entity, out int typeId) || !AcceptData(typeId, entity, removal: false)) return;
+		if (!Fresh(netId, key, stamp, reliable)) { StaleSampled++; return; }
 		if (!InScene(entity))
 		{
 			// Still being built or staged (a join, a ship streaming in): it gets this value the moment it is in the scene, not one
@@ -1160,9 +1169,10 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	{
 		try
 		{
+			if (!Resolve(netId, key, -1, out var entity, out int typeId) || !AcceptData(typeId, entity, removal: true)) return;
 			if (!Fresh(netId, key, stamp, reliable: true)) return;
 			_parked.Remove((netId, key));
-			if (Resolve(netId, key, -1, out var entity, out int typeId) && Scene.IsEntityAlive(entity.DEntity) && AcceptData(typeId, entity, removal: true))
+			if (Scene.IsEntityAlive(entity.DEntity))
 				DataMarshal.TryRemove(Scene, entity.DEntity, typeId);
 		}
 		catch (Exception ex) when (ex.CanHandle()) { UnitFailed("sampled removal", ex); }

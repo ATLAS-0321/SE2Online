@@ -444,6 +444,8 @@ public sealed class TcpLink : IPacketLink, IDisposable
 		}
 	}
 
+	private const int MaxPendingBytes = 64 << 20;
+
 	public LinkSendResult Send(uint conn, Channel channel, bool reliable, ReadOnlySpan<byte> frame)
 	{
 		if (!_conns.TryGetValue(conn, out var c) || !c.Connected)
@@ -454,7 +456,16 @@ public sealed class TcpLink : IPacketLink, IDisposable
 		{
 			return LinkSendResult.Failed;
 		}
-		byte[] message = new byte[HeaderBytes + frame.Length];
+		int needed = HeaderBytes + frame.Length;
+		if (c.PendingBytes + needed > MaxPendingBytes)
+		{
+			Flush(c, _pendingEvents);
+			if (c.PendingBytes + needed > MaxPendingBytes)
+			{
+				return LinkSendResult.Busy;
+			}
+		}
+		byte[] message = new byte[needed];
 		BinaryPrimitives.WriteUInt32LittleEndian(message, (uint)(frame.Length + 1));
 		message[4] = (byte)channel;
 		frame.CopyTo(message.AsSpan(HeaderBytes));

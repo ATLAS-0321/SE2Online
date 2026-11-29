@@ -1,10 +1,11 @@
 using System;
+using System.Threading;
 
 namespace Y51_SE2Online.Sync;
 
 public sealed class HostSyncOptions
 {
-	public int MaxPlayers = 8;
+	public volatile int MaxPlayers = 8;
 	public bool HostCountsAsPlayer = true;
 	public string PluginVersion = "";
 
@@ -25,7 +26,13 @@ public sealed class HostSyncOptions
 
 	public Func<SignalKeyDef, string?>? CheckSignal;
 
-	public HostSettings Settings = new HostSettings(Identities: false, GridPermissionMode.Team, ResearchMode.Shared);
+	private byte _settingsPacked = new HostSettings(Identities: false, GridPermissionMode.Team, ResearchMode.Shared).Pack();
+
+	public HostSettings Settings
+	{
+		get => HostSettings.Unpack(Volatile.Read(ref _settingsPacked));
+		set => Volatile.Write(ref _settingsPacked, value.Pack());
+	}
 
 	public string HostName = "Host";
 
@@ -33,14 +40,14 @@ public sealed class HostSyncOptions
 
 	public AccessList Access = new AccessList();
 
-	public string Password = "";
+	public volatile string Password = "";
 
-	public string SessionName = "";
+	public volatile string SessionName = "";
 
 	/// <summary>Configured message of the day; the access list's runtime choice overrides it.</summary>
-	public string Motd = "";
+	public volatile string Motd = "";
 
-	public string MotdTitle = "";
+	public volatile string MotdTitle = "";
 
 	public bool Dedicated;
 
@@ -59,15 +66,27 @@ public sealed class HostSyncOptions
 	/// <summary>Per-player PCU limit: null keeps the world's value, 0 is unlimited.</summary>
 	public int? PcuLimit;
 
+	private double _streamingRadiusMeters;
+
 	/// <summary>Joiners only receive what is within this many metres of them; 0 sends the whole world.</summary>
-	public double StreamingRadiusMeters;
+	public double StreamingRadiusMeters
+	{
+		get => Volatile.Read(ref _streamingRadiusMeters);
+		set => Volatile.Write(ref _streamingRadiusMeters, value);
+	}
+
+	private double _voiceRadiusMeters;
 
 	/// <summary>Players hear each other within this many metres; 0 turns voice off.</summary>
-	public double VoiceRadiusMeters;
+	public double VoiceRadiusMeters
+	{
+		get => Volatile.Read(ref _voiceRadiusMeters);
+		set => Volatile.Write(ref _voiceRadiusMeters, value);
+	}
 
-	public PingSettings Pings = PingSettings.Default;
+	public volatile PingSettings Pings = PingSettings.Default;
 
-	public MarkerDefaults MarkerDefaults = new();
+	public volatile MarkerDefaults MarkerDefaults = new();
 
 	public int PcuInForce;
 
