@@ -585,6 +585,10 @@ internal static class MotionSmoothing
 	/// <summary>The newest server time any motion sample carried (joined games; the trace).</summary>
 	internal static long NewestServerTime => Clock.Newest;
 
+	/// <summary>The server time the playback shows other bodies at (100 ns ticks), 0 before it started (OwnMotion: the
+	/// player's picture time, sent with its inputs).</summary>
+	internal static long ShownServerTime => Clock.Primed ? (long)Clock.Play : 0;
+
 	/// <summary>The grid the player's predicted character stands on (OwnMotion); Play works out its next pose.</summary>
 	internal static volatile Entity? Deck;
 	private static Keen.VRage.Core.WorldTransform _deckNext;
