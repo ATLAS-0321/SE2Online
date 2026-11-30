@@ -178,7 +178,9 @@ internal static partial class ServerAccess
 		try { refused = StoryRefusal(sender, __result); }
 		catch (Exception ex)
 		{
-			GameLog.Instance.WarnOnce("story-check-failed", $"access: could not check a story ({ex.GetType().Name}: {ex.Message}); allowed");
+			Refused++;
+			GameLog.Instance.WarnOnce("story-check-failed", $"access: could not check a story ({ex.GetType().Name}: {ex.Message}); refused");
+			__result = new CancelledStory("access check failed");
 			return;
 		}
 		if (refused == null) return;
@@ -228,7 +230,8 @@ internal static partial class ServerAccess
 		var host = AdminAccess.Host;
 		if (host == null || client == Keen.VRage.Multiplayer.ClientId.Server) return unknownAllowed;
 		ulong steam = SteamOfCaller(host, client);
-		return steam == 0 ? unknownAllowed : host.Allowed(steam, key);
+		if (steam == 0) return client.Id == 1 && unknownAllowed;
+		return host.Allowed(steam, key);
 	}
 
 	/// <summary>
@@ -249,7 +252,8 @@ internal static partial class ServerAccess
 		var host = AdminAccess.Host;
 		if (host == null || identity == 0) return unknownAllowed;
 		ulong steam = host.SteamOfIdentity(identity);
-		return steam == 0 ? unknownAllowed : host.Allowed(steam, key);
+		if (steam == 0) return !PlayerIdentities.IsHuman(identity) && unknownAllowed;
+		return host.Allowed(steam, key);
 	}
 
 	private sealed record StoryFields(System.Reflection.FieldInfo? Initiator, System.Reflection.FieldInfo[] Entities);
@@ -452,8 +456,8 @@ internal static partial class ServerAccess
 		}
 		catch (Exception ex)
 		{
-			GameLog.Instance.WarnOnce("access-check-failed", $"access: could not check {entity.GetComposition()?.DebugNameShort ?? entity.ToString()} ({ex.GetType().Name}: {ex.Message}); allowed");
-			return true;
+			GameLog.Instance.WarnOnce("access-check-failed", $"access: could not check {entity.GetComposition()?.DebugNameShort ?? entity.ToString()} ({ex.GetType().Name}: {ex.Message}); refused");
+			return false;
 		}
 	}
 

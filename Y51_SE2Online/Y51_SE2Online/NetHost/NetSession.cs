@@ -116,6 +116,8 @@ internal sealed partial class NetSession
 
 	public void Kick(ulong id, string reason = "") => LocalAdmin(new AdminRequest(AdminAction.Kick, id, reason));
 
+	public void Disconnect(PeerId peer, int code, string reason) => _transport?.Disconnect(peer, code, reason);
+
 	/// <summary>A listen host saved settings while hosting: listing, join and world rules change without restarting hosting.</summary>
 	public void ApplyHostSettings(OnlineSettings before, OnlineSettings after, IReadOnlyList<string> changes)
 	{
@@ -501,8 +503,11 @@ internal sealed partial class NetSession
 			_directory = NewDirectory();
 		else if (_directory != null && !_o.Advertise)
 		{
-			_ = _directory.StopAsync();
+			var stopping = _directory;
 			_directory = null;
+			_ = stopping.StopAsync().ContinueWith(
+				t => _log.Warn("server browser: stop failed: " + t.Exception?.GetBaseException().Message),
+				System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
 		}
 		if (_directory == null || now < _nextDirectoryMs) return;
 		_nextDirectoryMs = now + 1000;

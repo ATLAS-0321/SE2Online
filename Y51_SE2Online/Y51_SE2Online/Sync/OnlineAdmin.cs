@@ -507,8 +507,15 @@ public sealed class ChatThrottle
         lock (_buckets)
         {
             var (tokens, at) = _buckets.TryGetValue(sender, out var b) ? b : (5.0, now);
-            tokens = Math.Min(5, tokens + (now - at) / 1000.0);
+            tokens = Math.Min(5, tokens + Math.Max(0, now - at) / 1000.0);
             bool ok = tokens >= 1;
+            if (_buckets.Count > 256)
+            {
+                var expired = new List<ulong>();
+                foreach (var kv in _buckets)
+                    if (kv.Key != sender && now - kv.Value.At >= 10_000) expired.Add(kv.Key);
+                foreach (ulong key in expired) _buckets.Remove(key);
+            }
             _buckets[sender] = (ok ? tokens - 1 : tokens, now);
             return ok;
         }

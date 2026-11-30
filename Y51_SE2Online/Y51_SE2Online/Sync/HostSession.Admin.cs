@@ -269,6 +269,12 @@ public sealed partial class HostSession
 			{
 				long at = _clock();
 				if (_playerInfoAsked.TryGetValue(actorId, out long last) && at - last < 500) return "Player info is still on its way; ask again in a moment.";
+				if (_playerInfoAsked.Count > 256)
+				{
+					var expired = new List<ulong>();
+					foreach (var kv in _playerInfoAsked) if (at - kv.Value >= 500) expired.Add(kv.Key);
+					foreach (ulong key in expired) _playerInfoAsked.Remove(key);
+				}
 				_playerInfoAsked[actorId] = at;
 			}
 		if (r.Action is AdminAction.Creative or AdminAction.Invulnerable or AdminAction.SpawnPrefab or AdminAction.SpawnItem or AdminAction.CreateSafeZone or AdminAction.DeleteSafeZone
