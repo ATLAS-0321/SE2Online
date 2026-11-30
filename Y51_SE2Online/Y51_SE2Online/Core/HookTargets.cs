@@ -32,6 +32,8 @@ public static class HookTargets
 
 	public static readonly EngineMember GameUpdate = new EngineMember("game-update", "SpaceEngineers2", "Keen.Game2.GameAppComponent", MemberKind.Method, "GameUpdate", Array.Empty<string>(), "client: main-thread pump that starts the client-only game");
 
+	public static readonly EngineMember ClientBeforeTick = new EngineMember("client-before-tick", "SpaceEngineers2", "Keen.Game2.ClientWorldTickComponent", MemberKind.Method, "BeforeTick", Array.Empty<string>(), "joiner: reset AllowIncompleteFrames and LimitPerFrameWork after loading (no InProcessServerWorldTickComponent)");
+
 	public static readonly EngineMember SessionUpdate = new EngineMember("session-update", "VRage.Core.Game", "Keen.VRage.Core.Game.Systems.Session", MemberKind.Method, "Update", new string[1] { "System.Boolean" }, "client: keep dead entities out of the session's close queue");
 
 	private const string Ppd = "Keen.Game2.Simulation.GameSystems.Player.InProcessPerPlayerDataSessionComponent";
@@ -175,9 +177,9 @@ public static class HookTargets
 		InterfaceDispatchOnly = true
 	};
 
-	public static readonly EngineMember[] Patches = new EngineMember[37]
+	public static readonly EngineMember[] Patches = new EngineMember[38]
 	{
-		CommitFrame, BuildAndReset, WorldInit, SteamInit, SteamShutdown, GameUpdate, SessionUpdate, PerPlayerInit,
+		CommitFrame, BuildAndReset, WorldInit, SteamInit, SteamShutdown, GameUpdate, ClientBeforeTick, SessionUpdate, PerPlayerInit,
 		NarratorMoveToClient, PermIsOwner, PermCanPlace, PermCanUse, PermCanLink, PermCanMerge, AwaitReplication, RenderTextureDestroy, NextCharacter, EntityTypeToPossess,
 		CharacterEntityRemoved, NextCharacterFocus, ToolShadowSpawn, ToolShadowDespawn, ToolsUnregister, AudioPlay2D, PcuHas, PcuGet, ServerTrySetEntity, SpawnTop,
 		RenderDestroyEntity, CockpitTogglePower, CockpitToggleDampeners, CockpitToggleLights, CockpitToggleBrakes, CockpitBoost, GpsDrawHud, PaintToolAdded, GpsDrawFilter
