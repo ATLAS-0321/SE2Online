@@ -16,6 +16,9 @@ internal sealed class SessionIds(Session session, bool server)
 
 	public bool IsServer => server;
 
+	/// <summary>The session the ids belong to.</summary>
+	public Session Session => session;
+
 	/// <summary>The entity's id, or 0 when it has not been replicated to anyone (no player can refer to it then).</summary>
 	public uint GetOrAssign(Entity entity) => TryGet(entity, out uint id) ? id : 0;
 
