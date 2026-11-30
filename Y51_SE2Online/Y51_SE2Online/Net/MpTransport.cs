@@ -434,6 +434,7 @@ public sealed class MpTransport : ITransport, IDisposable
 			{
 				p.Bulk.Dequeue();
 				p.BulkQueuedBytes -= bulk.Data.Length;
+				_statsDirty = true;
 				stats.MessagesSent++;
 				Core.LatencyTrace.Mark(Core.LatencyTrace.Sent, bulk.Data.Span, (int)Channel.Bulk, p.Id.Value);
 			}
