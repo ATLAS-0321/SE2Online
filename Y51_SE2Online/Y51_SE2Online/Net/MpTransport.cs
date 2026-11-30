@@ -125,7 +125,19 @@ public sealed class MpTransport : ITransport, IDisposable
 
 	private readonly Dictionary<PeerId, PeerState> _byPeer = new();
 
+	private readonly ConcurrentDictionary<PeerId, PeerStats> _statsSnapshots = new();
+
 	private readonly ConcurrentQueue<OutRequest> _out = new();
+
+	private const int MaxOutboundQueue = 65536;
+
+	private const int MaxBulkQueuedMessages = 4096;
+
+	private int _outCount;
+
+	private long _lastStatsMs = long.MinValue / 2;
+
+	private bool _statsDirty;
 
 	private readonly List<LinkEvent> _events = new();
 
@@ -201,13 +213,23 @@ public sealed class MpTransport : ITransport, IDisposable
 			payload = packed;
 		}
 		ulong token = (ulong)Interlocked.Increment(ref _nextToken);
+		if (Interlocked.Increment(ref _outCount) > MaxOutboundQueue)
+		{
+			Interlocked.Decrement(ref _outCount);
+			_log.WarnOnce("out-queue-full", $"outbound queue full ({MaxOutboundQueue} pending); dropping {channel} message for {peer}");
+			return 0;
+		}
 		if (length > 0) Sent.Add(type, length);
 		_out.Enqueue(new OutRequest(peer, channel, payload, token));
 		Core.LatencyTrace.Mark(Core.LatencyTrace.Queued, payload.Span, (int)channel, peer.Value);
 		return token;
 	}
 
-	public void Disconnect(PeerId peer, int code, string reason) => _out.Enqueue(new OutRequest(peer, code, reason));
+	public void Disconnect(PeerId peer, int code, string reason)
+	{
+		Interlocked.Increment(ref _outCount);
+		_out.Enqueue(new OutRequest(peer, code, reason));
+	}
 
 	/// <summary>The largest message the other side inflates (<see cref="BulkCompression.Pack"/>'s limit).</summary>
 	public int MaxInflatedOut => _o.Role == 0 ? _o.MaxInflatedFromHostBytes : _o.MaxInflatedFromClientBytes;
@@ -224,14 +246,31 @@ public sealed class MpTransport : ITransport, IDisposable
 
 	public bool TryGetStats(PeerId peer, out PeerStats stats)
 	{
-		if (_byPeer.TryGetValue(peer, out var p))
+		if (_statsSnapshots.TryGetValue(peer, out var snap))
 		{
-			FillStats(p);
-			stats = p.Stats.Clone();
+			stats = snap.Clone();
 			return true;
 		}
 		stats = null;
 		return false;
+	}
+
+	private void RefreshStatsSnapshots(long now, bool force = false)
+	{
+		if (!force && !_statsDirty && now - _lastStatsMs < 25)
+		{
+			return;
+		}
+		_lastStatsMs = now;
+		_statsDirty = false;
+		foreach (var p in _byPeer.Values)
+		{
+			if (!p.Closed)
+			{
+				FillStats(p);
+				_statsSnapshots[p.Id] = p.Stats.Clone();
+			}
+		}
 	}
 
 	public void Poll()
@@ -274,6 +313,7 @@ public sealed class MpTransport : ITransport, IDisposable
 		long dispatchedBytes = 0;
 		while (_out.TryDequeue(out request))
 		{
+			Interlocked.Decrement(ref _outCount);
 			dispatched++;
 			dispatchedBytes += request.Payload.Length;
 			Dispatch(in request, now);
@@ -291,6 +331,7 @@ public sealed class MpTransport : ITransport, IDisposable
 				Service(p, now);
 			}
 		}
+		RefreshStatsSnapshots(now);
 	}
 
 	private (double PumpMs, int In, double HandleMs, int Sends, long SendBytes, double DispatchMs) _lastPoll;
@@ -453,6 +494,13 @@ public sealed class MpTransport : ITransport, IDisposable
 			break;
 		case Channel.Bulk:
 			var data = req.Payload;
+			long maxBulkQueuedBytes = Math.Max((long)_o.MaxBulkMessageBytes * 2L, 512L << 20);
+			if (p.Bulk.Count >= MaxBulkQueuedMessages || p.BulkQueuedBytes + data.Length > maxBulkQueuedBytes)
+			{
+				_log.Warn($"peer {p.Id}: bulk send queue overflow ({p.Bulk.Count} msgs, {p.BulkQueuedBytes + data.Length} B); disconnecting stalled peer");
+				Close(p, DisconnectCodes.PingTimeout, "bulk send queue overflow", byPeer: false, "local", notifyPeer: true);
+				return;
+			}
 			var bulk = new BulkOut { TransferId = p.NextTransferId++, Data = data, Count = Fragmenter.CountFor((uint)data.Length, (uint)_o.FragmentPayload) };
 			// A big message (a world's initial batch: ~0.3 s for 52 MiB) is deflated on a worker; pings and acks of every
 			// player keep flowing meanwhile (0.17.4 deflated it here, on the network thread).
@@ -539,6 +587,8 @@ public sealed class MpTransport : ITransport, IDisposable
 				p.Stats.ConnectedMs = now;
 				_byConn[e.Conn] = p;
 				_byPeer[peerId] = p;
+				_statsSnapshots[peerId] = p.Stats.Clone();
+				_statsDirty = true;
 				SendHello(p);
 				_log.Info($"link up to {peerId} (conn {e.Conn}), Hello sent");
 			}
@@ -805,11 +855,14 @@ public sealed class MpTransport : ITransport, IDisposable
 				}
 			}
 		}
-		if (claimedId != 0 && claimedId != PeerAlias.SteamOf(p.Id.Value) && _link.AuthenticatesPeers)
+		ulong authenticatedId = PeerAlias.SteamOf(p.Id.Value);
+		if (claimedId != 0 && claimedId != authenticatedId && _link.AuthenticatesPeers)
 		{
-			_log.Warn($"peer {p.Id}: Hello claims id {claimedId}");
+			_log.Warn($"peer {p.Id}: Hello claims id {claimedId} (authenticated {authenticatedId}); disconnecting");
+			Close(p, DisconnectCodes.ProtocolError, "Hello SteamID mismatch", byPeer: false, "local", notifyPeer: true);
+			return;
 		}
-		p.Stats.RemoteSteamId = claimedId;
+		p.Stats.RemoteSteamId = _link.AuthenticatesPeers ? authenticatedId : claimedId;
 		if (role == _o.Role)
 		{
 			_log.Warn($"peer {p.Id}: both sides are {(role == 0 ? "host" : "client")}");
@@ -827,6 +880,9 @@ public sealed class MpTransport : ITransport, IDisposable
 		p.Stats.RemoteName = name;
 		p.Stats.RemotePluginVersion = pluginVersion;
 		p.Stats.RemoteGameVersion = gameVersion;
+		FillStats(p);
+		_statsSnapshots[p.Id] = p.Stats.Clone();
+		_statsDirty = true;
 		RefreshPeers();
 		_log.Info($"handshake OK with {p.Id} '{name}' ({(role == 0 ? "host" : "client")}, plugin {pluginVersion}, game {gameVersion})");
 		try
@@ -895,6 +951,7 @@ public sealed class MpTransport : ITransport, IDisposable
 		if (_byPeer.TryGetValue(p.Id, out var current) && current == p)
 		{
 			_byPeer.Remove(p.Id);
+			_statsSnapshots.TryRemove(p.Id, out _);
 		}
 		bool wasReady = p.Ready;
 		RefreshPeers();

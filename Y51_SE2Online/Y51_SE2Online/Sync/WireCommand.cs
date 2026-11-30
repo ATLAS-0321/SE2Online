@@ -14,6 +14,10 @@ public sealed class WireCommand
 
 	public static void Write(WireWriter w, WireCommand c)
 	{
+		if (c.Refs.Count > byte.MaxValue)
+		{
+			throw new ArgumentOutOfRangeException(nameof(c.Refs), $"command refs {c.Refs.Count} exceeds 255");
+		}
 		w.U16(c.Key).I32(c.Payload.Length).Bytes(c.Payload)
 			.U8((byte)c.Refs.Count);
 		foreach (WireValue @ref in c.Refs)
