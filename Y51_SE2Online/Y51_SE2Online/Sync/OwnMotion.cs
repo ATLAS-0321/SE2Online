@@ -853,6 +853,12 @@ public sealed class FrameHold<TKey, TFrame> where TKey : notnull where TFrame : 
 
 	public void Forget(TKey key) => _held.Remove(key);
 
+	/// <summary>The frame held for <paramref name="key"/>, without counting a call.</summary>
+	public TFrame? Peek(TKey key) => _held.TryGetValue(key, out var held) ? held.Frame : null;
+
+	/// <summary>Holds <paramref name="frame"/> for <paramref name="key"/> from now on.</summary>
+	public void Set(TKey key, TFrame frame) => _held[key] = (frame, 0);
+
 	/// <summary>Drops every held frame whose key is not in <paramref name="keep"/> (characters gone, a world left).</summary>
 	public void KeepOnly(IReadOnlySet<TKey> keep)
 	{
