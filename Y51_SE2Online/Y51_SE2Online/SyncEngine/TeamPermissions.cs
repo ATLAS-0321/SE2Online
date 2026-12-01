@@ -1,8 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Linq;
+using Keen.Game2.Simulation.GameSystems.BlockPlacement.Projections;
 using Keen.Game2.Simulation.GameSystems.Ownership;
+using Keen.Game2.Simulation.GameSystems.PCU;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS.Components;
 using Y51_SE2Online.Core;
 using Y51_SE2Online.Sync;
@@ -106,10 +111,65 @@ internal static class TeamPermissions
 		return false;
 	}
 
-	public static bool PcuPoolPrefix(IdentityId owner, ref IdentityId __result)
+	private static WeakReference<PCUSessionComponent> _syncedPcu;
+
+	public static bool PcuPoolPrefix(PCUSessionComponent __instance, IdentityId owner, ref IdentityId __result)
 	{
-		if (!AdminAccess.InSession) return true;
+		if (!AdminAccess.InSession && !Dedicated.DedicatedRuntime.Requested) return true;
+		if (AdminAccess.InSession && __instance != null) EnsurePerPlayerPcuPools(__instance);
 		__result = owner;
 		return false;
+	}
+
+	// On dedicated servers and co-op hosts the savegame loads before hosting starts (when PcuPoolPrefix is not active yet),
+	// so Keen accumulates all existing blocks into the default faction's pool instead of each owner's pool. Once per-player
+	// pooling turns on, every player starts at 0 PCU and removing pre-existing grids drives their PCU negative. Rebuild the
+	// server's _pcu table once per session from live grids and projections so per-player PCU limits stay accurate.
+	private static void EnsurePerPlayerPcuPools(PCUSessionComponent pcu)
+	{
+		if (_syncedPcu != null && _syncedPcu.TryGetTarget(out PCUSessionComponent synced) && ReferenceEquals(synced, pcu)) return;
+		Session session = pcu.Entity?.GetSession();
+		if (session == null || session.SessionComponents.TryGet<PCUTrackerSessionComponent>() == null) return;
+		_syncedPcu = new WeakReference<PCUSessionComponent>(pcu);
+		try
+		{
+			Dictionary<IdentityId, int> pools = pcu._pcu;
+			pools.Clear();
+			long total = 0;
+			foreach (Entity entity in session.GetEntitiesOfType<CubeGridComponent>())
+			{
+				OwnershipComponent own = entity.TryGet<OwnershipComponent>();
+				if (own == null) continue;
+				int gridPcu = PCUExtensions.GetPCU(entity.Get<CubeGridComponent>());
+				if (gridPcu <= 0) continue;
+				pools[own.Owner] = pools.TryGetValue(own.Owner, out int cur) ? cur + gridPcu : gridPcu;
+				total += gridPcu;
+			}
+			foreach (Entity entity in session.GetEntitiesOfType<ProjectionPCUComponent>())
+			{
+				ProjectionPCUComponent proj = entity.Get<ProjectionPCUComponent>();
+				int projPcu = proj.TotalPCU;
+				if (projPcu <= 0) continue;
+				IdentityId projOwner;
+				if (proj._recordedOwner.HasValue) projOwner = proj._recordedOwner.Value;
+				else if (entity.TryGet<OwnershipComponent>() is { } own) projOwner = own.Owner;
+				else continue;
+				pools[projOwner] = pools.TryGetValue(projOwner, out int cur) ? cur + projPcu : projPcu;
+				total += projPcu;
+			}
+			// Subtract any not-yet-applied tick deltas because those entities are already reflected in the scene scan above.
+			foreach (KeyValuePair<IdentityId, int> pending in pcu._pendingPcuChanges)
+			{
+				int next = (pools.TryGetValue(pending.Key, out int cur) ? cur : 0) - pending.Value;
+				pools[pending.Key] = next;
+			}
+			foreach (var entry in pcu._streamedModels)
+				entry.Value.Model.PCU = pools.TryGetValue(entry.Key, out int val) ? val : 0;
+			Log?.Info($"team permissions: rebuilt per-player PCU pools ({pools.Count} owner(s), {total} PCU)");
+		}
+		catch (Exception ex)
+		{
+			Log?.WarnOnce("pcu-pool-rebuild", "team permissions: could not rebuild per-player PCU pools: " + ex.Message);
+		}
 	}
 }
