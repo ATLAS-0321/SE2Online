@@ -103,6 +103,7 @@ public sealed class ChatHudScreen : ScreenView
         hud.Children.Add(ChatUi.Frame(_lines));
         hud.Children.Add(PlayerAimView.Layer());
         hud.Children.Add(HackUi.Layer());
+        hud.Children.Add(ServerStatHud.Layer());
         Content = hud;
         OnDisposing += _ => { _closed = true; if (_model != null) _model.Refresh -= QueueRefresh; };
     }
@@ -137,6 +138,7 @@ public sealed class ChatHudScreen : ScreenView
     {
         long now = MpClock.NowMs();
         ShowBroadcast(now);
+        ServerStatHud.RefreshView();
         var visible = ChatUi.InputOpen ? Array.Empty<(ChatLine Line, long ReceivedMs)>() : ChatLog.Recent(6).Where(l => !ChatUi.HudExpired(l.ReceivedMs, now)).ToArray();
         string talking = VoiceChat.Talking.Count == 0 ? "" : "Talking: " + string.Join(", ", VoiceChat.Talking);
         string signature = ChatLog.Version + ":" + talking + ":" + string.Join(",", visible.Select(l => (int)(ChatUi.HudOpacity(l.ReceivedMs, now) * 8)));

@@ -68,7 +68,7 @@ internal static class AdminAccess
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         if (text.Trim().Equals("/admin", StringComparison.OrdinalIgnoreCase)) { MpMenu.OpenAdmin("/admin"); return; }
-        if (VoiceCommand(text.Trim()) || TradeUi.Command(text.Trim()) || HackUi.Command(text.Trim()) || PingClient.Command(text.Trim())) return;
+        if (VoiceCommand(text.Trim()) || TradeUi.Command(text.Trim()) || HackUi.Command(text.Trim()) || PingClient.Command(text.Trim()) || ServerStatHud.Command(text.Trim())) return;
         if (Hosting) Host.LocalChat(text, false);
         else Client?.SendChat(text);
     }
