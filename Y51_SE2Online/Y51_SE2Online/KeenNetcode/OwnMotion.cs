@@ -17,7 +17,9 @@ using Keen.VRage.DCS.Components;
 using Keen.VRage.Game.Multiplayer;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Multiplayer.Sessions;
+using Keen.VRage.Physics;
 using Keen.VRage.Physics.Character;
+using Keen.VRage.Physics.Queries;
 using Keen.VRage.Physics.Data;
 using Y51_SE2Online.Core;
 using Y51_SE2Online.NetHost;
@@ -188,6 +190,11 @@ internal static class OwnMotion
 		_deckWas = null;
 		MotionSmoothing.Deck = null;
 		lock (HeldFrames) HeldFrames.Clear();
+		DampersWereOn.Clear();
+		ServerExitWaits.Clear();
+		LeftBodies.Clear();
+		_movingGrids.Clear();
+		_movingGridsSession = null;
 	}
 
 	/// <summary>The own character while this game predicts its toggles (<see cref="OwnStatePrediction"/>).</summary>
@@ -1165,6 +1172,8 @@ internal static class OwnMotion
 		var (from, to) = enter ? (shown, now) : (now, shown);
 		var put = to * WorldTransform.GetRelativeTransform(at, from);
 		if ((put.Position - at.Position).LengthSquared() < 1e-4 || !enter && ZoneOf(ship, put.Position) == ShipZone.Box) return;
+		// The picture time is the player's word: coming in, the move must not carry the body through the ship's hull.
+		if (enter && !PathClear(character, ship, at, put.Position)) return;
 		character.Data.TryGet<RigidBodyData>(out var body);
 		var v = WorldTransform.TransformDirection(WorldTransform.TransformDirectionInv(body.LinearVelocity, from), to);
 		var w = WorldTransform.TransformDirection(WorldTransform.TransformDirectionInv(body.AngularVelocity, from), to);
@@ -1176,6 +1185,25 @@ internal static class OwnMotion
 			character.Data.Set(soft);
 		}
 		GameLog.Instance.Info(FormattableString.Invariant($"own motion: frame (server): moved the character {(put.Position - at.Position).Length():0.00} m to the player's picture ({lag * 1000:0} ms behind; it {(enter ? "came into a ship's box" : "left a ship")})"));
+	}
+
+	private static readonly double[] PathHeights = { 0.3, 1.5 };
+
+	private static bool PathClear(Entity character, Entity ship, WorldTransform at, Vector3D to)
+	{
+		var physics = character.GetSession<IPhysics>();
+		var scene = character.Scene;
+		if (physics == null || scene == null) return false;
+		var up = (Vector3D)at.Orientation.GetUp();
+		foreach (double h in PathHeights)
+		{
+			using Keen.VRage.Library.Memory.Buffer<SweepQueryHit> hits = default;
+			using var ray = Keen.VRage.Core.Game.GameSystems.Queries.RayCastArgs.CreateFromTo(at.Position + up * h, to + up * h);
+			physics.CastRay(hits, in ray, CollisionPreset.Default);
+			foreach (var hit in hits)
+				if (Entity.TryGetFromDataEntity((Scene: scene, Entity: hit.Body)) is { } body && body.GetTopLevelParent() == ship) return false;
+		}
+		return true;
 	}
 
 	// How much wider than its box a ship as it really is takes a character in, tested against the character's whole body
