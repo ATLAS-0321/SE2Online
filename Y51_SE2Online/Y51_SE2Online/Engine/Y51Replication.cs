@@ -199,7 +199,7 @@ internal static class Y51Replication
 
 	private static IEnumerable<Entity> CharactersOf(long identity)
 	{
-		if (MpPlugin.App?.ServerSession is not { } session) yield break;
+		if (MpPlugin.App?.ServerSession() is not { } session) yield break;
 		foreach (Entity character in session.GetEntitiesOfType<CharacterLifeComponent>())
 			if (character.TryGet<CharacterLifeComponent>() is { IsAlive: true } && TeamPermissions.OwnerOf(character) == identity) yield return character;
 	}

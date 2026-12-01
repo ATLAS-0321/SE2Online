@@ -21,6 +21,7 @@ using Y51_SE2Online.Sync;
 using Y51_SE2Online.NetHost;
 using Y51_SE2Online.SyncEngine;
 using Task = Keen.VRage.Library.Threading.Task;
+using GameApp = global::Keen.Game2.Game2;
 
 namespace Y51_SE2Online.Dedicated;
 
@@ -228,14 +229,14 @@ internal static class DedicatedRuntime
         if (!Active || _exiting) return;
         try
         {
-            if (!_loading && !_loaded && !app._isTransitioning.IsSet)
+            if (!_loading && !_loaded && !app.IsTransitioning())
             {
                 _loading = true;
                 Status = "Loading world";
                 Load(app).SkipWait();
                 return;
             }
-            if (!_loaded || app.Server == null || app._isTransitioning.IsSet) return;
+            if (!_loaded || app.Server() == null || app.IsTransitioning()) return;
             if (!_networkRequested)
             {
                 NativeSessionSettings.Finish();
@@ -267,11 +268,11 @@ internal static class DedicatedRuntime
                 else if (network?.TransportReady != true) Status = "Starting Steam network";
                 else Status = HostWorld.Current?.WorldReady == true ? "Hosting " + Config.WorldName : "Waiting for replication";
             }
-            var ticks = app.Server._tickManagement;
+            var ticks = app.Server()._tickManagement;
             ticks.PauseWhenInMenu = false;
             ticks.Pause = false;
             ticks.Tick = true;
-            var world = app.Server.Entity.Get<WorldSessionComponent>();
+            var world = app.Server().Entity.Get<WorldSessionComponent>();
             // Set by SaveSessionComponent.OnSavePerformed after any completed save, the game's autosave included.
             var gameSave = world.OwnedSession?.SessionComponents?.TryGet<SaveSessionComponent>()?._lastEntryAutosaveTime;
             if (gameSave != _seenGameSave)
@@ -352,10 +353,10 @@ internal static class DedicatedRuntime
             {
                 if (!await RestoreNewestAutosave(app, save.Value, ex)) throw;
                 // The windowed server's failure handler is still returning to the main menu.
-                for (int i = 0; i < 300 && app._isTransitioning.IsSet; i++) await Task.Delay(TimeSpan.FromMilliseconds(100));
+                for (int i = 0; i < 300 && app.IsTransitioning(); i++) await Task.Delay(TimeSpan.FromMilliseconds(100));
                 await app.LoadDedicatedServerAsync(load);
             }
-            var world = app.Server.Entity.Get<WorldSessionComponent>();
+            var world = app.Server().Entity.Get<WorldSessionComponent>();
             NativeSessionSettings.Finish();
             NativeDefinitionSettings.Finish();
             // Content has to be saved into the profile once. A profile save is already durable, and saving it straight back
@@ -453,7 +454,7 @@ internal static class DedicatedRuntime
     /// <summary>Saves now for the cleanup (SaveBefore) and reports whether it worked; false at once while a save runs.</summary>
     internal static void SaveNow(Action<bool> done)
     {
-        var world = MpPlugin.App?.Server?.Entity.Get<WorldSessionComponent>();
+        var world = MpPlugin.App?.Server()?.Entity.Get<WorldSessionComponent>();
         if (world == null || _saving || _exiting) { done(false); return; }
         SaveAndReport(world, done).SkipWait();
     }
@@ -589,7 +590,7 @@ internal static class DedicatedRuntime
         else if (command.StartsWith("motd", StringComparison.OrdinalIgnoreCase) && (command.Length == 4 || command[4] == ' ')) SetMotd(command.Substring(4).Trim());
         else if (command.Equals("save", StringComparison.OrdinalIgnoreCase))
         {
-            var world = app.Server?.Entity.Get<WorldSessionComponent>();
+            var world = app.Server()?.Entity.Get<WorldSessionComponent>();
             if (world == null) throw new InvalidOperationException("World has not loaded yet.");
             Save(world, false).SkipWait();
         }
@@ -850,7 +851,7 @@ internal static class DedicatedRuntime
     {
         if (!Requested || Config == null || _allowExit || !(Config.SaveOnExit || _forceSaveOnExit)) return true;
         if (_exiting) return false;
-        var world = MpPlugin.App?.Server?.Entity.Get<WorldSessionComponent>();
+        var world = MpPlugin.App?.Server()?.Entity.Get<WorldSessionComponent>();
         if (world == null) return true;
         _exiting = true;
         if (Error?.StartsWith("final save:", StringComparison.Ordinal) == true) { Error = null; ErrorDetail = null; }
@@ -918,8 +919,8 @@ internal static class DedicatedRuntime
                 {
                     SteamId = p.Peer.Value.Value, p.Name, State = p.CharacterNetId > 0 ? "Playing" : "Joining"
                 }).ToArray() ?? [],
-                Headless, NativeClientPresent = MpPlugin.App?.Client != null,
-                NativePlayerClientIds = _loaded ? MpPlugin.App?.Server?.Entity.Get<WorldSessionComponent>()?.OwnedSession?.SessionComponents?
+                Headless, NativeClientPresent = MpPlugin.App?.Client() != null,
+                NativePlayerClientIds = _loaded ? MpPlugin.App?.Server()?.Entity.Get<WorldSessionComponent>()?.OwnedSession?.SessionComponents?
                     .Get<Keen.Game2.Simulation.GameSystems.Identities.IdentitiesSessionComponent>().GetClientIds().Select(id => id.Id).ToArray() : null,
                 PresentationComponents = Headless ? MpPlugin.App?.Scene.Engine?.Components
                     .Where(c => HeadlessEngine.IsGraphical(c.GetType())).Select(c => c.GetType().FullName).ToArray() : null,

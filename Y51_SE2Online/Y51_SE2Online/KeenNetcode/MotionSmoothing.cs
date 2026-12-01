@@ -89,7 +89,7 @@ internal static class MotionSmoothing
 	private static readonly HashSet<Entity> Refused = new();
 
 	/// <summary>A joined player's game: SE2 Online plays back everything the server moves (<see cref="Sync.PlayoutClock"/>).</summary>
-	private static bool Playout => _playoutInstalled && MpPlugin.App?.ServerSession == null && Y51_SE2Online.NetHost.NetSession.Current?.Client != null;
+	private static bool Playout => _playoutInstalled && MpPlugin.App?.ServerSession() == null && Y51_SE2Online.NetHost.NetSession.Current?.Client != null;
 
 	/// <summary>Main menu: let go of the last world's scene and characters.</summary>
 	internal static void Reset()
@@ -243,7 +243,7 @@ internal static class MotionSmoothing
 	// the game runs an in-process server too, and the ship a player stood up in (no longer the grid it controls) was played
 	// on this clock a few frames back while the character stayed on the game's: the ship drawn behind the character, more
 	// with speed, collisions where the ship really was.
-	private static bool HostPlayoutWanted => _playoutInstalled && !HostPlayoutOff && MpPlugin.App?.ServerSession != null
+	private static bool HostPlayoutWanted => _playoutInstalled && !HostPlayoutOff && MpPlugin.App?.ServerSession() != null
 		&& Y51_SE2Online.NetHost.NetSession.Current is { IsHost: true, HasStopped: false };
 	// Decided once per client tick (ClientTick). Hosting starts and stops in a running world, and nothing advances the
 	// clock in between: it and the tracks start afresh on each change, or the clock would jump by the time it stood still
@@ -353,7 +353,7 @@ internal static class MotionSmoothing
 		{
 			Clock.Arrive(state.ServerTime.Ticks);
 			if (MpClock.NowMs() < _playoutRetryMs) return false;
-			if (!ReferenceEquals(target.Scene, MpPlugin.App?.ClientSession?.Scene) || ReferenceEquals(target, OwnMotion.Driving)) return false;
+			if (!ReferenceEquals(target.Scene, MpPlugin.App?.ClientSession()?.Scene) || ReferenceEquals(target, OwnMotion.Driving)) return false;
 			if (PlayOwnOff && _mine.Contains(target.DEntity)) { if (Tracks.ContainsKey(target)) Drop(target); return false; }
 			bool first = (state.Flags & MotionStateFlags.Teleported) != 0;
 			// The sample that attaches a body's playback goes to the game as before, and starts its track too (the next one
@@ -425,7 +425,7 @@ internal static class MotionSmoothing
 	{
 		if (!Tracks.Remove(entity, out var track)) return;
 		AskedParent.Remove(entity);
-		var scene = MpPlugin.App?.ClientSession?.Scene;
+		var scene = MpPlugin.App?.ClientSession()?.Scene;
 		if (scene == null || !ReferenceEquals(entity.Scene, scene) || SyncEngine.EngineCodec.IsDead(entity) || !track.Last(out var last)) return;
 		ref var history = ref DataMarshal.TryGetDataPointer<MotionHistory>(scene, entity.DEntity, writeAccess: true);
 		if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref history)) return;
@@ -451,7 +451,7 @@ internal static class MotionSmoothing
 	private static void Play(Session session)
 	{
 		var interpolation = session.SessionComponents.TryGet<MotionInterpolationSessionComponent>();
-		var scene = MpPlugin.App?.ClientSession?.Scene;
+		var scene = MpPlugin.App?.ClientSession()?.Scene;
 		lock (Gate)
 		{
 			if (interpolation == null || scene == null) { _haveNext = false; return; }

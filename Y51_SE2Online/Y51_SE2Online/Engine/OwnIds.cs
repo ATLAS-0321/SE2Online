@@ -26,9 +26,13 @@ internal sealed class OwnIds : ReplicationSerializationContextBase
 
 	public override ReplicatedValuePlacement GetPlacement(object obj) => ReplicatedValuePlacement.Reference;
 
-	public override NetworkId? TryGetId(object instance) => _toId.TryGetValue(instance, out var id) ? id : null;
+	public override CustomNetworkId? TryGetId(object instance) => IdOf(instance);
 
-	public override object? TryGetObject(NetworkId id)
+	public override object? TryGetObject(in CustomNetworkId id) => id.TryGetAs<NetworkId>() is { } own ? ObjectOf(own) : null;
+
+	public NetworkId? IdOf(object instance) => _toId.TryGetValue(instance, out var id) ? id : null;
+
+	public object? ObjectOf(NetworkId id)
 	{
 		object? found = _toObject.GetValueOrDefault(id);
 		if (found == null && CurrentStrategy == Keen.VRage.Multiplayer.Replications.FailureStrategies.ReplicationFailureStrategy.Skip) _skipMisses++;
@@ -44,7 +48,7 @@ internal sealed class OwnIds : ReplicationSerializationContextBase
 	/// <summary>Lookups on this thread that found nothing while a skip-on-fail value was being read.</summary>
 	internal static int SkipMisses => _skipMisses;
 
-	public override NetworkId? TryGetRetiredId(object instance) => _retired.TryGetValue(instance, out object? id) ? (NetworkId)id : null;
+	public NetworkId? TryGetRetiredId(object instance) => _retired.TryGetValue(instance, out object? id) ? (NetworkId)id : null;
 
 	/// <summary>Server: the object's id, allocated now if it has none.</summary>
 	public NetworkId GetOrAdd(object instance, out bool added)
@@ -134,7 +138,7 @@ internal sealed class OwnIds : ReplicationSerializationContextBase
 	public bool IsLeaving(NetworkId id) => _leaving.ContainsKey(id);
 
 	/// <summary>The object was destroyed in this job: it still resolves for what names it, but nothing more is written to it.</summary>
-	public bool IsLeaving(object? instance) => instance != null && TryGetId(instance) is { } id && _leaving.TryGetValue(id, out object? old) && ReferenceEquals(old, instance);
+	public bool IsLeaving(object? instance) => instance != null && IdOf(instance) is { } id && _leaving.TryGetValue(id, out object? old) && ReferenceEquals(old, instance);
 
 	/// <summary>A new object arrives under an id whose old object is leaving in this job: the old pairing ends now.</summary>
 	public void FinishLeaving(NetworkId id)
@@ -159,11 +163,9 @@ internal sealed class OwnBatchIds(OwnIds ids, HashSet<object> payloadObjects) : 
 {
 	public override ReplicatedValuePlacement GetPlacement(object obj) => payloadObjects.Contains(obj) ? ReplicatedValuePlacement.InPayload : ReplicatedValuePlacement.Reference;
 
-	public override NetworkId? TryGetId(object instance) => ids.TryGetId(instance);
+	public override CustomNetworkId? TryGetId(object instance) => ids.TryGetId(instance);
 
-	public override object? TryGetObject(NetworkId id) => ids.TryGetObject(id);
-
-	public override NetworkId? TryGetRetiredId(object instance) => ids.TryGetRetiredId(instance);
+	public override object? TryGetObject(in CustomNetworkId id) => ids.TryGetObject(id);
 }
 
 /// <summary>Which objects one player holds or is about to receive (the game's own bookkeeping, keyed by SE2 Online's ids).</summary>

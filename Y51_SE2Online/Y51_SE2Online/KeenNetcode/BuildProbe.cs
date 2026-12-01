@@ -105,7 +105,7 @@ internal static class BuildProbe
 
 	public static void Client(IMpLog log, long now)
 	{
-		if (_atMs < 0 || !Requested || MpPlugin.App?.ClientSession is not { } session || MpPlugin.App._isTransitioning.IsSet || Me(session) == null) return;
+		if (_atMs < 0 || !Requested || MpPlugin.App?.ClientSession() is not { } session || MpPlugin.App.IsTransitioning() || Me(session) == null) return;
 		if (_atMs == 0) { _atMs = now + 20000; return; }
 		if (now < _atMs) return;
 		_atMs = -1;

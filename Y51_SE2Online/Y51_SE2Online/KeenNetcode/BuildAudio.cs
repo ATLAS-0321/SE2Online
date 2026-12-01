@@ -46,7 +46,7 @@ internal static class BuildAudio
 
 	private static void OwnBuildPrefix()
 	{
-		if (AdminAccess.InSession && MpPlugin.App?.ClientSession != null) AudioRouting.Instance.NoteOwnBuild(MpClock.NowMs());
+		if (AdminAccess.InSession && MpPlugin.App?.ClientSession() != null) AudioRouting.Instance.NoteOwnBuild(MpClock.NowMs());
 	}
 
 	private static bool AudioPrefix(BlockPlacementClientSessionComponent __instance, MethodBase __originalMethod)

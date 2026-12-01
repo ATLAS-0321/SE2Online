@@ -241,7 +241,7 @@ internal static class ServerPerf
 		_waitTicks = 0;
 		if (Trace && frame != null) TraceFrame(frame, wait, jobs);
 		long now = MpClock.NowMs();
-		if (_stallMs > 0 && app.Server != null)
+		if (_stallMs > 0 && app.Server() != null)
 		{
 			if (_nextStallMs == 0) _nextStallMs = now + _stallEveryMs;
 			else if (now >= _nextStallMs) { _nextStallMs += _stallEveryMs; Thread.Sleep(_stallMs); }
@@ -252,7 +252,7 @@ internal static class ServerPerf
 			_worstMs = Math.Max(_worstMs, frame.FrameMs);
 			_worstWorkMs = Math.Max(_worstWorkMs, frame.FrameMs - wait);
 		}
-		var clock = app.Server?.Entity.Get<WorldSessionComponent>()?.OwnedSession?.SessionComponents?.TryGet<GameTimeSessionComponent>();
+		var clock = app.Server()?.Entity.Get<WorldSessionComponent>()?.OwnedSession?.SessionComponents?.TryGet<GameTimeSessionComponent>();
 		if (clock == null) { _windowStartMs = 0; return; }
 		double world = clock.FrameTime.TotalSeconds;
 		if (_windowStartMs == 0) { Reset(now, world); return; }

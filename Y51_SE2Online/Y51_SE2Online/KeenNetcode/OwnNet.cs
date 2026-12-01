@@ -22,8 +22,10 @@ using KTask = Keen.VRage.Library.Threading.Task;
 namespace Y51_SE2Online.KeenNetcode;
 
 /// <summary>The server an SE2 Online join connected to (its link is SE2 Online's own, not the game's).</summary>
-internal sealed record OwnSessionID(ulong Host, string Label) : GameSessionID
+internal sealed class OwnSessionID(ulong host, string label) : GameSessionID
 {
+	public ulong Host { get; } = host;
+	public string Label { get; } = label;
 	public override string ToString() => Label;
 }
 

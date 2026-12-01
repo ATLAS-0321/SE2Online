@@ -214,7 +214,7 @@ internal static class KeenRespawn
         }
         if (now < _rigRequestAt) return;
         _rigRequestAt = -1;
-        var session = MpPlugin.App?.ClientSession;
+        var session = MpPlugin.App?.ClientSession();
         if (session == null || !(Local || AdminAccess.Joined) || session.TryGet<Keen.Game2.Simulation.GameSystems.Respawn.IRespawn>() is not ClientRespawnSessionComponent respawn)
         {
             GameLog.Instance.Info($"spawn: rig request skipped (client session {session != null}, hosting {AdminAccess.Hosting}, host world {HostWorld.Current != null}, joined {AdminAccess.Joined})");
@@ -238,7 +238,7 @@ internal static class KeenRespawn
 
     private static Entity? OwnLivingCharacter(long identity)
     {
-        var session = MpPlugin.App?.ClientSession;
+        var session = MpPlugin.App?.ClientSession();
         if (session == null) return null;
         foreach (Entity character in session.GetEntitiesOfType<CharacterLifeComponent>())
             if (character.Get<CharacterLifeComponent>().IsAlive && TeamPermissions.OwnerOf(character) == identity) return character;

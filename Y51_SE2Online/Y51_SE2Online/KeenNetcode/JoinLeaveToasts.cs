@@ -30,7 +30,7 @@ internal static class JoinLeaveToasts
 	{
 		try
 		{
-			if (MpPlugin.App?.ClientSession?.SessionComponents.TryGet<IdentitiesSessionComponent>()?.TryGetIdentityOf(user) is not { } identity) return null;
+			if (MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<IdentitiesSessionComponent>()?.TryGetIdentityOf(user) is not { } identity) return null;
 			long id = (long)identity;
 			var joined = SyncEngine.ClientWorld.Current?.SessionPlayers.FirstOrDefault(p => p.Identity == id);
 			if (joined is { Name.Length: > 0 } player) return player.Name;

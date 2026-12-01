@@ -52,7 +52,7 @@ internal static class ToolReach
 		long owner = TeamPermissions.OwnerOf(actor);
 		if (owner == 0 || !Sync.PlayerIdentities.IsHuman(owner)) return;
 		// The co-op host's own character is not lagging: it runs in the same process as the server.
-		if (MpPlugin.App?.ClientSession?.SessionComponents.TryGet<ClientPlayersSessionComponent>() is { } local && (long)local.LocalPlayerIdentity == owner) return;
+		if (MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<ClientPlayersSessionComponent>() is { } local && (long)local.LocalPlayerIdentity == owner) return;
 		Entity gridRoot = grid.GetTopLevelParent();
 		if (actor.TryGet<CharacterSupportTrackerComponent>() is { } support && support.SupportingEntities.Any(s => s.GetTopLevelParent() == gridRoot)
 			&& StoppedByDeck(__instance, actor, gridRoot, origin.WorldTransform.Position, intersection))

@@ -84,7 +84,7 @@ internal static class PermissionHooks
 		if (!enabled || !Server) return;
 		try
 		{
-			var owner = MpPlugin.App?.ServerSession?.SessionComponents.TryGet<OwnershipSessionComponent>()?.TryGetOwnerOf(__instance.Entity);
+			var owner = MpPlugin.App?.ServerSession()?.SessionComponents.TryGet<OwnershipSessionComponent>()?.TryGetOwnerOf(__instance.Entity);
 			if (owner is { } id && Denied((long)id, "voxel.drill")) enabled = false;
 		}
 		catch (Exception) { }

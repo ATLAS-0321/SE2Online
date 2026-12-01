@@ -304,7 +304,7 @@ internal static class CustomRulesHost
 		long now = Environment.TickCount64;
 		if (now < _nextSaveCheckMs) return;
 		_nextSaveCheckMs = now + 2000;
-		string id = MpPlugin.App?.Server?.Entity.Get<WorldSessionComponent>()?.SaveContainerId?.ToString();
+		string id = MpPlugin.App?.Server()?.Entity.Get<WorldSessionComponent>()?.SaveContainerId?.ToString();
 		if (string.IsNullOrEmpty(id) || WorldRulesStore.IsNew(id)) return;
 		RulesDocument rules;
 		lock (Gate) { rules = _current; _unsaved = false; _worldLabel = id; }
@@ -320,7 +320,7 @@ internal static class CustomRulesHost
 		string report;
 		lock (Gate)
 		{
-			if (MpPlugin.App?.Server == null) return "No world of yours is running.";
+			if (MpPlugin.App?.Server() == null) return "No world of yours is running.";
 			_current = rules == null || rules.IsEmpty ? null : rules;
 			var outcome = CustomRulesEngine.ApplyDefinitions(_current);
 			_hostApplied = outcome.Applied;

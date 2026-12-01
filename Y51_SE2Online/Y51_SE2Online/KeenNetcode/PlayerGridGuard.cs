@@ -73,7 +73,7 @@ internal static class PlayerGridGuard
 	private static void EnterAndPurge(object __instance, System.Reflection.MethodBase __originalMethod)
 	{
 		_automatic++;
-		if (_automatic > 1 || !On || MpPlugin.App?.ServerSession is not { } session) return;
+		if (_automatic > 1 || !On || MpPlugin.App?.ServerSession() is not { } session) return;
 		// A despawn state machine: only where it starts (the space despawn also at state 0); its later steps run in the
 		// game's parallel sections, after the list it saves was taken.
 		if (__originalMethod.Name == "MoveNext" && __instance != null && AccessTools.Field(__instance.GetType(), "<>1__state")?.GetValue(__instance) is int state
@@ -102,7 +102,7 @@ internal static class PlayerGridGuard
 	// A world area saves its grids, then deletes them: a player group never goes into the save, and is no longer managed.
 	private static void AreaSavePrefix(object entities)
 	{
-		if (!On || entities is not IList<Entity> list || MpPlugin.App?.ServerSession is not { } session) return;
+		if (!On || entities is not IList<Entity> list || MpPlugin.App?.ServerSession() is not { } session) return;
 		try
 		{
 			var areas = session.SessionComponents.TryGet<Keen.VRage.Core.Game.GameSystems.ManagedWorldAreas.ManagedWorldAreaSessionComponent>();

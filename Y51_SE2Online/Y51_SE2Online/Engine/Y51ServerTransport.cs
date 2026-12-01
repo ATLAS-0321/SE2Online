@@ -226,7 +226,7 @@ internal sealed class Y51ServerTransport : Y51PeerTransport, IServerPeerTranspor
 		foreach (TObject instance in instances)
 		{
 			// An object without an id never went to anyone (and 0 is the session itself: never destroyed).
-			if (Host.Ids.TryGetId(instance) is { Value: > 0 } id) ids.Add(id.Value);
+			if (Host.Ids.IdOf(instance) is { Value: > 0 } id) ids.Add(id.Value);
 			else if (Host.Ids.TryGetRetiredId(instance) is { Value: > 0 } retired) ids.Add(retired.Value);
 			ForgetSent(instance);
 		}

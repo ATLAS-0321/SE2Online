@@ -300,7 +300,7 @@ internal static partial class ServerAccess
 
 	/// <summary>The client's identity, or 0 for a client that has none yet (GetIdentityFromClient throws for those).</summary>
 	internal static IdentityId IdentityOf(Keen.VRage.Multiplayer.ClientId client)
-		=> MpPlugin.App?.ServerSession?.SessionComponents.TryGet<IdentitiesSessionComponent>() is { } identities && identities._clientIds.TryGetValue(client, out var identity) ? identity : default;
+		=> MpPlugin.App?.ServerSession()?.SessionComponents.TryGet<IdentitiesSessionComponent>() is { } identities && identities._clientIds.TryGetValue(client, out var identity) ? identity : default;
 
 	/// <summary>Another human player's living character. Bodies stay lootable and NPCs stay usable.</summary>
 	internal static bool IsForeignCharacter(Entity entity, long identity)
@@ -439,7 +439,7 @@ internal static partial class ServerAccess
 			// NPC and unowned grids keep SE2's own rule, which is no check: stations' trade terminals, encounter loot and
 			// vehicles are there to be used, and SE2's owner-only answer refused them all.
 			if (!PlayerIdentities.IsHuman(TeamPermissions.OwnerOf(entity))) return true;
-			var permissions = MpPlugin.App?.ServerSession?.SessionComponents.TryGet<PermissionsSessionComponent>();
+			var permissions = MpPlugin.App?.ServerSession()?.SessionComponents.TryGet<PermissionsSessionComponent>();
 			if (permissions == null) return true;
 			if (entity.TryGet<CubeBlockComponent>() is { } block)
 			{
@@ -534,7 +534,7 @@ internal static partial class ServerAccess
 	}
 
 	private static RespawnPerPlayerData? RespawnData(IdentityId identity)
-		=> MpPlugin.App?.ServerSession is { } session ? Keen.VRage.Core.Game.Components.GameEntityExtensions.Get<IPerPlayerData>(session).GetPerPlayerData<RespawnPerPlayerData>(identity) : null;
+		=> MpPlugin.App?.ServerSession() is { } session ? Keen.VRage.Core.Game.Components.GameEntityExtensions.Get<IPerPlayerData>(session).GetPerPlayerData<RespawnPerPlayerData>(identity) : null;
 
 	private static Entity? HomeOf(IdentityId identity) => RespawnData(identity)?.HomePoint;
 

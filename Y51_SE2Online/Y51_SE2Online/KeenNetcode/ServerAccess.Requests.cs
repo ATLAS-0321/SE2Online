@@ -185,7 +185,7 @@ internal static partial class ServerAccess
 	}
 
 	private static Entity? ToolbarBlock(Keen.VRage.Multiplayer.SecureIds.EntityId id)
-		=> MpPlugin.App?.ServerSession?.SessionComponents.TryGet<Keen.Game2.Simulation.StreamedUI.Terminal.ControlPanel.BlockToolbarReplicationServerSessionComponent>() is { } toolbars
+		=> MpPlugin.App?.ServerSession()?.SessionComponents.TryGet<Keen.Game2.Simulation.StreamedUI.Terminal.ControlPanel.BlockToolbarReplicationServerSessionComponent>() is { } toolbars
 			&& toolbars._idToToolbar.TryGetValue(id, out var toolbar) ? toolbar.Entity : null;
 
 	/// <summary>The checks a player's story gets past the generic ones, by story; null lets it run.</summary>
@@ -221,7 +221,7 @@ internal static partial class ServerAccess
 		if (owner == typeof(BlueprintHelpers) && name == "SerializeGrid" && !CopyOff)
 		{
 			var grid = Field<SkipOnReplicationFail<CubeGridComponent>>(story, "grid").Value?.Entity;
-			var permissions = MpPlugin.App?.ServerSession?.SessionComponents.TryGet<PermissionsSessionComponent>();
+			var permissions = MpPlugin.App?.ServerSession()?.SessionComponents.TryGet<PermissionsSessionComponent>();
 			// The same check the game's own copy story (TryCopy) makes.
 			if (grid != null && permissions != null && !permissions.CanCopy(grid, new IdentityId(caller))) return "copying a grid the player may not copy";
 		}

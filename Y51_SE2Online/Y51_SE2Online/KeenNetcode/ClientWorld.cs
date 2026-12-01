@@ -105,7 +105,7 @@ internal sealed class ClientWorld
 			// Back at the main menu nothing may keep the last world reachable into the next load: these statics can hold
 			// its session or entities until the next world replaces them, and a rejoin then loads a big world while the old
 			// one is still in memory.
-			if (MpPlugin.App is not { } app || app.Client == null && app.Server == null)
+			if (MpPlugin.App is not { } app || app.Client() == null && app.Server() == null)
 			{
 				// Each on its own: one that throws must not keep the others, or leaving the mode, from happening.
 				foreach (var (what, reset) in new (string, Action)[]
@@ -145,7 +145,7 @@ internal sealed class ClientWorld
 	{
 		get
 		{
-			var session = MpPlugin.App?.ClientSession;
+			var session = MpPlugin.App?.ClientSession();
 			if (session == null) return null;
 			if (!ReferenceEquals(session, _idsFor)) (_ids, _idsFor) = (new SessionIds(session, server: false), session);
 			return _ids;
@@ -229,7 +229,7 @@ internal sealed class ClientWorld
 			_preparedFor = join;
 			_preparing = PrepareMods(join);
 		}
-		if (_preparing is { IsCompleted: true } prepared && _preparedFor is { } target && !app._isTransitioning.IsSet)
+		if (_preparing is { IsCompleted: true } prepared && _preparedFor is { } target && !app.IsTransitioning())
 		{
 			_preparing = null;
 			_pendingJoin = null;
@@ -259,7 +259,7 @@ internal sealed class ClientWorld
 				if (Progress.Stage < JoinStage.Loading) Progress.Set(JoinStage.Loading, now);
 				// The connect timeout can call a join failed (or a rejoin lost) whose load then finishes: the world is up, so
 				// it is a join again, unless its connection was lost meanwhile.
-				else if (app.Client != null && RejoinPolicy.AfterLateLoad(Progress.Stage, lost != null) is { } late)
+				else if (app.Client() != null && RejoinPolicy.AfterLateLoad(Progress.Stage, lost != null) is { } late)
 				{
 					_backToMenu = false;
 					if (late == JoinStage.Lost)
@@ -286,20 +286,20 @@ internal sealed class ClientWorld
 				// The game unloads the main menu before it loads the host's world; a join that fails after that left the
 				// player on a frozen 0% loading screen.
 				_backToMenu = true;
-				Decide(JoinEvent.LoadFault, now, app.Client != null, refusal != null, why, "the rejoin failed: " + ex.GetBaseException().Message);
+				Decide(JoinEvent.LoadFault, now, app.Client() != null, refusal != null, why, "the rejoin failed: " + ex.GetBaseException().Message);
 			}
 		}
 		if (System.Threading.Interlocked.Exchange(ref _joinEnded, null) is { } ended)
 		{
 			_backToMenu = true;
 			string? refusal = Refusal();
-			Decide(JoinEvent.JoinEnded, now, app.Client != null, refusal != null, refusal ?? "Joining failed: " + ended, "the rejoin failed: " + ended);
+			Decide(JoinEvent.JoinEnded, now, app.Client() != null, refusal != null, refusal ?? "Joining failed: " + ended, "the rejoin failed: " + ended);
 		}
 		if (!_lossSeen && System.Threading.Volatile.Read(ref _lossReported) is { } loss)
 		{
 			_lossSeen = true;
 			string? refusal = Refusal();
-			Decide(JoinEvent.Loss, now, app.Client != null, refusal != null, refusal ?? loss, loss);
+			Decide(JoinEvent.Loss, now, app.Client() != null, refusal != null, refusal ?? loss, loss);
 		}
 		// The session change of an automatic rejoin failed (the old session never closed): networking is stopped, so the
 		// player decides; the rejoin never started and does not count.
@@ -317,7 +317,7 @@ internal sealed class ClientWorld
 			if (_rejoinDueMs == 0) ScheduleRejoin(now);
 			// Not while the game is still loading or unloading a world: stopping SE2 Online's session in the middle of the
 			// game's own join made the server refuse it, and that refusal closed the game (F20).
-			else if (now >= _rejoinTryMs && RejoinPolicy.Next(now, _rejoinDueMs, app._isTransitioning.IsSet) is var step && step != RejoinStep.Wait)
+			else if (now >= _rejoinTryMs && RejoinPolicy.Next(now, _rejoinDueMs, app.IsTransitioning()) is var step && step != RejoinStep.Wait)
 			{
 				if (step == RejoinStep.GiveUp)
 				{
@@ -349,7 +349,7 @@ internal sealed class ClientWorld
 		}
 		if (Progress.Stage == JoinStage.Playing && _playingSinceMs > 0 && s_rejoin.Stable(now - _playingSinceMs))
 			_log.Info($"client: in the world for {RejoinPolicy.StableMs / 60000} min without a loss; automatic rejoins start again at zero");
-		if (_backToMenu && !app._isTransitioning.IsSet && app.Client == null && app.Server == null)
+		if (_backToMenu && !app.IsTransitioning() && app.Client() == null && app.Server() == null)
 		{
 			_backToMenu = false;
 			if (!_menuAsked)
@@ -361,7 +361,7 @@ internal sealed class ClientWorld
 		// The server ended this player's session while in its world (kicked, banned, refused after a settings change): leave
 		// the world the way the Leave button does, which also stops SE2 Online's link from dialling the server again. The
 		// kick/ban notice shows at the main menu (AdminAccess.Tick).
-		if (Progress.Stage == JoinStage.Rejected && !_leftAfterReject && app.Client != null && !app._isTransitioning.IsSet)
+		if (Progress.Stage == JoinStage.Rejected && !_leftAfterReject && app.Client() != null && !app.IsTransitioning())
 		{
 			_leftAfterReject = true;
 			_log.Info("client: the server ended this session (" + (_session?.RejectReason ?? "refused") + "); leaving its world");
@@ -376,8 +376,8 @@ internal sealed class ClientWorld
 			_log.Warn("client: " + timeout);
 			// Set either way: a loss reported after this keeps the timeout's reason.
 			_backToMenu = true;
-			Decide(JoinEvent.Timeout, now, app.Client != null, refused: false, timeout, $"the rejoin failed: no answer from the server within {ConnectTimeoutMs / 1000} s");
-			if (!app._isTransitioning.IsSet && (app.Client != null || app.Server != null))
+			Decide(JoinEvent.Timeout, now, app.Client() != null, refused: false, timeout, $"the rejoin failed: no answer from the server within {ConnectTimeoutMs / 1000} s");
+			if (!app.IsTransitioning() && (app.Client() != null || app.Server() != null))
 			{
 				_menuAsked = true;
 				app.Disconnect();
@@ -388,11 +388,11 @@ internal sealed class ClientWorld
 		if (_session?.Accept != null && Progress.Stage is JoinStage.Connecting or JoinStage.Receiving or JoinStage.Loading)
 		{
 			if (Progress.Stage == JoinStage.Connecting) Progress.Set(JoinStage.Receiving, now);
-			if (app.Client != null && Progress.Stage == JoinStage.Receiving) Progress.Set(JoinStage.Loading, now);
+			if (app.Client() != null && Progress.Stage == JoinStage.Receiving) Progress.Set(JoinStage.Loading, now);
 		}
 		// Keen's session is loaded: the player is in, with a body or at Keen's own respawn screen (a new survival player),
 		// which a "waiting for your character" overlay would only cover.
-		if (Progress.Stage is JoinStage.Loading or JoinStage.WaitingForCharacter && app.Client != null && !app._isTransitioning.IsSet && app._sessionLoadingFinished == null)
+		if (Progress.Stage is JoinStage.Loading or JoinStage.WaitingForCharacter && app.Client() != null && !app.IsTransitioning() && app._sessionLoadingFinished == null)
 			Progress.Set(JoinStage.Playing, now);
 		if (Progress.Stage != _loggedStage)
 		{
@@ -407,7 +407,7 @@ internal sealed class ClientWorld
 			_log.Info($"selftest: join bar {Progress.Stage} {bar.Status}: {bar.Detail.Split('\n')[2]}");
 		}
 #endif
-		if (Progress.Stage == JoinStage.Playing) ClientClock.Tick(app.ClientSession, now);
+		if (Progress.Stage == JoinStage.Playing) ClientClock.Tick(app.ClientSession(), now);
 		s_ui?.Update(app, Progress, now);
 		UpdateNametags();
 #if !PULSAR
@@ -460,9 +460,9 @@ internal sealed class ClientWorld
 	/// <summary>Main thread (MpPlugin.Tick): a join that ended with no join session of ours goes back to the main menu.</summary>
 	internal static void ReturnOrphanJoin(Keen.Game2.GameAppComponent app)
 	{
-		if (!s_orphanJoinEnded || Current != null || MpPlugin.Controller?.Busy == true || app._isTransitioning.IsSet) return;
+		if (!s_orphanJoinEnded || Current != null || MpPlugin.Controller?.Busy == true || app.IsTransitioning()) return;
 		s_orphanJoinEnded = false;
-		if (app.Client != null || app.Server != null) return;
+		if (app.Client() != null || app.Server() != null) return;
 		GameLog.Instance.Info("client: a join that was not ours to finish ended; back to the main menu");
 		app.Disconnect();
 	}
@@ -605,7 +605,7 @@ internal sealed class ClientWorld
 	private void UpdateNametags()
 	{
 		var session = _session;
-		var game = MpPlugin.App?.ClientSession;
+		var game = MpPlugin.App?.ClientSession();
 		if (session == null || game == null || !NametagOverlay.Enabled || Progress.Stage != JoinStage.Playing) return;
 		try
 		{

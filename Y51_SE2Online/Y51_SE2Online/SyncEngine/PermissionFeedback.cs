@@ -49,7 +49,7 @@ internal static class PermissionFeedback
     {
         try
         {
-            if (!enabled || !AdminAccess.Joined || __instance.Entity == null || MpPlugin.App?.ClientSession is not { } session) return;
+            if (!enabled || !AdminAccess.Joined || __instance.Entity == null || MpPlugin.App?.ClientSession() is not { } session) return;
             var at = __instance.Entity.Data.GetWorldTransform();
             var tip = at.Position + (Vector3D)at.Orientation.GetForward() * 2;
             foreach (var zone in session.GetEntitiesOfType<Keen.Game2.Simulation.WorldObjects.SafeZones.SafeZoneComponent>())
@@ -126,7 +126,7 @@ internal static class PermissionFeedback
     internal static bool Notify(string title, string text)
     {
         if (_toast != null) return false;
-        var ui = MpPlugin.App?.ClientSession?.SessionComponents.TryGet<SessionInGameUISessionComponent>();
+        var ui = MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<SessionInGameUISessionComponent>();
         _toast = ui?.DisplayNotification(new NotificationViewModel(title, text, TimeSpan.FromSeconds(3)));
         if (_toast != null) _toast.OnDisposed += _ => _toast = null;
         return _toast != null;

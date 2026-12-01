@@ -27,7 +27,7 @@ internal static class PlayerAudio
 	/// <summary>A character owned by someone other than this game's player (another player or an NPC).</summary>
 	private static bool IsOtherCharacter(Entity? character)
 	{
-		if (character == null || character.TryGet<CharacterLifeComponent>() == null || MpPlugin.App?.ClientSession is not { } session) return false;
+		if (character == null || character.TryGet<CharacterLifeComponent>() == null || MpPlugin.App?.ClientSession() is not { } session) return false;
 		var players = session.SessionComponents.TryGet<ClientPlayersSessionComponent>();
 		return players != null && TeamPermissions.OwnerOf(character) != (long)players.LocalPlayerIdentity;
 	}

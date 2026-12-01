@@ -64,8 +64,8 @@ internal static class ProjectionProbe
 		if (!Requested) return;
 		try
 		{
-			if (ReferenceEquals(session, MpPlugin.App?.ServerSession)) Server(session);
-			else if (ReferenceEquals(session, MpPlugin.App?.ClientSession)) Client(session);
+			if (ReferenceEquals(session, MpPlugin.App?.ServerSession())) Server(session);
+			else if (ReferenceEquals(session, MpPlugin.App?.ClientSession())) Client(session);
 		}
 		catch (Exception ex) { GameLog.Instance.WarnOnce("proj-probe", "selftest-proj: tick failed: " + ex); }
 	}

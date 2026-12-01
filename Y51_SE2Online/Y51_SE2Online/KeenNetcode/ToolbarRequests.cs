@@ -100,7 +100,7 @@ internal static class ToolbarRequests
 		// The co-op host's own game runs in process: no network ids, nothing to name.
 		var session = __instance.Entity.GetSession();
 		var mapper = Engine.OwnHost.Existing(session) is { IsServer: false } own ? own.Ids : null;
-		if (mapper == null || mapper.TryGetId(toolbar) != null || mapper.TryGetRetiredId(toolbar) != null) return true;
+		if (mapper == null || mapper.IdOf(toolbar) != null || mapper.TryGetRetiredId(toolbar) != null) return true;
 		if (System.Threading.Interlocked.Increment(ref Unnamed) == 1)
 			GameLog.Instance.Warn($"toolbars: {Name(toolbar)} ({toolbar}) has no network id in this game, so its toolbar cannot be asked for yet; sitting down again asks again. {Why(session.SessionComponents, mapper, toolbar)}");
 		__result = Keen.VRage.Library.Threading.Task.FromResult<BlockToolbarModel>(null);
@@ -141,7 +141,7 @@ internal static class ToolbarRequests
 		{
 			var top = Keen.VRage.Core.Game.Data.ParentDataFunctions.GetTopLevelParent(seat);
 			if (top == null || ReferenceEquals(top, seat)) return "none";
-			return $"{top}, network id {mapper.TryGetId(top)?.ToString() ?? mapper.TryGetRetiredId(top)?.ToString() ?? "none"}, {top.GetComposition()?.DebugNameShort ?? "?"}";
+			return $"{top}, network id {mapper.IdOf(top)?.ToString() ?? mapper.TryGetRetiredId(top)?.ToString() ?? "none"}, {top.GetComposition()?.DebugNameShort ?? "?"}";
 		});
 		return $"Paired by the replay: {paired}; stub: {stub}; client-only tag: {clientOnly}; grid: {grid}";
 	}

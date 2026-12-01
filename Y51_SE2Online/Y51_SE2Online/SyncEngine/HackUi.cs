@@ -7,7 +7,7 @@ using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
-using Keen.Game2.Client.UI.HUD.Notification;
+using Keen.Game2.Client.UI.HUD.Notifications;
 using Keen.Game2.Client.UI.InGame;
 using Keen.Game2.Client.UI.Library;
 using Keen.Game2.Client.UI.Library.Dialogs.TwoOptionsDialog;
@@ -95,7 +95,7 @@ internal static class HackUi
 
     private static void Notify(Keen.Game2.GameAppComponent app, string text)
     {
-        try { app.ClientSession?.SessionComponents.TryGet<SessionInGameUISessionComponent>()?.ShowNotification(HudNotification.CreateTextNotification(default, OnlineUi.Raw(text))); }
+        try { app.ClientSession()?.SessionComponents.TryGet<SessionInGameUISessionComponent>()?.ShowNotification(HudNotification.CreateTextNotification(default, OnlineUi.Raw(text))); }
         catch (Exception ex) { GameLog.Instance.WarnOnce("hack-toast", "hacking: HUD notice failed: " + ex.Message); }
     }
 

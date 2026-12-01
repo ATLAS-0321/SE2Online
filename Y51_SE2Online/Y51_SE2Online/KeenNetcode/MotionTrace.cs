@@ -203,7 +203,7 @@ internal static class MotionTrace
 			bool ticked = _frame != _ticksSeenAtFrame;
 			_ticksSeenAtFrame = _frame;
 			_renderFrames++;
-			var camera = MpPlugin.App?.ClientSession?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController?.CameraSystem?.RenderCameraEntity;
+			var camera = MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController?.CameraSystem?.RenderCameraEntity;
 			string note = (ticked ? "tick=1" : "tick=0") + $" render={_renderFrames} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} gcpause={GC.GetTotalPauseDuration().TotalMilliseconds:0.0} alloc={GC.GetAllocatedBytesForCurrentThread() / 1024}" + TakeRenderOps();
 			if (camera != null && camera.Scene != null) Add("render", "camera", default, "render-camera", camera.Data.GetWorldTransform(), null, 0, 0, 0, double.NaN, 0, note);
 			if (_own != null && _own.Scene != null) Add("render", "own", _own.DEntity, "render-own", _own.Data.GetWorldTransform(), null, 0, 0, 0, double.NaN, 0, note);
@@ -337,7 +337,7 @@ internal static class MotionTrace
 	{
 		try
 		{
-			string role = MpPlugin.App?.ServerSession != null ? "host" : "client";
+			string role = MpPlugin.App?.ServerSession() != null ? "host" : "client";
 			_path = Path.Combine(PluginPaths.DataDir, $"motiontrace-{DateTime.Now:yyyyMMdd-HHmmss}-{role}.csv");
 			_out = new StreamWriter(_path, false, new UTF8Encoding(false), 1 << 16);
 			_out.WriteLine(Header);

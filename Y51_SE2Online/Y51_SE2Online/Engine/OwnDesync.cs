@@ -71,7 +71,7 @@ internal static class OwnDesync
 				bool young = tracker._pendingObjects.ContainsKey(entity);
 				// The tracker keeps the id it paired first; an entity that left and came back before its removal was
 				// confirmed has a new one in the shared table, and the player may hold either.
-				if (ids.TryGetId(entity) is { } current && current.Value != key.Value)
+				if (ids.IdOf(entity) is { } current && current.Value != key.Value)
 				{
 					young = true;
 					if (current.Value >= lo && current.Value <= hi) _window.Add(((uint)current.Value, entity, true));
@@ -162,7 +162,7 @@ internal static class OwnDesync
 
 		private static string Describe(OwnIds ids, uint id)
 		{
-			if (ids.TryGetObject(new NetworkId(id)) is not Entity entity) return "no longer on the server";
+			if (ids.ObjectOf(new NetworkId(id)) is not Entity entity) return "no longer on the server";
 			try
 			{
 				string text = entity.DEntity + " [" + string.Join(",", entity.Components.IsDefaultOrEmpty ? Enumerable.Empty<string>() : entity.Components.Take(6).Select(c => c.GetType().Name)) + "]";
@@ -189,7 +189,7 @@ internal static class OwnDesync
 
 	private static ClientRoot? Root(OwnIds ids, uint id)
 	{
-		if (ids.TryGetObject(new NetworkId(id)) is not Entity { Scene: not null } entity) return null;
+		if (ids.ObjectOf(new NetworkId(id)) is not Entity { Scene: not null } entity) return null;
 		var root = new ClientRoot();
 		if (entity.Data.TryGet<WorldTransform>(out var at)) (root.HasPosition, root.X, root.Y, root.Z) = (true, at.Position.X, at.Position.Y, at.Position.Z);
 		return root;

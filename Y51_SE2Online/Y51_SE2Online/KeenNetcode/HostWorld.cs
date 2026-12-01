@@ -182,7 +182,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 
 	internal WorldSocial Social => _worldSession == null ? null : WorldSocial.For(_worldSession);
 
-	internal Session? HostClientSession => MpPlugin.App?.ClientSession;
+	internal Session? HostClientSession => MpPlugin.App?.ClientSession();
 
 #if !PULSAR
 	private long _bringAtMs, _bringCheckMs;
@@ -319,12 +319,12 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 
 	private static void SessionUpdate(Session __instance)
 	{
-		if (!ServerWork.IsEmpty && ReferenceEquals(__instance, MpPlugin.App?.ServerSession))
+		if (!ServerWork.IsEmpty && ReferenceEquals(__instance, MpPlugin.App?.ServerSession()))
 		{
 			while (ServerWork.TryDequeue(out var work)) work(__instance);
 		}
-		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession)) KeenNetcode.SuitSync.Flush();
-		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession))
+		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession())) KeenNetcode.SuitSync.Flush();
+		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()))
 		{
 			ClientWorld.Current?.ClientSessionTick(__instance);
 			KeenNetcode.MotionTrace.BeforeClientWork(__instance);
@@ -348,23 +348,23 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		KeenNetcode.TurretProbe.Tick(__instance);
 		KeenNetcode.ContractsProbe.Tick(__instance);
 		KeenNetcode.ProjectionProbe.Tick(__instance);
-		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession) && MpPlugin.App?.ServerSession == null) KeenNetcode.AccessProbe.ClientTick(__instance);
-		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession)) Engine.SyncProbe.Tick(__instance, server: true);
-		else if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession) && MpPlugin.App?.ServerSession == null) Engine.SyncProbe.Tick(__instance, server: false);
-		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession)) Engine.StateProbe.Tick(__instance, server: true);
-		else if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession) && MpPlugin.App?.ServerSession == null) Engine.StateProbe.Tick(__instance, server: false);
+		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) KeenNetcode.AccessProbe.ClientTick(__instance);
+		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession())) Engine.SyncProbe.Tick(__instance, server: true);
+		else if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) Engine.SyncProbe.Tick(__instance, server: false);
+		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession())) Engine.StateProbe.Tick(__instance, server: true);
+		else if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) Engine.StateProbe.Tick(__instance, server: false);
 #if !PULSAR
-		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession) && MpPlugin.App?.ServerSession == null) KeenNetcode.GroupProbe.ClientTick(__instance);
+		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) KeenNetcode.GroupProbe.ClientTick(__instance);
 		KeenNetcode.DockProbe.Tick(__instance);
 		KeenNetcode.BoulderProbe.Tick(__instance);
 #endif
-		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession) && MpPlugin.App?.ServerSession == null && ClientWorld.Progress.Stage == JoinStage.Playing)
+		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null && ClientWorld.Progress.Stage == JoinStage.Playing)
 		{
 			Engine.ActionProbe.Tick(__instance);
 			Engine.SystemsProbe.Tick(__instance);
 		}
 #endif
-		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession)) Engine.CorpseMotion.Tick(__instance);
+		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession())) Engine.CorpseMotion.Tick(__instance);
 		var current = Current;
 		if (current == null || !ReferenceEquals(__instance, current.ServerSession)) return;
 		try { current.ServerTick(__instance); }

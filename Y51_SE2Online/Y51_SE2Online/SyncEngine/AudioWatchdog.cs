@@ -44,7 +44,7 @@ internal static class AudioWatchdog
 				_origin = AccessTools.Field(_type, "_listenerOrigin");
 			}
 			object? manager = _instance!();
-			var controller = MpPlugin.App?.ClientSession?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController;
+			var controller = MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController;
 			var top = controller?.GetTopControllable();
 			// Dead, in the spawn menu or loading: SE2 has no listener and nothing of this player's to hear.
 			if (manager == null || top == null) { Health.Observe(AudioFault.None, now); return; }

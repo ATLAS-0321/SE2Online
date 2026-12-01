@@ -65,7 +65,7 @@ internal sealed class OwnSignal(string name, OwnArg[] args)
 		return true;
 	}
 
-	private static bool Named(OwnIds ids, object entity) => ids.TryGetId(entity) != null || ids.TryGetRetiredId(entity) != null;
+	private static bool Named(OwnIds ids, object entity) => ids.IdOf(entity) != null || ids.TryGetRetiredId(entity) != null;
 }
 
 /// <summary>

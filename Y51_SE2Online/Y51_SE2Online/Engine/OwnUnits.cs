@@ -353,7 +353,7 @@ internal static class OwnUnits
 			w.Write(((Definition)arg.Value!).Guid.ToByteArray());
 			break;
 		case ArgKind.Entity:
-			w.Write((ids.TryGetId(arg.Value!) ?? ids.TryGetRetiredId(arg.Value!) ?? throw new InvalidOperationException("an entity without a network id")).Value);
+			w.Write((ids.IdOf(arg.Value!) ?? ids.TryGetRetiredId(arg.Value!) ?? throw new InvalidOperationException("an entity without a network id")).Value);
 			break;
 		default:
 			throw new InvalidOperationException("unknown argument kind " + arg.Kind);
@@ -425,7 +425,7 @@ internal static class OwnUnits
 		switch (arg.Kind)
 		{
 		case ArgKind.Entity:
-			return new OwnArg(ArgKind.Entity, ids.TryGetObject(new NetworkId((ulong)arg.Leaf)) as Entity
+			return new OwnArg(ArgKind.Entity, ids.ObjectOf(new NetworkId((ulong)arg.Leaf)) as Entity
 				?? throw new InvalidDataException($"entity #{arg.Leaf} is not in this game"));
 		case ArgKind.Null:
 			return new OwnArg(ArgKind.Null, null);

@@ -46,7 +46,7 @@ internal static class DockProbe
 
 	public static void Tick(Session session)
 	{
-		if (!ReferenceEquals(session, MpPlugin.App?.ServerSession) || !MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "selftest-dock")) return;
+		if (!ReferenceEquals(session, MpPlugin.App?.ServerSession()) || !MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "selftest-dock")) return;
 		long now = MpClock.NowMs();
 		try
 		{

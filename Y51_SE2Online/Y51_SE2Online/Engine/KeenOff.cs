@@ -178,11 +178,17 @@ internal static class KeenOff
 
 		public event Action<GameServiceUser, ConnectionFailureReason>? PeerConnectionFailed { add { } remove { } }
 
-		public void CloseConnection(GameServiceUser user) { }
+		public int MaxMessageSize => 0;
+
+		public void CloseConnection(GameServiceUser user, ConnectionFailureReason reason) { }
+
+		public void DiscardPending(GameServiceUser user) { }
+
+		public TimeSpan GetPing(GameServiceUser user) => TimeSpan.Zero;
 
 		public bool AcceptConnection(GameServiceUser user) => false;
 
-		public bool SendMessage(GameServiceUser user, ReadOnlySpan<byte> data, byte channel = 0, MessageReliability reliability = MessageReliability.Reliable) => false;
+		public SendMessageResult SendMessage(GameServiceUser user, ReadOnlySpan<byte> data, byte channel = 0, MessageReliability reliability = MessageReliability.Reliable) => SendMessageResult.ConnectionFailure;
 
 		public bool TryReadNextMessage(byte channel, out IPeerToPeerSession.Message message)
 		{

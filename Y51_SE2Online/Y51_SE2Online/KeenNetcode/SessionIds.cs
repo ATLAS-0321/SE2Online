@@ -24,13 +24,13 @@ internal sealed class SessionIds(Session session, bool server)
 
 	public bool TryGet(Entity entity, out uint id)
 	{
-		id = Ids?.TryGetId(entity) is NetworkId nid && nid.Value <= uint.MaxValue ? (uint)nid.Value : 0;
+		id = Ids?.IdOf(entity) is NetworkId nid && nid.Value <= uint.MaxValue ? (uint)nid.Value : 0;
 		return id != 0;
 	}
 
 	public bool TryGet(uint id, out Entity entity)
 	{
-		entity = id == 0 ? null! : Ids?.TryGetObject(new NetworkId(id)) as Entity ?? null!;
+		entity = id == 0 ? null! : Ids?.ObjectOf(new NetworkId(id)) as Entity ?? null!;
 		return entity != null;
 	}
 }

@@ -86,7 +86,7 @@ internal static class PlayerInteraction
     {
         var (session, players) = NametagOverlay.Last;
         // The roster's session can be the one just closed (a client leaving, a host reloading).
-        if (!AdminAccess.InSession || session == null || players == null || !ReferenceEquals(session, MpPlugin.App?.ClientSession)) { Clear(); return; }
+        if (!AdminAccess.InSession || session == null || players == null || !ReferenceEquals(session, MpPlugin.App?.ClientSession())) { Clear(); return; }
         var interactor = session.GetEntitiesOfType<InteractorEntityComponent>().Select(e => e.Get<InteractorEntityComponent>())
             .FirstOrDefault(i => i.IsControlledByLocalPlayer);
         var controller = session.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController;

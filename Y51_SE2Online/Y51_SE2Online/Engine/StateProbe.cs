@@ -52,14 +52,14 @@ internal static class StateProbe
 		next = now + 3000;
 		var around = References(session, server);
 		if (around.Count == 0) return;
-		PropProbe.Log(session, server, around, e => mapper.TryGetId(e)?.Value);
-		ObProbe.Log(session, server, around, e => mapper.TryGetId(e)?.Value);
+		PropProbe.Log(session, server, around, e => mapper.IdOf(e)?.Value);
+		ObProbe.Log(session, server, around, e => mapper.IdOf(e)?.Value);
 		if (!Requested) return;
 		var sb = new StringBuilder();
 		string side = server ? "S" : "C";
 		void Add(Entity e, string kind, string value)
 		{
-			if (mapper.TryGetId(e) is not { } id || PositionOf(e) is not { } p || around.All(at => Vector3D.Distance(p, at) > Range)) return;
+			if (mapper.IdOf(e) is not { } id || PositionOf(e) is not { } p || around.All(at => Vector3D.Distance(p, at) > Range)) return;
 			sb.Append($"stateprobe {side} {now} {kind} {id.Value} {value}\n");
 		}
 		foreach (Entity e in session.GetEntitiesOfType<StatCollectionComponent>())

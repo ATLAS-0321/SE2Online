@@ -89,7 +89,7 @@ internal static class SyncProbe
 
 	private static void Line(StringBuilder sb, bool server, long now, Entity e, OwnIds mapper, string kind)
 	{
-		if (EngineCodec.IsDead(e) || mapper.TryGetId(e) is not { } id) return;
+		if (EngineCodec.IsDead(e) || mapper.IdOf(e) is not { } id) return;
 		var at = e.Data.GetWorldTransform();
 		e.Data.TryGet<RigidBodyData>(out var body);
 		sb.Append($"syncprobe {(server ? "S" : "C")} {now} {kind} {id.Value} p={at.Position.X:0.000},{at.Position.Y:0.000},{at.Position.Z:0.000} v={body.LinearVelocity.X:0.00},{body.LinearVelocity.Y:0.00},{body.LinearVelocity.Z:0.00}");

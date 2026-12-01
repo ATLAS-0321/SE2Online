@@ -42,7 +42,7 @@ internal static class TurretProbe
 
 	public static void Tick(Session session)
 	{
-		if (!Requested || !ReferenceEquals(session, MpPlugin.App?.ServerSession) || _phase >= 6) return;
+		if (!Requested || !ReferenceEquals(session, MpPlugin.App?.ServerSession()) || _phase >= 6) return;
 		try { Step(session); }
 		catch (Exception ex) { GameLog.Instance.Warn("selftest-turret: FAIL " + ex); _phase = 6; }
 	}

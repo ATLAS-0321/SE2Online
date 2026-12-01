@@ -184,6 +184,6 @@ internal static class OwnStories
 		ReplicationFailureStrategyHelpers.GetStrategy(fieldType, out ReplicationFailureStrategy strategy, out Type wrapped);
 		if (strategy != ReplicationFailureStrategy.Skip || wrapped == fieldType) return false;
 		object? inner = ReplicationFailureStrategyHelpers.GetWrappedValue(value);
-		return inner is ObservableObject or IObservedCollection && !ids.TryGetId(inner).HasValue;
+		return inner is ObservableObject or IObservedCollection && !ids.IdOf(inner).HasValue;
 	}
 }

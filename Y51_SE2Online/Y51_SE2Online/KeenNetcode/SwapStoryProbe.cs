@@ -25,7 +25,7 @@ internal static class SwapStoryProbe
 
 	private static void AnswerPostfix(StoryId id, object __result)
 	{
-		if (_done || !id.IsFromServer || MpPlugin.App?.ServerSession != null) return;
+		if (_done || !id.IsFromServer || MpPlugin.App?.ServerSession() != null) return;
 		var other = typeof(Keen.Game2.Simulation.RuntimeSystems.Saves.SaveSessionComponent).GetNestedTypes(System.Reflection.BindingFlags.NonPublic)
 			.FirstOrDefault(t => t.Name.StartsWith("<RequestAutosaveAsync>", StringComparison.Ordinal));
 		if (other == null) return;

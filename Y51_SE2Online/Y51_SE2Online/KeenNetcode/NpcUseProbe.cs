@@ -58,8 +58,8 @@ internal static class NpcUseProbe
 		if (!Requested) return;
 		try
 		{
-			if (ReferenceEquals(session, MpPlugin.App?.ServerSession)) Server(session);
-			else if (ReferenceEquals(session, MpPlugin.App?.ClientSession)) Client(session);
+			if (ReferenceEquals(session, MpPlugin.App?.ServerSession())) Server(session);
+			else if (ReferenceEquals(session, MpPlugin.App?.ClientSession())) Client(session);
 		}
 		catch (Exception ex) { GameLog.Instance.WarnOnce("npc-probe", "selftest-npc: tick failed: " + ex); }
 	}
@@ -104,8 +104,8 @@ internal static class NpcUseProbe
 
 	private static void Client(Session session)
 	{
-		bool host = MpPlugin.App?.ServerSession != null;
-		if (_atMs < 0 || (host && !OnHost) || MpPlugin.App!._isTransitioning.IsSet || Me(session) == null) return;
+		bool host = MpPlugin.App?.ServerSession() != null;
+		if (_atMs < 0 || (host && !OnHost) || MpPlugin.App!.IsTransitioning() || Me(session) == null) return;
 		long now = MpClock.NowMs();
 		if (_atMs == 0) { _atMs = now + (host ? 45000 : 25000); return; }
 		if (now < _atMs) return;

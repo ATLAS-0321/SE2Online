@@ -106,7 +106,7 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 			var id = new NetworkId(stubs[i].Id);
 			// Destroyed earlier in this job and sent again (streamed out and back in): a new object, not the leaving one.
 			Host.Ids.FinishLeaving(id);
-			if (Host.Ids.TryGetObject(id) is { } known)
+			if (Host.Ids.ObjectOf(id) is { } known)
 			{
 				objects[i] = known as TObject ?? throw new InvalidOperationException($"object #{id.Value} is a {known.GetType().Name} here, not a {typeof(TObject).Name}");
 				continue;

@@ -24,7 +24,7 @@ internal static class SeatedAvatarPose
 
 	private static bool PublishPrefix(CharacterThirdPersonAnimatorStrategyComponent __instance)
 	{
-		var session = MpPlugin.App?.ClientSession;
+		var session = MpPlugin.App?.ClientSession();
 		if (!MpPlugin.Online || session == null) return true;
 		var character = __instance.Entity;
 		if (character.Scene != session.Scene || character.TryGet<CharacterLifeComponent>() is not { IsAlive: true }

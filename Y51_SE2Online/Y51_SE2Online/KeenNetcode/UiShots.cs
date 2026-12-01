@@ -29,7 +29,7 @@ internal static class UiShots
 	private static void RulesTick(GameAppComponent app)
 	{
 		long now = MpClock.NowMs();
-		if (_rulesStep < 0 || app._isTransitioning.IsSet || !MpMenu.HasWorld) return;
+		if (_rulesStep < 0 || app.IsTransitioning() || !MpMenu.HasWorld) return;
 		if (_rulesAtMs == 0) { _rulesAtMs = now + 30000; return; }
 		if (now < _rulesAtMs) return;
 		switch (_rulesStep++)
@@ -50,7 +50,7 @@ internal static class UiShots
 		if (_step < 0) return;
 		long now = MpClock.NowMs();
 		if (_atMs == 0) _atMs = now + 15000;
-		if (now < _atMs || app._isTransitioning.IsSet) return;
+		if (now < _atMs || app.IsTransitioning()) return;
 		var log = GameLog.Instance;
 		switch (_step)
 		{

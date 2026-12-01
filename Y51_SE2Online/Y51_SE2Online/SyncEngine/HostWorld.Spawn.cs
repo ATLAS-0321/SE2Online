@@ -143,7 +143,7 @@ internal sealed partial class HostWorld
         // and the client never received the body it was given.
         try
         {
-            MpPlugin.App?.ServerSession?.SessionComponents.TryGet<Keen.Game2.Simulation.GameSystems.SceneSubset.SceneSubsetObserverSessionComponent>()
+            MpPlugin.App?.ServerSession()?.SessionComponents.TryGet<Keen.Game2.Simulation.GameSystems.SceneSubset.SceneSubsetObserverSessionComponent>()
                 ?.OnPlayerBodyCreated(new IdentityId(TeamPermissions.OwnerOf(character)), character);
         }
         catch (Exception ex) { _log.WarnOnce("spawn-observer", $"host spawn: moving the player's streaming area to the new body failed ({ex.GetType().Name}: {ex.Message})"); }

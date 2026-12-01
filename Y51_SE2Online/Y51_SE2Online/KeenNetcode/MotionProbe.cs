@@ -60,7 +60,7 @@ internal static class MotionProbe
 
 	public static void Tick(Keen.Game2.GameAppComponent app)
 	{
-		if (!SelfTest.Requested || app.ClientSession is not { } session || app._isTransitioning.IsSet) return;
+		if (!SelfTest.Requested || app.ClientSession() is not { } session || app.IsTransitioning()) return;
 		// The scene's own clock, not the wall clock: a co-op host's client scene advances one simulation step per frame
 		// (one server tick each), so wall-clock frame pacing made smooth motion read as snaps. A frame in which the scene
 		// did not tick (CanTick false) moved nothing and is skipped.

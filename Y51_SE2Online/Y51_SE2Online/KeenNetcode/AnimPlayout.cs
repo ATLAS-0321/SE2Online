@@ -98,7 +98,7 @@ internal static class AnimPlayout
 
 	private static bool Active()
 	{
-		if (_off || MpPlugin.App?.ClientSession is not { } session) return false;
+		if (_off || MpPlugin.App?.ClientSession() is not { } session) return false;
 		if (!ReferenceEquals(session, _session))
 		{
 			_session = session;

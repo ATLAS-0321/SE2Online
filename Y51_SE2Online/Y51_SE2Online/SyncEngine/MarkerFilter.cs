@@ -12,7 +12,7 @@ using HarmonyLib;
 using Keen.Game2.Client.GameSystems.Contracts;
 using Keen.Game2.Client.GameSystems.FastTravel;
 using Keen.Game2.Client.GameSystems.GPS;
-using Keen.Game2.Client.UI.HUD.Notification;
+using Keen.Game2.Client.UI.HUD.Notifications;
 using Keen.Game2.Client.UI.InGame;
 using Keen.Game2.Client.UI.Library;
 using Keen.Game2.Simulation.GameSystems.GPS;
@@ -208,7 +208,7 @@ internal static class MarkerFilter
 	{
 		try
 		{
-			MpPlugin.App?.ClientSession?.SessionComponents.TryGet<SessionInGameUISessionComponent>()?.ShowNotification(HudNotification.CreateTextNotification(default, OnlineUi.Raw(text)));
+			MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<SessionInGameUISessionComponent>()?.ShowNotification(HudNotification.CreateTextNotification(default, OnlineUi.Raw(text)));
 		}
 		catch (Exception ex) { GameLog.Instance.WarnOnce("marker-toast", "markers: the HUD notice failed: " + ex.Message); }
 	}

@@ -124,7 +124,7 @@ internal static class AdminAccess
             _noticeSession = client; _noticeVersion = client.RejectVersion;
             if (client.RejectVersion != 0) _pendingNotice = (client.RejectCode, client.RejectReason ?? "", client.RejectHostVersion);
         }
-        if (_pendingNotice == null || shared == null || MpPlugin.App?.Client != null || MpPlugin.App?._isTransitioning.IsSet == true) return;
+        if (_pendingNotice == null || shared == null || MpPlugin.App?.Client() != null || MpPlugin.App?.IsTransitioning() == true) return;
         var (code, text, hostVersion) = _pendingNotice.Value;
         _pendingNotice = null;
         // Servers before 0.13.2 refuse other builds with the generic code.

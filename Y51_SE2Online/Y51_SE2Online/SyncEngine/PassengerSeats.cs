@@ -308,7 +308,7 @@ internal static class PassengerSeats
         if (_failed) return;
         try
         {
-            var session = MpPlugin.App?.ClientSession;
+            var session = MpPlugin.App?.ClientSession();
             try { if (!_keepFailed) KeepSeated(session); }
             catch (Exception ex) { _keepFailed = true; GameLog.Instance.Warn("passenger seats: keeping seated characters seated failed: " + ex); }
             try { if (!_holdFailed && session != null) HoldSeated(session, server: false); }
@@ -545,7 +545,7 @@ internal static class PassengerSeats
     /// anything else lists the seats and where the local character is relative to its seat.</summary>
     internal static string Rig(string args)
     {
-        var session = MpPlugin.App?.ClientSession;
+        var session = MpPlugin.App?.ClientSession();
         var me = session?.GetEntitiesOfType<InteractorEntityComponent>().Select(e => e.Get<InteractorEntityComponent>()).FirstOrDefault(i => i.IsControlledByLocalPlayer)?.Entity;
         if (session == null || me == null) return "no local character";
         var at = me.Data.GetWorldTransform().Position;

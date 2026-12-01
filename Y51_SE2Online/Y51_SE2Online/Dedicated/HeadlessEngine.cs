@@ -33,6 +33,7 @@ using Keen.VRage.Multiplayer.Replications;
 using Keen.VRage.Multiplayer.Transport;
 using Y51_SE2Online.Core;
 using Task = Keen.VRage.Library.Threading.Task;
+using GameApp = global::Keen.Game2.Game2;
 
 namespace Y51_SE2Online.Dedicated;
 
@@ -249,7 +250,7 @@ internal static class HeadlessEngine
                 };
             if (args.OverrideModList != null) ob.OverrideModList = args.OverrideModList;
             await Transition(app, server);
-            var world = app.Server.Entity.Get<WorldSessionComponent>();
+            var world = app.Server().Entity.Get<WorldSessionComponent>();
             var session = world.OwnedSession;
             bool content = false;
             if (args.SaveId.HasValue)

@@ -32,8 +32,8 @@ internal sealed partial class HostWorld
 	/// <summary>Main thread, listen host: other players' name tags over the characters in the host's own client scene.</summary>
 	internal void MainTick(Keen.Game2.GameAppComponent app)
 	{
-		var client = app.ClientSession;
-		if (!NametagOverlay.Enabled || client == null || app._isTransitioning.IsSet || Y51_SE2Online.Dedicated.DedicatedRuntime.Requested) return;
+		var client = app.ClientSession();
+		if (!NametagOverlay.Enabled || client == null || app.IsTransitioning() || Y51_SE2Online.Dedicated.DedicatedRuntime.Requested) return;
 		try
 		{
 			var (version, tags) = HostNametags.Roster.Snapshot();

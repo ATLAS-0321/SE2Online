@@ -168,7 +168,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("paste twice probe", () => KeenNetcode.PasteTwiceProbe.Install(_harmony));
 #endif
 		Optional("fresh grids kept from trash removal", () => KeenNetcode.FreshGridGuard.Install(_harmony));
-		Optional("stuck fast travel cancelled", () => KeenNetcode.FastTravelGuard.Install(_harmony));
 		Optional("hosted worlds keep running while the host is in a menu", () => KeenNetcode.HostPauseGuard.Install(_harmony));
 		Optional("turrets look past targets their own grid blocks", () => TurretRelations.InstallRetarget(_harmony));
 		Optional("missions and contracts for players", () => ClientWorld.InstallMissions(_harmony));
@@ -342,7 +341,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		OwnNet.KeepGameMultiplayerOff();
 		long started = ServerProfiler.Now;
 		KytheraVeh.Tick();
-		if (app.Server == null) _observedWorld = null;
+		if (app.Server() == null) _observedWorld = null;
 		Controller?.Tick(MpClock.NowMs());
 		KeenNetcode.HostPauseGuard.Tick();
 		ServerProfiler.Lap(ServerSection.Online, started);
@@ -391,7 +390,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	{
 		bool resources = ResourceMultiplierRules.Restore();
 		bool inventories = InventoryMultiplierRules.Restore();
-		if (!(resources | inventories) || App?.Server == null) return;
+		if (!(resources | inventories) || App?.Server() == null) return;
 		// The world stays loaded after "stop hosting": its blocks and inventories are refreshed on its own server thread.
 		HostWorld.PostToServer(server =>
 		{
@@ -415,7 +414,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		// Rig: -y51online:selftest-rejoin joins again after the self-test left, in the same game run.
 		if (_autoJoined && KeenNetcode.SelfTest.TakeRejoin()) _autoJoined = false;
 #endif
-		if (_autoJoined || Controller == null || Controller.Busy || !_steamReady || app.Client != null || app.Server != null || app._isTransitioning.IsSet) return;
+		if (_autoJoined || Controller == null || Controller.Busy || !_steamReady || app.Client() != null || app.Server() != null || app.IsTransitioning()) return;
 		string arg = LaunchArgs.FirstOrDefault(a => a.StartsWith(MpOptions.Prefix + "autojoin:", StringComparison.OrdinalIgnoreCase));
 		_autoJoined = true;
 		// Steam started the game from a friend's "Join Game" (their connect line is the launch options).
@@ -495,8 +494,8 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	{
 		private readonly MpPlugin _plugin;
 		public OnlineRuntime(MpPlugin plugin) => _plugin = plugin;
-		public bool HasWorld => App?.Client != null || App?.Server != null;
-		public bool IsTransitioning => App?._isTransitioning.IsSet == true;
+		public bool HasWorld => App?.Client() != null || App?.Server() != null;
+		public bool IsTransitioning => App?.IsTransitioning() == true;
 		public bool NetworkingStopped => (NetSession.Current == null || NetSession.Current.HasStopped) && (!HasWorld || !HostWorld.CleanupPending);
 		public void StopNetworking() => NetSession.Current?.Stop("multiplayer mode changed", 0);
 		public void ReturnToMenu() => App.Disconnect();
@@ -512,7 +511,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 				_plugin.InstallMode(options);
 				// _observedWorld is cleared on any tick without a server, which a load can have after the world's init: a world
 				// loaded in single player and hosted from the pause menu is then taken from the running server.
-				var world = _observedWorld ?? App?.Server?.Entity.TryGet<WorldSessionComponent>();
+				var world = _observedWorld ?? App?.Server()?.Entity.TryGet<WorldSessionComponent>();
 				if (options.Host && world != null) HostWorld.Current?.SetWorldSession(world);
 				ClientWorld.Current?.CaptureMainQueue("Multiplayer button");
 				if (_steamReady) NetSession.Current?.SignalSteamReady("in-game multiplayer");

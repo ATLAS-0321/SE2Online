@@ -88,7 +88,7 @@ internal static class FloraPhysicsRecovery
 	private static void InitPostfix(PlanetFloraSectorPhysicsComponent __instance)
 	{
 		// The client session's sectors only: a dedicated server or a co-op host's server scene builds its own.
-		if (!MpPlugin.Online || MpPlugin.App?.ClientSession is not { } client) return;
+		if (!MpPlugin.Online || MpPlugin.App?.ClientSession() is not { } client) return;
 		if (__instance.Entity?.Scene is { } scene && !ReferenceEquals(scene, client.Scene)) return;
 		lock (Pending) Pending[__instance] = MpClock.NowMs();
 	}

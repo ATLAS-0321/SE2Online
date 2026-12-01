@@ -132,7 +132,7 @@ internal static class BrokenMods
 	/// <summary>Once the player is in the world, says which mods were left out.</summary>
 	internal static void Tick(Keen.Game2.GameAppComponent app, Keen.Game2.Client.UI.Library.SharedUIComponent? shared)
 	{
-		if (shared == null || app.Client == null || app._isTransitioning.IsSet) return;
+		if (shared == null || app.Client() == null || app.IsTransitioning()) return;
 		List<string> names;
 		lock (Sync)
 		{

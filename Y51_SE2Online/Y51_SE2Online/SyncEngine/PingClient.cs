@@ -81,7 +81,7 @@ internal static class PingClient
 	{
 		long now = MpClock.NowMs();
 		var shared = Shared(app);
-		bool inWorld = AdminAccess.InSession && app.Client != null && app.ClientSession != null && !app._isTransitioning.IsSet && shared != null;
+		bool inWorld = AdminAccess.InSession && app.Client() != null && app.ClientSession() != null && !app.IsTransitioning() && shared != null;
 		if (!inWorld)
 		{
 			if (_active) Stop();
@@ -104,7 +104,7 @@ internal static class PingClient
 		{
 			_nextMarkersMs = now + 100;
 			Book.Expire(now);
-			PingMarkers.Update(app.ClientSession, Book, MarkerFilter.Choice, now);
+			PingMarkers.Update(app.ClientSession(), Book, MarkerFilter.Choice, now);
 		}
 		if (_secondBeepAtMs >= 0 && now >= _secondBeepAtMs) { _secondBeepAtMs = -1; Play(GenericSound); }
 		PingHud.Tick(shared, HudVisible(app));
@@ -115,7 +115,7 @@ internal static class PingClient
 	{
 		try
 		{
-			var renderer = app.ClientSession?.SessionComponents.TryGet<GPSMarkerRenderSessionComponent>();
+			var renderer = app.ClientSession()?.SessionComponents.TryGet<GPSMarkerRenderSessionComponent>();
 			return renderer == null || renderer.Enabled && renderer._uiEngineComponent?.ScreenManager?.UIVisible != false;
 		}
 		catch (Exception) { return true; }
@@ -182,7 +182,7 @@ internal static class PingClient
 	{
 		try
 		{
-			var ui = app.ClientSession?.SessionComponents.TryGet<SessionInGameUISessionComponent>();
+			var ui = app.ClientSession()?.SessionComponents.TryGet<SessionInGameUISessionComponent>();
 			if (ui == null || !Singleton<DefinitionManager>.Instance.TryGetDefinition(QuickMenuId, out QuickMenuDefinition definition)) return;
 			Panels.Clear();
 			var slices = new MergeableList<BaseRadialMenuPanel>();
@@ -275,7 +275,7 @@ internal static class PingClient
 	{
 		try
 		{
-			var session = app.ClientSession;
+			var session = app.ClientSession();
 			var controller = session?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController;
 			var camera = controller?.CameraSystem?.RenderCameraEntity;
 			if (camera == null) return null;
@@ -411,7 +411,7 @@ internal static class PingClient
 	{
 		try
 		{
-			var camera = MpPlugin.App?.ClientSession?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController?.CameraSystem?.RenderCameraEntity;
+			var camera = MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController?.CameraSystem?.RenderCameraEntity;
 			camera?.GetSession<IAudioManager>()?.PlayOneShot(new AudioEvent(path));
 		}
 		catch (Exception ex) { GameLog.Instance.WarnOnce("ping-sound", "pings: playing " + path + " failed: " + ex.Message); }

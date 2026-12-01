@@ -132,7 +132,7 @@ internal static class OwnMotion
 	// --- player's game ---
 
 	/// <summary>A joined player's game whose server takes this game's inputs for its own character.</summary>
-	private static bool ClientEnabled => MpPlugin.App?.ServerSession == null && NetSession.Current?.Client?.Accept?.Settings.ClientMovement == true;
+	private static bool ClientEnabled => MpPlugin.App?.ServerSession() == null && NetSession.Current?.Client?.Accept?.Settings.ClientMovement == true;
 
 	// Read by the motion-state and incoming-data prefixes on the client scene's job and network paths.
 	private static volatile bool _driving;
@@ -235,7 +235,7 @@ internal static class OwnMotion
 	{
 		if (!ClientEnabled || character.Definition?.Simulated != false) return false;
 		long owner = TeamPermissions.OwnerOf(character.Entity);
-		return owner != 0 && owner == LocalIdentity(MpPlugin.App?.ClientSession);
+		return owner != 0 && owner == LocalIdentity(MpPlugin.App?.ClientSession());
 	}
 
 	private static CharacterPhysicsEntityComponentDefinition? ServerDefinition()

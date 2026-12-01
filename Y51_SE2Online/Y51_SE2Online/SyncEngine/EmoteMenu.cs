@@ -55,7 +55,7 @@ internal static class EmoteMenu
 
     private static void Open()
     {
-        var ui = MpPlugin.App?.ClientSession?.SessionComponents.TryGet<SessionInGameUISessionComponent>();
+        var ui = MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<SessionInGameUISessionComponent>();
         if (ui == null || !Singleton<DefinitionManager>.Instance.TryGetDefinition(QuickMenuId, out QuickMenuDefinition definition)) return;
         Panels.Clear();
         var slices = new MergeableList<BaseRadialMenuPanel>();
@@ -104,7 +104,7 @@ internal static class EmoteMenu
         }
         // The controller component lives on the server's character only; like SE2's own emote debug screen, the story
         // is started with the locally controlled character and runs on the host.
-        var character = MpPlugin.App?.ClientSession?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController?.ControlledEntities
+        var character = MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController?.ControlledEntities
             .Select(c => c.Controllable.Entity).FirstOrDefault(e => e.TryGet<CharacterComponent>() != null);
         bool known = Singleton<DefinitionManager>.Instance.TryGetDefinition(entry.Definition, out EmoteDefinition emote);
         if (_logs++ < 40) GameLog.Instance.Info($"emotes: {entry.Label}: {(character == null ? "no controlled character, not played" : !known ? "definition missing, not played" : "asking " + (AdminAccess.Hosting ? "this host" : "the host") + " to play it")}");

@@ -53,7 +53,7 @@ internal static class JetpackFlames
 	{
 		try
 		{
-			if (!MpPlugin.Online || !ReferenceEquals(entity, OwnMotion.OwnEntity) || !ReferenceEquals(entity.Scene, MpPlugin.App?.ClientSession?.Scene)) return true;
+			if (!MpPlugin.Online || !ReferenceEquals(entity, OwnMotion.OwnEntity) || !ReferenceEquals(entity.Scene, MpPlugin.App?.ClientSession()?.Scene)) return true;
 			if (entity.TryGet<CharacterMovementComponent>() is not { } movement || movement.CurrentMovementState == value) return true;
 			bool predicting = ReferenceEquals(entity, OwnMotion.TogglePredicting);
 			bool alive = !SyncEngine.EngineCodec.IsDead(entity) && entity.TryGet<CharacterLifeComponent>()?.IsAlive == true;

@@ -35,8 +35,8 @@ internal static class ContractsProbe
 		if (!Requested) return;
 		try
 		{
-			if (ReferenceEquals(session, MpPlugin.App?.ServerSession)) Server(session);
-			else if (ReferenceEquals(session, MpPlugin.App?.ClientSession) && MpPlugin.App?.ServerSession == null) Client(session);
+			if (ReferenceEquals(session, MpPlugin.App?.ServerSession())) Server(session);
+			else if (ReferenceEquals(session, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) Client(session);
 		}
 		catch (Exception ex) { GameLog.Instance.WarnOnce("contracts-probe", "selftest-contracts: tick failed: " + ex); }
 	}
@@ -67,7 +67,7 @@ internal static class ContractsProbe
 	{
 		// Again after a rejoin: every join builds a new client world.
 		if (!ReferenceEquals(session, _clientSession)) { _clientSession = session; _clientAtMs = 0; }
-		if (_clientAtMs < 0 || MpPlugin.App!._isTransitioning.IsSet || Me(session) == null) return;
+		if (_clientAtMs < 0 || MpPlugin.App!.IsTransitioning() || Me(session) == null) return;
 		long now = MpClock.NowMs();
 		if (_clientAtMs == 0) { _clientAtMs = now + 40000; return; }
 		if (now < _clientAtMs) return;

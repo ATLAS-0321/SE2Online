@@ -39,7 +39,7 @@ internal static class FightLock
 
     private static void Hold()
     {
-        var session = MpPlugin.App?.ClientSession;
+        var session = MpPlugin.App?.ClientSession();
         if (session == null) return;
         foreach (var entity in session.Entities)
             foreach (var handler in entity.Components.OfType<InputHandlerBaseComponent>())

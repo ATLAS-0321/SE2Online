@@ -220,7 +220,7 @@ internal static class KeenGuards
 
 	private static void ServerOnlySet<T>(in DEntityContext context, T data) where T : unmanaged
 	{
-		if (MpPlugin.App?.ClientSession is { } client && ReferenceEquals(context.Scene, client.Scene)) return;
+		if (MpPlugin.App?.ClientSession() is { } client && ReferenceEquals(context.Scene, client.Scene)) return;
 		context.Set(data);
 	}
 

@@ -635,7 +635,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 
 	private uint? IdOf(Entity entity)
 	{
-		if (Host.Ids.TryGetId(entity) is not { } id) return null;
+		if (Host.Ids.IdOf(entity) is not { } id) return null;
 		return id.Value <= uint.MaxValue ? (uint)id.Value : null;
 	}
 
@@ -1182,7 +1182,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	private bool Fresh(uint netId, ushort key, long stamp, bool reliable)
 	{
 		// A player only writes to objects the server has: an id that names nothing is not remembered.
-		if (Host.IsServer && Host.Ids.TryGetObject(new NetworkId(netId)) == null) return false;
+		if (Host.IsServer && Host.Ids.ObjectOf(new NetworkId(netId)) == null) return false;
 		ref long last = ref CollectionsMarshal.GetValueRefOrAddDefault(_lastApplied, (netId, key), out bool exists);
 		if (exists && (reliable ? stamp < last : stamp <= last)) return false;
 		last = stamp;
@@ -1202,7 +1202,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 			GameLog.Instance.WarnOnce("engine-size-" + t.Type.Name, $"engine {Name}: {t.Type.Name} is {length} bytes on the sender and {t.Size} here; skipped");
 			return false;
 		}
-		if (Host.Ids.TryGetObject(new NetworkId(netId)) is not Entity e) { Dropped++; return false; }
+		if (Host.Ids.ObjectOf(new NetworkId(netId)) is not Entity e) { Dropped++; return false; }
 		entity = e;
 		typeId = t.TypeId;
 		return true;

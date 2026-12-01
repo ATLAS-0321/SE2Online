@@ -53,7 +53,7 @@ internal static class SuitSync
 		return false;
 	}
 
-	private static bool OnServer(Entity entity) => MpPlugin.App?.ServerSession is { } server && ReferenceEquals(entity.Scene, server.Scene);
+	private static bool OnServer(Entity entity) => MpPlugin.App?.ServerSession() is { } server && ReferenceEquals(entity.Scene, server.Scene);
 
 	private static void ColorApplied(Entity entity)
 	{

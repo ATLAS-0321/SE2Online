@@ -1,0 +1,21 @@
+using Keen.Game2;
+using Keen.Game2.Bootstrap.Game;
+using Keen.VRage.Core.Game.Systems;
+
+namespace Y51_SE2Online;
+
+/// <summary>SE2 4.2 moved the running worlds off GameAppComponent into its game bootstrap; these give the 4.0 views back.</summary>
+internal static class AppState
+{
+	public static WorldTickComponent? Server(this GameAppComponent app) => app.GameBootstrap?.GameServer?.CoreEntity.TryGet<WorldTickComponent>();
+
+	public static WorldTickComponent? Client(this GameAppComponent app) => app.GameBootstrap?.GameClient?.CoreEntity.TryGet<WorldTickComponent>();
+
+	public static Session? ServerSession(this GameAppComponent app) => app.Server()?.Session;
+
+	public static Session? ClientSession(this GameAppComponent app) => app.Client()?.Session;
+
+	// shortcut: 4.2 has no transition flag, so "a game bootstrap whose load has not finished" stands in; revisit if menu-to-menu transitions matter.
+	public static bool IsTransitioning(this GameAppComponent app)
+		=> app.GameBootstrap?.CoreEntity.TryGet<AwaitableGameLoadingComponent>() is { } loading && !loading.LoadTask.IsCompleted;
+}

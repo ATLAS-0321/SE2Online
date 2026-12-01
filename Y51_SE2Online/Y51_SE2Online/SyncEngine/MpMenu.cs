@@ -58,7 +58,7 @@ internal static class MpMenu
     public static string Message { get; private set; } = "";
     public static FriendHost[] Hosts { get; private set; } = Array.Empty<FriendHost>();
     public static FriendHost[] Friends { get; private set; } = Array.Empty<FriendHost>();
-    public static bool HasWorld => MpPlugin.App?.Client != null || MpPlugin.App?.Server != null;
+    public static bool HasWorld => MpPlugin.App?.Client() != null || MpPlugin.App?.Server() != null;
     public static bool Busy => MpPlugin.Controller?.Busy == true;
 
     public static void Install(Harmony harmony)
@@ -326,11 +326,11 @@ internal static class MpMenu
         KeyHook.Want(AdminAccess.InSession || KeyBindButton.Listening);
         KeyHook.Claim(Settings);
         bool chat = Pressed(Settings.ChatKey, ref _chatDown), players = Pressed(Settings.PlayersKey, ref _playersDown), admin = Pressed(Settings.AdminKey, ref _adminDown), broadcast = Pressed(Settings.BroadcastKey, ref _broadcastDown);
-        bool inWorld = app.Client != null && !app._isTransitioning.IsSet && shared != null;
+        bool inWorld = app.Client() != null && !app.IsTransitioning() && shared != null;
         ChatUi.TickHud(shared, inWorld && AdminAccess.InSession);
         AdminAccess.Tick(shared);
         BrokenMods.Tick(app, shared);
-        UpdatePrompt.Tick(shared, _mainMenu != null && app.Client == null && app.Server == null && !app._isTransitioning.IsSet);
+        UpdatePrompt.Tick(shared, _mainMenu != null && app.Client() == null && app.Server() == null && !app.IsTransitioning());
         VoiceChat.Tick(inWorld && AdminAccess.InSession, inWorld && shared.TryGetTopScreenNeedingInput() == null);
         BuildGhosts.Tick(inWorld && AdminAccess.InSession);
         if (!inWorld) return;
@@ -389,7 +389,7 @@ internal static class MpMenu
             catch (IOException ex) { GameLog.Instance.Warn("suit broadcast: saving the setting failed: " + ex.Message); }
             try
             {
-                app.ClientSession?.SessionComponents.TryGet<Keen.Game2.Client.UI.InGame.SessionInGameUISessionComponent>()?.ShowNotification(
+                app.ClientSession()?.SessionComponents.TryGet<Keen.Game2.Client.UI.InGame.SessionInGameUISessionComponent>()?.ShowNotification(
                     Keen.Game2.Client.UI.HUD.Notification.HudNotification.CreateTextNotification(default, OnlineUi.Raw(settings.SuitBroadcast ? "Broadcast on: name visible" : "Broadcast off: name hidden")));
             }
             catch (Exception ex) { GameLog.Instance.WarnOnce("suit-broadcast-toast", "suit broadcast: the HUD notice failed: " + ex.Message); }

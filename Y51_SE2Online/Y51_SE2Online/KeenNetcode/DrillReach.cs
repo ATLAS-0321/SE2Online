@@ -63,7 +63,7 @@ internal static class DrillReach
 			long owner = TeamPermissions.OwnerOf(holder);
 			// The co-op host's own character is not lagging: it runs in the same process as the server.
 			bool remote = owner != 0 && Sync.PlayerIdentities.IsHuman(owner)
-				&& !(MpPlugin.App?.ClientSession?.SessionComponents.TryGet<ClientPlayersSessionComponent>() is { } local && (long)local.LocalPlayerIdentity == owner);
+				&& !(MpPlugin.App?.ClientSession()?.SessionComponents.TryGet<ClientPlayersSessionComponent>() is { } local && (long)local.LocalPlayerIdentity == owner);
 			if (!remote) return;
 			Vector3D world = WorldTransform.Transform((Vector3D)localPoint, target.Data.GetWorldTransform());
 			if (!MathHelper.IsValid(in world)) return;

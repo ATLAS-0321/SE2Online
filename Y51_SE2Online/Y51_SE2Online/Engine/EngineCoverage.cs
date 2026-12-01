@@ -29,7 +29,7 @@ internal static class EngineCoverage
 		long now = MpClock.NowMs();
 		if (!force && now - _writtenMs < 60_000) return;
 		_writtenMs = now;
-		string path = PluginPaths.Data($"y51-engine-coverage-{(MpPlugin.App?.ServerSession != null ? "server" : "client-" + Environment.ProcessId)}.csv");
+		string path = PluginPaths.Data($"y51-engine-coverage-{(MpPlugin.App?.ServerSession() != null ? "server" : "client-" + Environment.ProcessId)}.csv");
 		var lines = new[] { "kind,name,way,count,bytes" }.Concat(Seen.OrderBy(kv => kv.Key.Kind).ThenBy(kv => kv.Key.Name).Select(kv => $"{kv.Key.Kind},\"{kv.Key.Name}\",{kv.Key.Way},{kv.Value.Count},{kv.Value.Bytes}")).ToArray();
 		System.Threading.Tasks.Task.Run(() =>
 		{

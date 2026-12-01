@@ -39,7 +39,7 @@ internal static class BoulderProbe
 		long now = MpClock.NowMs();
 		try
 		{
-			bool server = ReferenceEquals(session, MpPlugin.App?.ServerSession);
+			bool server = ReferenceEquals(session, MpPlugin.App?.ServerSession());
 			if (server && !_placed)
 			{
 				var me = session.GetEntitiesOfType<CharacterLifeComponent>().FirstOrDefault(c => PlayerIdentities.IsHuman(TeamPermissions.OwnerOf(c)));

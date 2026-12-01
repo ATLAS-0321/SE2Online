@@ -59,7 +59,7 @@ internal static class ClientRenderFlags
 				return;
 			}
 			// Singleplayer and host run InProcessServerWorldTickComponent, which already manages these flags.
-			if (app.Server != null) return;
+			if (app.Server() != null) return;
 			if (!__instance.CanTick) return;
 
 			started = Stopwatch.GetTimestamp();

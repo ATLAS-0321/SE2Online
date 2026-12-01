@@ -3,7 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using HarmonyLib;
-using Keen.Game2.Client.UI.HUD.Notification;
+using Keen.Game2.Client.UI.HUD.Notifications;
 
 namespace Y51_SE2Online.SyncEngine;
 

@@ -110,19 +110,19 @@ public sealed partial class OnlineScreen
     /// <summary>Test screenshots: type into the Rules page's search.</summary>
     internal void SearchRules(string text) { _ruleSearch.Text = text; RulesFilter(); }
 
-    private static bool RunningOwnWorld => MpPlugin.App?.Server != null;
+    private static bool RunningOwnWorld => MpPlugin.App?.Server() != null;
 
     // The rules file this page edits: the running world's (a new world's are the new-world rules until its first save), or
     // from the main menu the rules for the next new world.
     private static string RulesTarget(out string label)
     {
         var app = MpPlugin.App;
-        if (app?.Server == null)
+        if (app?.Server() == null)
         {
-            label = app?.Client != null ? null : "Rules for new worlds: the next world you create or host gets these, and keeps them when it is saved.";
-            return app?.Client != null ? null : WorldRulesStore.NewWorld;
+            label = app?.Client() != null ? null : "Rules for new worlds: the next world you create or host gets these, and keeps them when it is saved.";
+            return app?.Client() != null ? null : WorldRulesStore.NewWorld;
         }
-        string id = app.Server.Entity.Get<WorldSessionComponent>()?.SaveContainerId?.ToString();
+        string id = app.Server().Entity.Get<WorldSessionComponent>()?.SaveContainerId?.ToString();
         if (string.IsNullOrEmpty(id) || CustomRulesHost.Unsaved && WorldRulesStore.IsNew(CustomRulesHost.WorldLabel))
         {
             label = "This new world uses the rules for new worlds; they stay with it when you save it.";

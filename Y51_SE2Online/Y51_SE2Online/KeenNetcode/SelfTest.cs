@@ -94,8 +94,8 @@ internal static class SelfTest
 	public static void CountGrids(Session session)
 	{
 		if (!Requested) return;
-		bool server = ReferenceEquals(session, MpPlugin.App?.ServerSession);
-		if (!server && !ReferenceEquals(session, MpPlugin.App?.ClientSession)) return;
+		bool server = ReferenceEquals(session, MpPlugin.App?.ServerSession());
+		if (!server && !ReferenceEquals(session, MpPlugin.App?.ClientSession())) return;
 		long now = MpClock.NowMs();
 		if (now < _nextCountMs) return;
 		_nextCountMs = now + 30000;
@@ -241,7 +241,7 @@ internal static class SelfTest
 	{
 		if (_terminalsAtMs < 0) return;
 		if (_terminalsAtMs == 0) { _terminalsAtMs = now + 20000; return; }
-		if (now < _terminalsAtMs || MpPlugin.App?.ClientSession is not { } session) return;
+		if (now < _terminalsAtMs || MpPlugin.App?.ClientSession() is not { } session) return;
 		_terminalsAtMs = -1;
 		_ = Probe(session, log);
 	}
