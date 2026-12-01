@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -155,6 +157,9 @@ internal static class OwnArchive
 	// Deepest chain of type names and schemas the game's resolver may recurse through (it recurses once per link).
 	private const int MaxTypeDepth = 48;
 
+	[ThreadStatic] private static List<int> _typeEdges;
+	[ThreadStatic] private static Stack<(int Node, int EdgeIndex)> _typePath;
+
 	/// <summary>
 	/// The game resolves an archive's type table recursively and remembers an entry only once resolved: an entry naming
 	/// itself (or a long chain) would recurse until the stack overflows, which ends the process. Every reference must
@@ -165,11 +170,15 @@ internal static class OwnArchive
 	{
 		var entry = header.TypeTable;
 		if (entry.UncompressedSize == 0) return;
-		byte[] table;
-		if (entry.CompressionType == CompressionType.None) table = bytes.AsSpan((int)entry.Offset, (int)entry.UncompressedSize).ToArray();
-		else
+		int size = (int)entry.UncompressedSize;
+		if (entry.CompressionType == CompressionType.None)
 		{
-			table = new byte[entry.UncompressedSize];
+			CheckTypeTable(bytes.AsSpan((int)entry.Offset, size), header.Version);
+			return;
+		}
+		byte[] rented = ArrayPool<byte>.Shared.Rent(size);
+		try
+		{
 			using var packed = new MemoryStream(bytes.Array!, bytes.Offset + (int)entry.Offset, (int)entry.EntrySize, writable: false);
 			using Stream unpack = entry.CompressionType switch
 			{
@@ -177,9 +186,10 @@ internal static class OwnArchive
 				CompressionType.ZLib => new ZLibStream(packed, CompressionMode.Decompress),
 				_ => throw new InvalidDataException("values: a type table compressed as " + entry.CompressionType),
 			};
-			unpack.ReadExactly(table);
+			unpack.ReadExactly(rented.AsSpan(0, size));
+			CheckTypeTable(rented.AsSpan(0, size), header.Version);
 		}
-		CheckTypeTable(table, header.Version);
+		finally { ArrayPool<byte>.Shared.Return(rented); }
 	}
 
 	/// <summary>
@@ -195,92 +205,120 @@ internal static class OwnArchive
 		if (colon < 2 || OwnUnits.LoadedAssembly(name[1..colon]) == null) throw new InvalidDataException("values: a type name naming an assembly this game has not loaded");
 	}
 
-	internal static void CheckTypeTable(byte[] table, uint version)
+	internal static void CheckTypeTable(byte[] table, uint version) => CheckTypeTable(table.AsSpan(), version);
+
+	private static void AddNameEdge(List<int> edges, int index, int names)
+	{
+		if (index < 512) return;
+		if (index - 512 >= names) throw new InvalidDataException("values: a type name refers past the table");
+		edges.Add(index - 512);
+	}
+
+	private static void AddSchemaEdge(List<int> edges, int index, int names, int schemas)
+	{
+		if (index < 512) return;
+		if (index - 512 >= schemas) throw new InvalidDataException("values: a type schema refers past the table");
+		edges.Add(names + index - 512);
+	}
+
+	internal static void CheckTypeTable(ReadOnlySpan<byte> table, uint version)
 	{
 		if (table.Length < 8) throw new InvalidDataException("values: a short type table");
-		int names = BitConverter.ToInt32(table, 0), schemas = BitConverter.ToInt32(table, 4);
+		int names = BinaryPrimitives.ReadInt32LittleEndian(table);
+		int schemas = BinaryPrimitives.ReadInt32LittleEndian(table.Slice(4));
 		if (names < 0 || schemas < 0 || (long)names + schemas > table.Length) throw new InvalidDataException($"values: a type table claims {names} names and {schemas} schemas in {table.Length} bytes");
-		var links = new List<int>[names + schemas];
-		var reader = new Keen.VRage.Library.Serialization.Binary.TypeModel.TypeModelReader(new VRageBinaryReader(table), version);
+		int totalNodes = names + schemas;
+		if (totalNodes == 0) return;
+
+		var edges = _typeEdges ??= new List<int>(64);
+		var path = _typePath ??= new Stack<(int Node, int EdgeIndex)>(32);
+		edges.Clear();
+		path.Clear();
+
+		int[] edgeStart = ArrayPool<int>.Shared.Rent(totalNodes + 1);
+		int[] depth = ArrayPool<int>.Shared.Rent(totalNodes);
 		try
 		{
-			// Node i < names is name i; names + j is schema j. A predefined index (below 512) is a leaf.
-			void Name(List<int> to, int index)
+			var reader = new Keen.VRage.Library.Serialization.Binary.TypeModel.TypeModelReader(new VRageBinaryReader(table), version);
+			try
 			{
-				if (index < 512) return;
-				if (index - 512 >= names) throw new InvalidDataException("values: a type name refers past the table");
-				to.Add(index - 512);
-			}
-			void Schema(List<int> to, int index)
-			{
-				if (index < 512) return;
-				if (index - 512 >= schemas) throw new InvalidDataException("values: a type schema refers past the table");
-				to.Add(names + index - 512);
-			}
-			for (int i = 0; i < names; i++)
-			{
-				var to = links[i] = new List<int>(2);
-				switch (reader.GetNameKind(i))
+				// Node i < names is name i; names + j is schema j. A predefined index (below 512) is a leaf.
+				for (int i = 0; i < names; i++)
 				{
-				case Keen.VRage.Library.Serialization.Binary.TypeModel.NameEntryKind.Name: CheckName(reader.ReadSimpleTypeName(i).Name); break;
-				case Keen.VRage.Library.Serialization.Binary.TypeModel.NameEntryKind.Array: Name(to, reader.ReadArrayType(i).ElementType); break;
-				case Keen.VRage.Library.Serialization.Binary.TypeModel.NameEntryKind.Generic:
-					var generic = reader.ReadConstructedGenericType(i);
-					Name(to, generic.GenericTypeDefinition);
-					foreach (var parameter in generic.GenericTypeParameters) Name(to, parameter);
-					break;
+					edgeStart[i] = edges.Count;
+					switch (reader.GetNameKind(i))
+					{
+					case Keen.VRage.Library.Serialization.Binary.TypeModel.NameEntryKind.Name: CheckName(reader.ReadSimpleTypeName(i).Name); break;
+					case Keen.VRage.Library.Serialization.Binary.TypeModel.NameEntryKind.Array: AddNameEdge(edges, reader.ReadArrayType(i).ElementType, names); break;
+					case Keen.VRage.Library.Serialization.Binary.TypeModel.NameEntryKind.Generic:
+						var generic = reader.ReadConstructedGenericType(i);
+						AddNameEdge(edges, generic.GenericTypeDefinition, names);
+						foreach (var parameter in generic.GenericTypeParameters) AddNameEdge(edges, parameter, names);
+						break;
+					}
 				}
-			}
-			for (int j = 0; j < schemas; j++)
-			{
-				var to = links[names + j] = new List<int>(3);
-				switch (reader.GetSchemaKind(j))
+				for (int j = 0; j < schemas; j++)
 				{
-				case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.Atomic:
-					var atomic = reader.ReadAtomic(j);
-					Name(to, atomic.Name);
-					if (!atomic.NameOrProxyType.IsNull) Schema(to, atomic.NameOrProxyType);
-					break;
-				case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.CompositeDefinition: Name(to, reader.ReadCompositeName(j)); break;
-				case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.Dictionary:
-					var dictionary = reader.ReadDictionary(j);
-					Name(to, dictionary.Name); Schema(to, dictionary.KeySchema); Schema(to, dictionary.ValueSchema);
-					break;
-				case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.List:
-					var list = reader.ReadList(j);
-					Name(to, list.Name); Schema(to, list.ElementSchema);
-					break;
-				case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.Set:
-					var set = reader.ReadSet(j);
-					Name(to, set.Name); Schema(to, set.ElementSchema);
-					break;
+					edgeStart[names + j] = edges.Count;
+					switch (reader.GetSchemaKind(j))
+					{
+					case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.Atomic:
+						var atomic = reader.ReadAtomic(j);
+						AddNameEdge(edges, atomic.Name, names);
+						if (!atomic.NameOrProxyType.IsNull) AddSchemaEdge(edges, atomic.NameOrProxyType, names, schemas);
+						break;
+					case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.CompositeDefinition: AddNameEdge(edges, reader.ReadCompositeName(j), names); break;
+					case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.Dictionary:
+						var dictionary = reader.ReadDictionary(j);
+						AddNameEdge(edges, dictionary.Name, names); AddSchemaEdge(edges, dictionary.KeySchema, names, schemas); AddSchemaEdge(edges, dictionary.ValueSchema, names, schemas);
+						break;
+					case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.List:
+						var list = reader.ReadList(j);
+						AddNameEdge(edges, list.Name, names); AddSchemaEdge(edges, list.ElementSchema, names, schemas);
+						break;
+					case Keen.VRage.Library.Serialization.Binary.TypeModel.SchemaEntryKind.Set:
+						var set = reader.ReadSet(j);
+						AddNameEdge(edges, set.Name, names); AddSchemaEdge(edges, set.ElementSchema, names, schemas);
+						break;
+					}
+				}
+				edgeStart[totalNodes] = edges.Count;
+			}
+			finally { reader.Dispose(); }
+
+			// Depth of every node without recursing here either: 0 unknown, -1 on the path (a cycle), else 1 + deepest link.
+			Array.Clear(depth, 0, totalNodes);
+			for (int start = 0; start < totalNodes; start++)
+			{
+				if (depth[start] != 0) continue;
+				depth[start] = -1;
+				path.Push((start, edgeStart[start]));
+				while (path.Count > 0)
+				{
+					var (node, edgeIdx) = path.Pop();
+					int edgeEnd = edgeStart[node + 1];
+					if (edgeIdx < edgeEnd)
+					{
+						path.Push((node, edgeIdx + 1));
+						int link = edges[edgeIdx];
+						if (depth[link] == -1) throw new InvalidDataException("values: the type table refers to itself");
+						if (depth[link] == 0) { depth[link] = -1; path.Push((link, edgeStart[link])); }
+						continue;
+					}
+					int deepest = 0;
+					for (int e = edgeStart[node]; e < edgeEnd; e++)
+						deepest = Math.Max(deepest, depth[edges[e]]);
+					if ((depth[node] = deepest + 1) > MaxTypeDepth) throw new InvalidDataException("values: the type table nests deeper than " + MaxTypeDepth);
 				}
 			}
 		}
-		finally { reader.Dispose(); }
-		// Depth of every node without recursing here either: 0 unknown, -1 on the path (a cycle), else 1 + deepest link.
-		var depth = new int[links.Length];
-		var path = new Stack<(int Node, int Next)>();
-		for (int start = 0; start < links.Length; start++)
+		finally
 		{
-			if (depth[start] != 0) continue;
-			depth[start] = -1;
-			path.Push((start, 0));
-			while (path.Count > 0)
-			{
-				var (node, next) = path.Pop();
-				if (next < links[node].Count)
-				{
-					path.Push((node, next + 1));
-					int link = links[node][next];
-					if (depth[link] == -1) throw new InvalidDataException("values: the type table refers to itself");
-					if (depth[link] == 0) { depth[link] = -1; path.Push((link, 0)); }
-					continue;
-				}
-				int deepest = 0;
-				foreach (int link in links[node]) deepest = Math.Max(deepest, depth[link]);
-				if ((depth[node] = deepest + 1) > MaxTypeDepth) throw new InvalidDataException("values: the type table nests deeper than " + MaxTypeDepth);
-			}
+			ArrayPool<int>.Shared.Return(edgeStart);
+			ArrayPool<int>.Shared.Return(depth);
+			edges.Clear();
+			path.Clear();
+			if (edges.Capacity > 65536) edges.TrimExcess();
 		}
 	}
 
