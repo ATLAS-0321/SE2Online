@@ -43,7 +43,7 @@ internal static class KeenRespawn
         InGameRespawn.Install(harmony);
         try
         {
-            harmony.Patch(AccessTools.Method(typeof(Keen.Game2.GameAppComponent), "GameUpdate"), postfix: new HarmonyMethod(typeof(KeenRespawn), nameof(GameUpdatePostfix)));
+            harmony.Patch(EngineMembers.Method(Core.HookTargets.GameUpdate), postfix: new HarmonyMethod(typeof(KeenRespawn), nameof(GameUpdatePostfix)));
             _gameUpdateHooked = true;
         }
         catch (Exception ex) { GameLog.Instance.Warn($"spawn: no per-frame menu update ({ex.GetType().Name}: {ex.Message}); the spawn wait updates it instead"); }

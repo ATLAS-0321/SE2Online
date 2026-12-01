@@ -66,7 +66,7 @@ internal static class PvpRules
             harmony.Patch(AccessTools.Method(tool, "TryDamage"), prefix: Own(nameof(ToolPrefix)), finalizer: Own(nameof(ClearFinalizer)));
         harmony.Patch(AccessTools.Method(typeof(CharacterLifeComponent), nameof(CharacterLifeComponent.DoDamage)), prefix: Own(nameof(DoDamagePrefix)), finalizer: Own(nameof(DoDamageFinalizer)));
         _statGameMode = AccessTools.Field(typeof(StatCollectionComponent), "_gameMode");
-        _updateStat = AccessTools.Method(typeof(StatCollectionComponent), "UpdateStat");
+        _updateStat = AccessTools.Method(typeof(StatCollectionComponent), "ChangeStat");
         harmony.Patch(AccessTools.Method(typeof(StatCollectionComponent), nameof(StatCollectionComponent.TrySetValue)), prefix: Own(nameof(TrySetValuePrefix)));
     }
 

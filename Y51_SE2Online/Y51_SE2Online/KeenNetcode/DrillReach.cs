@@ -30,24 +30,16 @@ namespace Y51_SE2Online.KeenNetcode;
 /// </summary>
 internal static class DrillReach
 {
-	private const long ResyncEveryMs = 10_000;
 	private static readonly bool Off = System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "drillreach:off");
 
-	public static long Accepted, Refused, Resynced;
-	private static long _nextLogMs, _nextClaimLogMs;
-	private static readonly Dictionary<PlanetEntityId, long> ResyncAt = new();
-
-	// VRage.Voxels is not publicized: the environment's own-copy table and its Sync request, by reflection.
-	private static readonly System.Reflection.FieldInfo? IdByEntity = AccessTools.Field(typeof(PlanetEnvironmentComponent), "_idByEntity");
-	private static readonly System.Reflection.MethodInfo? SyncMethod = AccessTools.Method(typeof(PlanetEnvironmentComponent), "Sync", new[] { typeof(PlanetEntityId) });
+	public static long Accepted, Refused;
+	private static long _nextLogMs;
 
 	public static void Install(Harmony harmony)
 	{
 		if (Off) { GameLog.Instance.Info("drill: boulder claims stay the game's own (drillreach:off)"); return; }
 		harmony.Patch(AccessTools.Method(typeof(DrillToolComponent), "TryValidateDrillTarget") ?? throw new MissingMethodException("DrillToolComponent.TryValidateDrillTarget"),
 			postfix: new HarmonyMethod(typeof(DrillReach), nameof(ValidatePostfix)));
-		var claim = AccessTools.Method(typeof(Keen.Game2.Client.WorldObjects.Tools.DrillToolControllableComponent), "TrySetTarget");
-		if (claim != null) harmony.Patch(claim, prefix: new HarmonyMethod(typeof(DrillReach), nameof(ClaimPrefix)));
 	}
 
 	private static void ValidatePostfix(DrillToolComponent __instance, Entity? target, Vector3 localPoint, Vector3 localNormal, ref HandDrillRawContact contact, ref bool __result)
@@ -103,26 +95,5 @@ internal static class DrillReach
 				+ $"; on the boulder {onBoulder}, shoulder {shoulder:0.00} m, in front {inFront}; {(accept ? "accepted (the same planet at that point)" : "refused")} ({Accepted} accepted, {Refused} refused so far)");
 		}
 		catch (Exception ex) { GameLog.Instance.WarnOnce("drill-reach", "drill: the boulder claim check failed (" + ex.GetType().Name + ": " + ex.Message + "); the game's own answer stands"); }
-	}
-
-	// The player's game: a claim on its own copy of a planet environment entity (the server's copy never replaced it).
-	private static void ClaimPrefix(Keen.VRage.Multiplayer.Replications.FailureStrategies.NullOnReplicationFail<Entity> target)
-	{
-		try
-		{
-			if (!MpPlugin.Online || target.Value is not { } entity || entity.TryGet<PlanetEntityComponent>() is not { Id: { } id } planetEntity) return;
-			if (planetEntity.ParentPlanet?.TryGet<PlanetEnvironmentComponent>() is not { } environment
-				|| IdByEntity?.GetValue(environment) is not System.Collections.IDictionary local || !local.Contains(entity) || SyncMethod == null) return;
-			long now = MpClock.NowMs();
-			if (ResyncAt.TryGetValue(id, out long at) && now < at) return;
-			if (ResyncAt.Count > 4096) ResyncAt.Clear();
-			ResyncAt[id] = now + ResyncEveryMs;
-			SyncMethod.Invoke(environment, new object[] { id });
-			Resynced++;
-			if (now < _nextClaimLogMs) return;
-			_nextClaimLogMs = now + 5000;
-			GameLog.Instance.Info($"drill: this game's drill touches its own copy of planet entity {id} ({entity.GetComposition()?.DebugNameShort}), which the server does not know; asked the server for its copy again ({Resynced} so far)");
-		}
-		catch (Exception ex) { GameLog.Instance.WarnOnce("drill-resync", "drill: asking the server for a planet entity failed (" + ex.GetType().Name + ": " + ex.Message + ")"); }
 	}
 }

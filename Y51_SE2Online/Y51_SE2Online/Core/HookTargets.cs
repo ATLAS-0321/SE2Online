@@ -18,11 +18,7 @@ public static class HookTargets
 
 	private const string SteamSvc = "Keen.VRage.Steam.EngineComponents.SteamGameServiceComponent";
 
-	public static readonly EngineMember Replay = new EngineMember("replay", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Sessions.ReplicationCommandBuffer", MemberKind.Method, "Replay", new string[2] { "System.Object", "Keen.VRage.Multiplayer.Sessions.ReplicationCommandBuffer+ReplayTable" }, "probe: command header layout + reader call (IL pinned)");
-
 	public static readonly EngineMember CommitFrame = new EngineMember("commit", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.InProcessReplicationSessionComponent", MemberKind.Method, "CommitFrame", Array.Empty<string>(), "probe: tick counter, scene side");
-
-	public static readonly EngineMember BuildAndReset = new EngineMember("bundle", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerToClientEntityReplicationData+Builder", MemberKind.Method, "BuildAndReset", Array.Empty<string>(), "probe: entity spawn bundles");
 
 	public static readonly EngineMember WorldInit = new EngineMember("world-init", "Game2.Game", "Keen.Game2.Game.SessionComponents.WorldSessionComponent", MemberKind.Method, "InitAsync", new string[1] { "Keen.Game2.Game.SessionComponents.WorldSessionComponentObjectBuilder" }, "canary + fallback 'Steam is up' signal");
 
@@ -46,11 +42,6 @@ public static class HookTargets
 
 	public static readonly EngineMember PerPlayerInit = new EngineMember("ppd-init", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Player.InProcessPerPlayerDataSessionComponent", MemberKind.Method, "Init", new string[1] { "Keen.Game2.Simulation.GameSystems.Player.PerPlayerDataSessionComponentObjectBuilder" }, "phase 4 host: keep joiners' saved per-player data");
 
-	public static readonly EngineMember NarratorMoveToClient = new EngineMember("narrator-move-to-client", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerSessionComponent", MemberKind.Method, "Keen.VRage.Multiplayer.NetworkStories.INetworkStoryNarrator.MoveToClient", null, "phase 4 host: route server stories addressed to a joiner")
-	{
-		InterfaceDispatchOnly = true
-	};
-
 	public static readonly EngineMember PermIsOwner = new EngineMember("perm-isowner", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Permissions.PermissionsSessionComponent", MemberKind.Method, "IsOwner", new string[2] { "Keen.VRage.DCS.Components.Entity", "Keen.Game2.Simulation.GameSystems.Ownership.IdentityId" }, "phase 4 team grids (host + joiner)");
 
 	public static readonly EngineMember PermCanPlace = new EngineMember("perm-canplace", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Permissions.PermissionsSessionComponent", MemberKind.Method, "CanPlaceBlock", new string[2] { "Keen.VRage.DCS.Components.Entity", "Keen.Game2.Simulation.GameSystems.Ownership.IdentityId" }, "phase 4 team grids (host + joiner)");
@@ -63,23 +54,9 @@ public static class HookTargets
 
 	public static readonly EngineMember[] PermissionPatches = new EngineMember[5] { PermIsOwner, PermCanPlace, PermCanUse, PermCanLink, PermCanMerge };
 
-	public static readonly EngineMember AwaitReplication = new EngineMember("await-replication", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ClientSceneContext+ClientSessionComponent", MemberKind.Method, "Keen.VRage.Multiplayer.Sessions.IEntityReplication.AwaitReplication", new string[2] { "Keen.VRage.Multiplayer.SecureIds.EntityId", "System.Object" }, "0.7.2 joiner: secure EntityIds of host models resolved by the host")
-	{
-		InterfaceDispatchOnly = true
-	};
-
 	public static readonly EngineMember RenderTextureDestroy = new EngineMember("render-texture-destroy", "VRage.Render12", "Keen.VRage.Render12.SceneSystem.Components.ManagedTextureStreamingComponent", MemberKind.Method, "Destroy", Array.Empty<string>(), "0.7.5: no barriers on released textures during the render engine's shutdown (exit crash)");
 
-	public static readonly EngineMember CharacterEntityRemoved = new EngineMember("character-entity-removed", "Game2.Simulation", "Keen.Game2.Simulation.WorldObjects.Characters.CharacterMovementComponent", MemberKind.Method, "OnEntityRemoved", new string[1] { "Keen.VRage.DCS.Components.Entity" }, "0.7.5: a destroyed character's leaked removal handler is skipped (host exit crash)")
-	{
-		InterfaceDispatchOnly = true
-	};
-
 	private const string Spectating = "Keen.Game2.Client.WorldObjects.Spectators.SpectatingModesSessionComponent";
-
-	public static readonly EngineMember NextCharacter = new EngineMember("spectating-next-character", "Game2.Client", "Keen.Game2.Client.WorldObjects.Spectators.SpectatingModesSessionComponent", MemberKind.Method, "GetNextCharacter", null, "0.7.5 joiner: F6 never takes another player's character");
-
-	public static readonly EngineMember EntityTypeToPossess = new EngineMember("spectating-type-to-possess", "Game2.Client", "Keen.Game2.Client.WorldObjects.Spectators.SpectatingModesSessionComponent", MemberKind.Method, "SetEntityTypeToPossess", null, "0.7.5 joiner: 'possess a character' means the own one");
 
 	public static readonly EngineMember NextCharacterFocus = new EngineMember("spectating-next-focus", "Game2.Client", "Keen.Game2.Client.WorldObjects.Spectators.SpectatingModesSessionComponent", MemberKind.Method, "SetNextCharacterAsFocused", Array.Empty<string>(), "0.7.6 joiner: F6 returns to the own character from a free camera");
 
@@ -128,16 +105,7 @@ public static class HookTargets
 
 	private const string ControlPanel = "Keen.Game2.Simulation.StreamedUI.Terminal.ControlPanel.StreamedControlPanelSessionComponent";
 
-	public static readonly EngineMember PanelDetachList = new EngineMember("panel-detach-list", "Game2.Simulation", ControlPanel, MemberKind.Method, "DetachControlPanelList", new string[1] { "Keen.Game2.Simulation.StreamedUI.Terminal.ControlPanel.ControlPanelListModel" }, "host: one player closing a control panel keeps the others' block detail models");
-
-	public static readonly EngineMember PanelDetachDetails = new EngineMember("panel-detach-details", "Game2.Simulation", ControlPanel, MemberKind.Method, "DetachAllBlockDetailsFromEntity", new string[1] { "Keen.VRage.DCS.Components.Entity" }, "host: as PanelDetachList");
-
 	public static readonly EngineMember SpawnTop = new EngineMember("topped-spawn-top", "Game2.Simulation", "Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.ToppedMechanicalBlockComponent", MemberKind.Method, "RequestSpawnTop", Array.Empty<string>(), "0.8.2 joiner: never spawn a mechanical block's top on the client");
-
-	public static readonly EngineMember RenderDestroyEntity = new EngineMember("render-destroy-entity", "VRage.Render12", "Keen.VRage.Render12.SceneSystem.SceneManager", MemberKind.Method, "Keen.VRage.Render12.Core.Contracts.IRenderContracts.DestroyEntity", new string[4] { "Keen.VRage.Library.Utils.RenderId", "System.Boolean", "System.Boolean", "System.Boolean" }, "0.8.2: a render destroy of an entity that is already gone does not crash the render thread")
-	{
-		InterfaceDispatchOnly = true
-	};
 
 	private const string CockpitInput = "Keen.Game2.Client.GameSystems.PlayerControl.PlayerInput.InputHandlers.CockpitInputHandlerComponent";
 
@@ -177,29 +145,22 @@ public static class HookTargets
 		InterfaceDispatchOnly = true
 	};
 
-	public static readonly EngineMember[] Patches = new EngineMember[38]
+	public static readonly EngineMember[] Patches = new EngineMember[31]
 	{
-		CommitFrame, BuildAndReset, WorldInit, SteamInit, SteamShutdown, GameUpdate, ClientBeforeTick, SessionUpdate, PerPlayerInit,
-		NarratorMoveToClient, PermIsOwner, PermCanPlace, PermCanUse, PermCanLink, PermCanMerge, AwaitReplication, RenderTextureDestroy, NextCharacter, EntityTypeToPossess,
-		CharacterEntityRemoved, NextCharacterFocus, ToolShadowSpawn, ToolShadowDespawn, ToolsUnregister, AudioPlay2D, PcuHas, PcuGet, ServerTrySetEntity, SpawnTop,
-		RenderDestroyEntity, CockpitTogglePower, CockpitToggleDampeners, CockpitToggleLights, CockpitToggleBrakes, CockpitBoost, GpsDrawHud, PaintToolAdded, GpsDrawFilter
+		CommitFrame, WorldInit, SteamInit, SteamShutdown, GameUpdate, ClientBeforeTick, SessionUpdate, PerPlayerInit,
+		PermIsOwner, PermCanPlace, PermCanUse, PermCanLink, PermCanMerge, RenderTextureDestroy, NextCharacterFocus, ToolShadowSpawn, ToolShadowDespawn, ToolsUnregister, AudioPlay2D, PcuHas, PcuGet, ServerTrySetEntity, SpawnTop,
+		CockpitTogglePower, CockpitToggleDampeners, CockpitToggleLights, CockpitToggleBrakes, CockpitBoost, GpsDrawHud, PaintToolAdded, GpsDrawFilter
 	};
 
-	public static readonly EngineMember[] Reflected = new EngineMember[53]
+	public static readonly EngineMember[] Reflected = new EngineMember[37]
 	{
 		new EngineMember("cb-buffers", "VRage.DCS", "Keen.VRage.DCS.Utils.CommandBufferBase", MemberKind.Field, "_committedBuffers", null, "probe: walk committed buffers"),
 		new EngineMember("cb-read", "VRage.DCS", "Keen.VRage.DCS.Utils.CommandBufferBase", MemberKind.Method, "ReadBuffer", new string[3] { "System.Int32", "System.IntPtr&", "System.IntPtr&" }, "probe: buffer extents"),
 		new EngineMember("cb-objects", "VRage.DCS", "Keen.VRage.DCS.Utils.CommandBufferBase+WithObjects", MemberKind.Field, "_objects", null, "probe: object table"),
 		new EngineMember("ipr-isserver", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.InProcessReplicationSessionComponent", MemberKind.Property, "IsServer", null, "probe: scene side"),
 		new EngineMember("ipr-replayctx", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.InProcessReplicationSessionComponent", MemberKind.Property, "ReplayContext", null, "probe: map Replay(context) to a side"),
-		new EngineMember("ipr-replaytable", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.InProcessReplicationSessionComponent", MemberKind.Field, "_replayTable", null, "probe: shared Keen.VRage.Multiplayer.Sessions.ReplicationCommandBuffer.ReplayTable whose reader slots get metered"),
 		new EngineMember("sh-hash2str", "VRage.Library", "Keen.VRage.Library.Utils.StringHash", MemberKind.Field, "_hashToString", null, "0.5.1 host: StringHash names sent to joiners"),
 		new EngineMember("sh-lock", "VRage.Library", "Keen.VRage.Library.Utils.StringHash", MemberKind.Field, "_lock", null, "0.5.1 host: StringHash registry lock"),
-		new EngineMember("ipr-story", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.InProcessReplicationSessionComponent", MemberKind.Method, "MoveNextRemotely", null, "probe: story closures capture 'stateMachine'"),
-		new EngineMember("bundle-count", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerToClientEntityReplicationData", MemberKind.Property, "EntityCount", null, "probe"),
-		new EngineMember("bundle-skipped", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerToClientEntityReplicationData", MemberKind.Property, "SkippedEntities", null, "probe"),
-		new EngineMember("bundle-staged", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerToClientEntityReplicationData", MemberKind.Property, "StagedEntities", null, "probe"),
-		new EngineMember("bundle-server", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerToClientEntityReplicationData", MemberKind.Property, "ServerBundle", null, "probe: serialized size"),
 		new EngineMember("indexer-table", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ReplicationCommandBufferIndexer", MemberKind.Field, "Table", null, "probe: stub index -> signal type"),
 		new EngineMember("steam-active", "VRage.Steam", "Keen.VRage.Steam.EngineComponents.SteamGameServiceComponent", MemberKind.Property, "IsActive", null, "net: only start when Steam is active"),
 		new EngineMember("component-entity", "VRage.DCS", "Keen.VRage.DCS.Components.Component", MemberKind.Field, "<Entity>k__BackingField", null, "client: Entity of the stand-in server replication component (ClientWorld.Configure)"),
@@ -210,19 +171,9 @@ public static class HookTargets
 		new EngineMember("ppd-visible", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Player.InProcessPerPlayerDataSessionComponent", MemberKind.Field, "_clientVisibleData", null, "phase 4 host: replicated per-player entries"),
 		new EngineMember("ppd-observe", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Player.InProcessPerPlayerDataSessionComponent", MemberKind.Method, "ObserveAndReplicateData", null, "phase 4 host: restore a joiner's saved data"),
 		new EngineMember("ppd-collection", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Player.InProcessPerPlayerDataSessionComponent", MemberKind.Method, "GetOrCreateCollectionForIdentity", null, "phase 4 host: a joiner's per-player entry"),
-		new EngineMember("players-propagate", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Player.PlayersSessionComponent", MemberKind.Method, "PropagateCreatedPlayer", null, "phase 4 host: register a joiner as Keen's own player (PlayersSessionComponent.cs:137-145)"),
-		new EngineMember("players-allocate", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Player.PlayersSessionComponent", MemberKind.Method, "AllocatePlayer", null, "phase 4 host: the joiner's PlayerIdentity"),
 		new EngineMember("ownership-identities", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Ownership.OwnershipSessionComponent", MemberKind.Field, "_identities", null, "phase 4 host: derived identities are added to the persisted identity set (allocator trap, design 1.2)"),
 		new EngineMember("toolbar-config", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Toolbars.PlayerToolbarServerSessionComponent", MemberKind.Field, "_config", null, "phase 4 host: default toolbar for a new joiner identity"),
-		new EngineMember("client-players-identities", "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Player.PlayersSessionObjectBuilder", MemberKind.Field, "Identities", null, "phase 4 joiner: seeded so ClientPlayersSessionComponent.Init picks the joiner's identity (design 4)"),
 		new EngineMember("gps-render-config", "Game2.Client", "Keen.Game2.Client.GameSystems.GPS.GPSMarkerRenderSessionComponent", MemberKind.Field, "_configuration", null, "nametags: HUD marker icon + full-display marker type (the renderer's own GPSMarkersConfiguration)"),
-		new EngineMember("obs-client-newobject", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ObservableObjectReplicationClientSessionComponent", MemberKind.Method, "OnReplicateNewObject", null, "phase 3 joiner: a host model's copy is paired with its stand-in key"),
-		new EngineMember("obs-client-newlist", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ObservableObjectReplicationClientSessionComponent", MemberKind.Method, "OnReplicateNewCollection", null, "phase 3 joiner: a host list's wrapper is paired"),
-		new EngineMember("obs-client-release", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ObservableObjectReplicationClientSessionComponent", MemberKind.Method, "OnReleaseReplicatedObject", null, "phase 3 joiner: release a copy (Keen confirms; the confirmation stays local)"),
-		new EngineMember("obs-client-releaselist", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ObservableObjectReplicationClientSessionComponent", MemberKind.Method, "OnReleaseReplicatedCollection", null, "phase 3 joiner: release a list wrapper"),
-		new EngineMember("obs-client-listchange", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ObservableObjectReplicationClientSessionComponent", MemberKind.Method, "OnReplicateCollectionChanged", null, "phase 3 joiner: list change through Keen's echo guard"),
-		new EngineMember("obs-member-changed", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ObservableObjectReplicationSessionComponent", MemberKind.Method, "OnReplicateMemberChanged", null, "phase 3 joiner: member change under Keen's echo guard"),
-		new EngineMember("obs-queued", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ObservableObjectReplicationSessionComponent", MemberKind.Field, "_queuedSignals", null, "phase 3 harness: Keen's signals of a component not in a scene yet"),
 		new EngineMember("obs-adopt", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ObservableObjectReplicationSessionComponent+ClientObservedCollection", MemberKind.Method, "AdoptExistingCollection", null, "phase 3 joiner: a model's constructor-made list keeps its subscriptions (SerializeAsType's adopt rule)"),
 		new EngineMember("obs-collection-change", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.ReplicatedCollectionChange", MemberKind.Property, "RemoveCount", null, "phase 3: list change layout (kind, start, items, remove count)"),
 		new EngineMember("pcu-streamed-model", "Game2.Client", "Keen.Game2.Client.GameSystems.PCU.PCUClientSessionComponent", MemberKind.Field, "_streamedModel", null, "0.5.3 stand-in / phase 3: the joiner's PCU model (the host's streamed one, or the stand-in as fallback)"),

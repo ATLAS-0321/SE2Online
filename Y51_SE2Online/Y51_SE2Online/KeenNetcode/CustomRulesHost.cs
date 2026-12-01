@@ -66,7 +66,10 @@ internal static class CustomRulesHost
 		_installed = true;
 		harmony.Patch(AccessTools.Method(typeof(WorldSessionComponent), "InitAsync"), prefix: new HarmonyMethod(typeof(CustomRulesHost), nameof(WorldInitPrefix)));
 		harmony.Patch(AccessTools.Method(typeof(WorldSessionComponent), "InjectDependencies"), prefix: new HarmonyMethod(typeof(CustomRulesHost), nameof(InjectPrefix)));
-		harmony.Patch(AccessTools.Method(typeof(GameAppComponent), "NotifySessionLoadFinished"), prefix: new HarmonyMethod(typeof(CustomRulesHost), nameof(LoadFinishedPrefix)));
+		// 4.2: a game bootstrap's load ends in AwaitableGameLoadingComponent (loaded or faulted), not GameAppComponent.NotifySessionLoadFinished.
+		var loading = typeof(Keen.Game2.Bootstrap.Game.AwaitableGameLoadingComponent);
+		harmony.Patch(AccessTools.Method(loading, "SetLoadingCompleted"), postfix: new HarmonyMethod(typeof(CustomRulesHost), nameof(LoadCompletedPostfix)));
+		harmony.Patch(AccessTools.Method(loading, "SetLoadingFaulted"), prefix: new HarmonyMethod(typeof(CustomRulesHost), nameof(LoadFaultedPrefix)));
 		harmony.Patch(AccessTools.Method(typeof(GameAppComponent), nameof(GameAppComponent.LoadNetworkClientAsync)), prefix: new HarmonyMethod(typeof(CustomRulesHost), nameof(JoiningPrefix)));
 		ClientRules.Apply = ApplyReceived;
 		try
@@ -267,7 +270,11 @@ internal static class CustomRulesHost
 		catch (Exception ex) { GameLog.Instance.Error("custom rules: session settings failed: " + ex); }
 	}
 
-	// Called every frame once a world runs (null), or once with the reason a load failed.
+	private static void LoadCompletedPostfix() => LoadFinishedPrefix(null!);
+
+	private static void LoadFaultedPrefix(Exception e) => LoadFinishedPrefix(e);
+
+	// Called once a world runs (null), or once with the reason a load failed.
 	private static void LoadFinishedPrefix(Exception errorInfo)
 	{
 		string marker;

@@ -16,17 +16,17 @@ namespace Y51_SE2Online.KeenNetcode;
 internal static class JoinLeaveToasts
 {
 	public static void Install(Harmony harmony)
-		=> harmony.Patch(AccessTools.Method(typeof(ConnectedUsersClientSessionComponent), "GetUserName"),
+		=> harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Client.GameSystems.PlayerControl.ClientPlayersSessionComponent), "GetPlayerName", new[] { typeof(GameServiceUser) }),
 			prefix: new HarmonyMethod(typeof(JoinLeaveToasts), nameof(GetUserNamePrefix)));
 
-	private static bool GetUserNamePrefix(ConnectedUsersClientSessionComponent __instance, GameServiceUser user, ref string __result)
+	private static bool GetUserNamePrefix(GameServiceUser user, ref string __result)
 	{
-		if (NameOf(__instance, user) is not { Length: > 0 } name) return true;
+		if (NameOf(user) is not { Length: > 0 } name) return true;
 		__result = name;
 		return false;
 	}
 
-	private static string? NameOf(ConnectedUsersClientSessionComponent component, GameServiceUser user)
+	private static string? NameOf(GameServiceUser user)
 	{
 		try
 		{

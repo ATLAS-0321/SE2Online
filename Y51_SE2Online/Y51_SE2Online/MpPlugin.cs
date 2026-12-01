@@ -276,7 +276,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 				RenderExitGuard.Prepare();
 				hooks.Add(Patch("exit:ManagedTextureStreamingComponent.Destroy", HookTargets.RenderTextureDestroy, new HarmonyMethod(typeof(RenderExitGuard), "DestroyPrefix")));
 			}
-			hooks.Add(Patch("exit:CharacterMovementComponent.OnEntityRemoved", HookTargets.CharacterEntityRemoved, new HarmonyMethod(typeof(CharacterRemovalGuard), "OnEntityRemovedPrefix")));
 		}
 		catch (Exception ex)
 		{

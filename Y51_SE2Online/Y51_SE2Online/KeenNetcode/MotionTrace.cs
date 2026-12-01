@@ -72,7 +72,7 @@ internal static class MotionTrace
 		var system = AccessTools.TypeByName("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem");
 		harmony.Patch(AccessTools.Method(system, "EvaluateMotionState"), postfix: new HarmonyMethod(typeof(MotionTrace), nameof(EvaluatePostfix)) { priority = Priority.Last });
 		// Once per app frame (the render frame): whether a client tick ran in it, the camera and this player's character.
-		harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.Game2.GameAppComponent"), "GameUpdate"), postfix: new HarmonyMethod(typeof(MotionTrace), nameof(FramePostfix)));
+		harmony.Patch(EngineMembers.Method(Core.HookTargets.GameUpdate), postfix: new HarmonyMethod(typeof(MotionTrace), nameof(FramePostfix)));
 		// What the renderer is handed (model roots and the camera), as opposed to the entity state after the frame.
 		var commands = typeof(Keen.VRage.Render.FrameData.RenderCommandBuffer);
 		harmony.Patch(AccessTools.Method(commands, "RootEntity_UpdateTransform", new[] { typeof(Keen.VRage.Library.Utils.RenderId), typeof(WorldTransform).MakeByRefType() }), postfix: new HarmonyMethod(typeof(MotionTrace), nameof(DrawnPostfix)));
