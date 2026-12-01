@@ -316,6 +316,8 @@ internal static class OwnUnits
 
 	public static byte[] WriteSignals(IReadOnlyList<OwnSignal> signals, OwnIds ids, ServiceLocatorContext.Builder services)
 	{
+		if (signals.Count > ushort.MaxValue)
+			throw new ArgumentOutOfRangeException(nameof(signals), $"signal block has {signals.Count} signals (max {ushort.MaxValue})");
 		var leaves = new List<OwnArchive.Leaf>();
 		using var ms = new MemoryStream();
 		using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
