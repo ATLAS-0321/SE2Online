@@ -1064,13 +1064,33 @@ internal static class OwnMotion
 	// not a small one parked in its hangar), alike on both sides. <paramref name="lag"/>: each box as the player's game
 	// showed it that many seconds ago (0: as it is now); <paramref name="body"/>: each box as it is now, a little wider at
 	// speed (ShipReach), against that character's whole body (BodyPoints).
+	// 0.18.6 queried every grid of the world twice per player and input tick (jetpacking off a ship): with a world full of
+	// wrecks and bases that was most of the server's send job (DispatchDataToRemote 21 s per 30 s). The moving top-level
+	// grids are listed again every MovingGridsMs; a ship that started moving since then is found that much later.
+	private const long MovingGridsMs = 250;
+	private static readonly List<Entity> _movingGrids = new();
+	private static Session? _movingGridsSession;
+	private static long _movingGridsAt = long.MinValue / 2;
+
+	private static List<Entity> MovingGrids(Session session)
+	{
+		long now = MpClock.NowMs();
+		if (ReferenceEquals(session, _movingGridsSession) && now - _movingGridsAt < MovingGridsMs) return _movingGrids;
+		_movingGridsSession = session;
+		_movingGridsAt = now;
+		_movingGrids.Clear();
+		foreach (Entity grid in session.GetEntitiesOfType<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>())
+			if (!EngineCodec.IsDead(grid) && grid.Data.Has<DynamicTag>() && grid.TryGet<HierarchyComponent>()?.Parent == null) _movingGrids.Add(grid);
+		return _movingGrids;
+	}
+
 	private static Entity? BoxAround(Session session, Vector3D at, float lag = 0, Entity? body = null)
 	{
 		Entity? best = null;
 		int most = -1;
 		bool picture = lag > 0 && lag <= MaxPictureLagS;
 		var points = body != null ? BodyPoints(body, at) : null;
-		foreach (Entity grid in session.GetEntitiesOfType<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>())
+		foreach (Entity grid in MovingGrids(session))
 		{
 			if (EngineCodec.IsDead(grid) || !grid.Data.Has<DynamicTag>() || grid.TryGet<HierarchyComponent>()?.Parent != null) continue;
 			if (BoundingBoxData.TryGetWorldOriented(grid.Data) is not { } box) continue;
