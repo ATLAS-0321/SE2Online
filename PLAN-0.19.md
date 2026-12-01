@@ -197,13 +197,12 @@ At runtime, `Core/HookTargets.cs` still names `GameBuild = "4.0.0.3169"` and 106
   such as save, restart and mod download.
 - `AppState.IsTransitioning` is an approximation, because 4.2 has no transition flag.
 
-## Open questions for the user
+## User decisions (2026-12-01)
 
-1. Co-op on Keen's netcode loses our own join gate unless Step 4 lands. Should 0.19 ship co-op with Keen's admission
-   only (Steam friends and join code) first?
-2. Dedicated clients and co-op need different client code. Is it OK if a player's game picks the path from how it
-   joined (SE2 Online server browser or IP means our netcode, Keen invite or join code means Keen's)?
-3. Should SE2 Online's dedicated server also accept 4.2 cloud-world features, such as importing a cloud world save?
-   Or does dedicated stay local-save only?
-4. Keen's 4.2 dedicated mode exists. Should our runner keep its own Steam game server registration and port 27016, or
-   reuse Keen's 27015 listener for the server list only?
+1. No co-op release with Keen's admission only. 0.19 co-op ships with every SE2 Online feature (join gate, password,
+   whitelist, bans, kick, admin, chat, permissions, panel, cleanup and the rest) on top of Keen's co-op features. Steps
+   3 and 4 are release blockers.
+2. The netcode is picked by how the player joined. Our browser or IP means our netcode. A Keen invite or join code means
+   Keen's.
+3. Our dedicated server stays local-save only, with no cloud-world import.
+4. Our runner keeps its own Steam game server registration on port 27016.

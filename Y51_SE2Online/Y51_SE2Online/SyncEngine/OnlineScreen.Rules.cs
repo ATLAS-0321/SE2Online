@@ -122,7 +122,7 @@ public sealed partial class OnlineScreen
             label = app?.Client() != null ? null : "Rules for new worlds: the next world you create or host gets these, and keeps them when it is saved.";
             return app?.Client() != null ? null : WorldRulesStore.NewWorld;
         }
-        string id = app.Server().Entity.Get<WorldSessionComponent>()?.SaveContainerId?.ToString();
+        string id = app.SaveContainerId()?.ToString();
         if (string.IsNullOrEmpty(id) || CustomRulesHost.Unsaved && WorldRulesStore.IsNew(CustomRulesHost.WorldLabel))
         {
             label = "This new world uses the rules for new worlds; they stay with it when you save it.";

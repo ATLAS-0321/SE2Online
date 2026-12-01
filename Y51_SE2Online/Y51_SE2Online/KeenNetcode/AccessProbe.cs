@@ -66,7 +66,7 @@ internal static class AccessProbe
 	{
 		try
 		{
-			if (session.SessionComponents.TryGet<InProcessGameServerSessionComponent>() is not { } server) { GameLog.Instance.Info("selftest: access: FAIL no game server component"); return; }
+			if (session.SessionComponents.TryGet<Keen.Game2.Simulation.Replication.GameHostSessionComponent>() is not { } server) { GameLog.Instance.Info("selftest: access: FAIL no game server component"); return; }
 			for (int i = 0; i < 60 && Me(session) == null; i++) await Keen.VRage.Library.Threading.Task.Delay(TimeSpan.FromSeconds(2));
 			var me = Me(session);
 			long own = me == null ? 0 : TeamPermissions.OwnerOf(me);

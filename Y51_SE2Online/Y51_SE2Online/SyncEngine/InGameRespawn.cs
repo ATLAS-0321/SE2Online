@@ -35,6 +35,12 @@ internal static class InGameRespawn
     // Bisect switch: -y51online:respawnscreen:off uses the plain overlay instead of the game's screen.
     private static readonly bool Off = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "respawnscreen:off");
 
+    // 4.2 replaced the request-type radio with a list of options; these read and pick the option of one request type.
+    private static RespawnRequestType Requested(RespawnScreenViewModel vm) => vm.SelectedOption?.Type ?? RespawnRequestType.Default;
+
+    private static void Request(RespawnScreenViewModel vm, RespawnRequestType type)
+        => vm.SelectedOption = type == RespawnRequestType.Default ? null : vm.Options.FirstOrDefault(o => o.Type == type);
+
     /// <summary>The overlay shows the menu instead of the game's screen: switched off or a hook did not install (for the
     /// session), or this spawn's screen failed (until the next spawn, <see cref="Begin"/>).</summary>
     internal static bool Fallback => Off || _installFailed || _screenFailed;
@@ -188,10 +194,10 @@ internal static class InGameRespawn
             if (menu == null) return true;
             if (_confirmed != null) return false;
             if (C.Updating) { _shown?.Refuse(null); return false; }
-            var type = __instance.SelectedRespawnRequestType;
+            var type = Requested(__instance);
             // The game's own rule: with points to choose from, nothing chosen is not a choice (Default would be the suit).
             if (type == RespawnRequestType.Default && _picked == null && __instance.HasRespawnPoints) { _shown?.Refuse(null); return false; }
-            int index = Target(menu, type, _picked, __instance.RespawnPointsData?.ClosestPoint);
+            int index = Target(menu, type, _picked, __instance._respawnPointsData?.ClosestPoint);
             if (index < 0 || !menu.Options[index].Available)
             {
                 _shown?.Refuse(index < 0 ? null : menu.Options[index]);
@@ -292,7 +298,7 @@ internal static class InGameRespawn
         public Additions(KeenScreen view, RespawnScreenViewModel vm)
         {
             _view = view; _vm = vm;
-            _points = view.RespawnPoints ?? throw new InvalidOperationException("no RespawnPoints panel");
+            _points = view.FindControl<StackPanel>("RespawnPoints") ?? throw new InvalidOperationException("no RespawnPoints panel");
             if (_points.Parent is not Grid body || body.RowDefinitions.Count != 3) throw new InvalidOperationException("the respawn points sit in an unknown layout");
             if (_points.Children.Count != 2 || _points.Children[0] is not StackPanel closest || _points.Children[1] is not StackPanel home)
                 throw new InvalidOperationException("the respawn points are not the closest and home entries");
@@ -426,13 +432,13 @@ internal static class InGameRespawn
         private void OnModel(object sender, PropertyChangedEventArgs e)
         {
             // The game's own toggle was chosen: our pick gives way.
-            if (e.PropertyName == nameof(RespawnScreenViewModel.SelectedRespawnRequestType) && _vm.SelectedRespawnRequestType != RespawnRequestType.Default && _picked != null)
+            if (e.PropertyName == nameof(RespawnScreenViewModel.SelectedOption) && Requested(_vm) != RespawnRequestType.Default && _picked != null)
                 Dispatcher.UIThread.Post(Guard(() =>
                 {
-                    if (_vm.SelectedRespawnRequestType == RespawnRequestType.Default || _confirmed != null) return;
+                    if (Requested(_vm) == RespawnRequestType.Default || _confirmed != null) return;
                     SetPicked(_vm, null); Checks(); Hint(null);
                 }));
-            else if (e.PropertyName == nameof(RespawnScreenViewModel.RespawnPointsData)) Dispatcher.UIThread.Post(Guard(Rebuild));
+            else if (e.PropertyName == nameof(RespawnScreenViewModel.IsLoadingRespawnPoints)) Dispatcher.UIThread.Post(Guard(Rebuild));
         }
 
         public void CollapseList() => Collapse();
@@ -454,7 +460,7 @@ internal static class InGameRespawn
                 {
                     var now = Current(menu, _picked);
                     // The game shows its own home entry for the home card: its Home toggle stands for it.
-                    if (now != null && (now.Home || now.Kind == SpawnKind.Home) && _vm.RespawnPointsData?.Home != null) { SetPicked(_vm, null); _vm.SelectedRespawnRequestType = RespawnRequestType.Home; }
+                    if (now != null && (now.Home || now.Kind == SpawnKind.Home) && _vm._respawnPointsData?.Home != null) { SetPicked(_vm, null); Request(_vm, RespawnRequestType.Home); }
                     else SetPicked(_vm, now);
                 }
                 Rebuild();
@@ -515,7 +521,7 @@ internal static class InGameRespawn
         {
             var menu = _menu;
             if (menu == null || _shown != this) return;
-            var data = _vm.RespawnPointsData;
+            var data = _vm._respawnPointsData;
             int home = HomeIndex(menu);
             int closest = data?.ClosestPoint is { } point ? ClosestIndex(menu, point) : -1;
 
@@ -768,7 +774,7 @@ internal static class InGameRespawn
             if (_confirmed != null) { Checks(); return; }
             if (_expanded == group.Name) { Collapse(); return; }
             _expanded = group.Name;
-            _vm.SelectedRespawnRequestType = RespawnRequestType.Default;
+            Request(_vm, RespawnRequestType.Default);
             SetPicked(_vm, group.Destinations.Count == 1 ? group.Destinations[0].Option : null);
             Rebuild();
             if (_openList is { } open) Dispatcher.UIThread.Post(() => open.BringIntoView());
@@ -801,7 +807,7 @@ internal static class InGameRespawn
         {
             // Answered already: a double click's second release must not change what was confirmed.
             if (_confirmed != null) { Checks(); return; }
-            if (option != null) _vm.SelectedRespawnRequestType = RespawnRequestType.Default;
+            if (option != null) Request(_vm, RespawnRequestType.Default);
             SetPicked(_vm, option);
             Checks();
             ShowPanel();

@@ -46,7 +46,7 @@ internal static partial class ServerAccess
 	{
 		if (!DepositOff)
 		{
-			Patch(harmony, "deposit all", AccessTools.Method(typeof(InProcessGameServerSessionComponent), "TryDepositAllNonEssentialItemsImpl"), prefix: nameof(DepositPrefix));
+			Patch(harmony, "deposit all", AccessTools.Method(typeof(Keen.Game2.Simulation.Replication.GameServerSessionComponent), "TryDepositAllNonEssentialItemsImpl"), prefix: nameof(DepositPrefix));
 		}
 		if (!OwnerOff) Patch(harmony, "default owner", AccessTools.Method(typeof(OwnershipSessionComponent), nameof(OwnershipSessionComponent.GetDefaultOwner)), prefix: nameof(DefaultOwnerPrefix));
 		Patch(harmony, "refused seats", AccessTools.Method(typeof(SeatComponent), nameof(SeatComponent.CanSeat)), prefix: nameof(CanSeatPrefix));
@@ -194,7 +194,7 @@ internal static partial class ServerAccess
 		var type = story.GetType();
 		var owner = type.DeclaringType;
 		string name = StoryName(type);
-		if (owner == typeof(InProcessGameServerSessionComponent))
+		if (owner == typeof(Keen.Game2.Simulation.Replication.GameHostSessionComponent))
 		{
 			if (name == "RequestSpawnEntity" && !SpawnOff) return SpawnRefusal(sender, caller, Field<EntityObjectBuilder>(story, "entityOb"));
 			// The game's client never sends these (its own wrapper answers "not the host"): only an admin saves the server's world.

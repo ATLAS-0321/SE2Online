@@ -246,7 +246,7 @@ internal static class OwnAnimation
 		{
 			var move = new Vector2(control.Movement.X, -control.Movement.Z);
 			GroundGait? gait = data.TryGet<GroundGaitIntentData>(out var g) ? g.Gait : null;
-			var intent = CharacterAnimationBlackboardServerComponent.ResolveGroundMovementIntent(move, advanced.IsSprinting, gait);
+			var intent = Keen.Game2.Simulation.WorldObjects.Characters.AnimationsBlackboard.CharacterMovementBlackboard.ResolveGroundMovementIntent(move, advanced.IsSprinting, gait);
 			bb.Set<StringId>(S.GroundMovementIntent, intent);
 			bool idle = intent == Intents.Idle;
 			if (idle && !_wasIdle)

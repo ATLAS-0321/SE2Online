@@ -38,7 +38,7 @@ namespace Y51_SE2Online.KeenNetcode;
 /// The game's clock chased the newest packet and its delay flipped with the gap between the last two samples: remote
 /// players, ships (the one this player flies too) and the deck under a predicted character stepped back and forth.
 /// Body velocities are scaled by the server rate, so a deck moves as fast as its velocity says on a slower server.
-/// -y51online:playout:off goes back to the game's clock (0.18.1), -y51online:playoutrate:off leaves velocities alone.
+/// On 4.2 the game's own playout clock is the default; -y51online:playout:on turns this one on, -y51online:playoutrate:off leaves velocities alone.
 /// </summary>
 internal static class MotionSmoothing
 {
@@ -64,7 +64,7 @@ internal static class MotionSmoothing
 	private static readonly ConcurrentDictionary<DEntity, bool> Buffered = new();
 	internal static long HeldSamples, Released, Late;
 
-	private static readonly bool PlayoutOff = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "playout:off");
+	private static readonly bool PlayoutOff = !MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "playout:on");
 	private static readonly bool PlayOwnOff = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "playown:off");
 	private static volatile HashSet<DEntity> _mine = new();
 	private static readonly bool PlayoutRateOff = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "playoutrate:off");
@@ -268,10 +268,8 @@ internal static class MotionSmoothing
 			if (!HostClock.Primed) return false;
 			double cursor = track.Cursor(HostClock.Play, _hostStep, HostClock.Rate);
 			if (!track.Pick(ref cursor, out var previous, out var next, out _, out _)) return false;
-			history.Previous = previous;
-			history.Newest = next;
+			SetPair(ref history, previous, next);
 			history.BlendDuration = TimeSpan.Zero;
-			history.Cadence = TimeSpan.FromTicks(Sync.PlayoutClock.CadenceFor(interpolation.Clock.Ticks, (long)cursor, interpolation.FrameStep.Ticks));
 			HostPlayed++;
 			return true;
 		}
@@ -318,7 +316,6 @@ internal static class MotionSmoothing
 		// Only a character whose samples go through the buffer can be played further back: a co-op host's own scene gets
 		// them straight from its in-process server, and the playback keeps two samples, so a cursor three frames back
 		// would stand on the older one.
-		history.Cadence += interpolation.FrameStep * (Buffered.ContainsKey(entity) ? HoldFrames : 1);
 	}
 
 	/// <summary>SE2 Online's transport (client): another character's motion sample goes to the buffer instead of straight
@@ -431,9 +428,7 @@ internal static class MotionSmoothing
 		if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref history)) return;
 		// A corpse: its ragdoll takes over a frame later (f75); a sample put back would pin it there meanwhile.
 		if (Dead(entity)) { history = default; return; }
-		history.Previous = default;
-		history.Newest = last;
-		history.Cadence = TimeSpan.Zero;
+		SetPair(ref history, default, last);
 		history.BlendDuration = TimeSpan.Zero;
 	}
 
@@ -505,11 +500,9 @@ internal static class MotionSmoothing
 					if (extrapolating) PlayoutHolds++;
 					AskParent(session, entity, in next);
 					long lead = (long)track.Lead;
-					history.Previous = Scaled(Earlier(previous, lead), k);
-					history.Newest = Scaled(Earlier(next, lead), k);
+					SetPair(ref history, Scaled(Earlier(previous, lead), k), Scaled(Earlier(next, lead), k));
 					long at = (long)cursor - lead;
 					// The game's cursor is its clock minus (cadence - frame step): this body's own cursor.
-					history.Cadence = TimeSpan.FromTicks(Sync.PlayoutClock.CadenceFor(clock, at, step));
 					if (blend is { } b)
 					{
 						history.BlendA = Scaled(Earlier(b.A, lead), k);
@@ -526,9 +519,9 @@ internal static class MotionSmoothing
 						var com = CentreOfMass(entity);
 						var configuration = interpolation.Configuration;
 						var cursorAt = TimeSpan.FromTicks(at);
-						var pose = KeenEvaluate(in history.Previous, in history.Newest, cursorAt, com, configuration, out _);
+						var pose = KeenEvaluate(history.Previous, history.Newest, cursorAt, com, configuration, out _, true);
 						if (history.BlendDuration != TimeSpan.Zero)
-							pose = KeenLerp(in pose, KeenEvaluate(in history.BlendA, in history.BlendB, cursorAt, com, configuration, out _), 1f - (float)((cursorAt - history.BlendStart) / history.BlendDuration), com);
+							pose = KeenLerp(in pose, KeenEvaluate(in history.BlendA, in history.BlendB, cursorAt, com, configuration, out _, true), 1f - (float)((cursorAt - history.BlendStart) / history.BlendDuration), com);
 						_deckNext = pose.Transform;
 						_deckNextBody = pose.Body;
 						_deckNextCentre = Keen.VRage.Core.WorldTransform.Transform(in com, in pose.Transform);
@@ -609,7 +602,7 @@ internal static class MotionSmoothing
 		}
 	}
 
-	private delegate EntityMotionState EvaluateFn(in EntityMotionState previous, in EntityMotionState newest, TimeSpan cursor, Keen.VRage.Library.Mathematics.Vector3D centerOfMass, MotionInterpolationConfiguration configuration, out TimeSpan exactAt);
+	private delegate EntityMotionState EvaluateFn(in EntityMotionState previous, in EntityMotionState newest, TimeSpan cursor, Keen.VRage.Library.Mathematics.Vector3D centerOfMass, MotionInterpolationConfiguration configuration, out TimeSpan exactAt, bool holdAtLimit);
 	private delegate EntityMotionState LerpFn(in EntityMotionState a, in EntityMotionState b, float factor, Keen.VRage.Library.Mathematics.Vector3D centerOfMass);
 	private static readonly EvaluateFn? KeenEvaluate = KeenDelegate<EvaluateFn>("Evaluate");
 	private static readonly LerpFn? KeenLerp = KeenDelegate<LerpFn>("Lerp");
@@ -673,7 +666,16 @@ internal static class MotionSmoothing
 
 	/// <summary>The game's playback cursor for a character (MotionStateApplicationSystem.Cursor).</summary>
 	internal static TimeSpan Cursor(MotionInterpolationSessionComponent interpolation, in MotionHistory history)
-		=> interpolation.Clock - (history.Cadence > interpolation.FrameStep ? history.Cadence - interpolation.FrameStep : TimeSpan.Zero);
+		=> interpolation.Cursor;
+
+	// shortcut: 4.2 keeps up to 8 samples and plays them from its own cursor, so the pair SE2 Online's playout picks is all it
+	// gets and the 4.0 cadence that steered the cursor is gone; re-tune on a 4.2 trace (playout is off by default until then).
+	private static void SetPair(ref MotionHistory history, in EntityMotionState previous, in EntityMotionState next)
+	{
+		var samples = history.Samples.AsSpan();
+		if (previous.ServerTime == TimeSpan.Zero) { samples[0] = next; history.Count = 1; }
+		else { samples[0] = previous; samples[1] = next; history.Count = 2; }
+	}
 
 	internal static string Stats => (_buffer || _playoutInstalled ? $"motion buffer: {HeldSamples} samples held, {Released} handed over, {Late} late" : "motion buffer off") + $", {BlendsCut} long blends cut" + (_playoutInstalled ? $", playback {Clock.Delay / 1e4:0} ms behind (jitter {Clock.Jitter / 1e4:0} ms)" : "");
 

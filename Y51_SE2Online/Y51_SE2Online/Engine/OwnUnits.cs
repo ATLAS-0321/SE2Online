@@ -31,23 +31,13 @@ internal static class OwnArchive
 
 	private static string Chunk(int i) => i == 0 ? "[Main]" : i.ToString();
 
-	private static readonly ConcurrentDictionary<Type, Func<object?, object>> Boxers = new();
-
-	private static readonly System.Reflection.MethodInfo BoxDef = typeof(OwnArchive).GetMethod(nameof(BoxAs), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-
-	// Each value goes as a member of its declared type, as a field of a saved object does: references to entities,
-	// components and replicated models are written by name (their network id), a value of a derived type with its type.
-	private static object Box(Leaf leaf) => Boxers.GetOrAdd(leaf.Declared, t => BoxDef.MakeGenericMethod(t).CreateDelegate<Func<object?, object>>())(leaf.Value);
-
-	private static object BoxAs<T>(object? value) => new StoryFieldValue<T> { Value = value is T typed ? typed : default! };
-
 	public static byte[] Write(List<Leaf> leaves, ServiceLocatorContext.Builder services)
 	{
 		if (leaves.Count == 0) return Array.Empty<byte>();
 		using var stream = new MemoryStream();
 		using var context = new SerializationContext(stream, "SE2 Online values", services);
 		using (var writer = new BinaryArchiveWriter(context))
-			for (int i = 0; i < leaves.Count; i++) writer.AddChunk<object>(Chunk(i), Box(leaves[i]));
+			for (int i = 0; i < leaves.Count; i++) writer.AddChunk<object>(Chunk(i), leaves[i].Value!);
 		return stream.ToArray();
 	}
 
@@ -73,7 +63,7 @@ internal static class OwnArchive
 			int misses = OwnIds.SkipMisses;
 			try
 			{
-				values[i] = reader.ReadChunk<object>(Chunk(i)) is IStoryFieldValue box ? box.Boxed : throw new InvalidDataException("a value of another kind");
+				values[i] = reader.ReadChunk<object>(Chunk(i));
 			}
 			catch (Exception ex) when (ex.CanHandle()) { errors[i] = ex; }
 			skipped[i] = OwnIds.SkipMisses != misses;

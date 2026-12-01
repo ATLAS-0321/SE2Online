@@ -241,7 +241,7 @@ internal static class EngineCodec
 
 	public static void Register(IStreamedOutBlobs target, Guid id, byte[] data)
 	{
-		target.AddKnownBlob(Blob.FromGuid(id), () => new Task<Stream>(new MemoryStream(data, writable: false)));
+		target.AddKnownBlob((Blob)id, () => new Task<Stream>(new MemoryStream(data, writable: false)));
 	}
 
 	public static bool IsDead(Entity? e)

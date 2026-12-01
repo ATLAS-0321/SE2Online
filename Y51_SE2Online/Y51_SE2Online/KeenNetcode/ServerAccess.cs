@@ -81,7 +81,7 @@ internal static partial class ServerAccess
 		var ownership = entity?.TryGet<OwnershipComponent>();
 		if (entity == null || ownership == null) return true;
 		IdentityId who = default;
-		if (context.TryGetValue("TriggeringEntity") is Entity trigger && trigger.TryGet<OwnershipComponent>()?.Owner is { } by && ____identities.TryGetClientFromIdentity(by) != null) who = by;
+		if (context.TryGet(Keen.Game2.Simulation.GameSystems.Missions.Triggers.TriggerContextKeys.TriggeringEntity, out Entity? trigger) && trigger != null && trigger.TryGet<OwnershipComponent>()?.Owner is { } by && ____identities.TryGetClientFromIdentity(by) != null) who = by;
 		if (!who.IsValid()) who = ____identities.GetPlayerIdentityIds().FirstOrDefault(i => ____identities.TryGetClientFromIdentity(i) != null);
 		if (!who.IsValid()) return true;
 		GameLog.Instance.Info($"access: mission gives {entity.GetComposition()?.DebugNameShort} to player identity {(long)who}");
@@ -214,7 +214,6 @@ internal static partial class ServerAccess
 				Component c => c.Entity,
 				Keen.VRage.Multiplayer.Replications.FailureStrategies.SkipOnReplicationFail<Entity> s => s.Value,
 				Keen.VRage.Multiplayer.Replications.FailureStrategies.NullOnReplicationFail<Entity> n => n.Value,
-				Keen.VRage.Multiplayer.Replications.FailureStrategies.NullOnAnyReplicationFail<Entity> n => n.Value,
 				Keen.VRage.Multiplayer.Replications.FailureStrategies.ThrowOnReplicationFail<Entity> t => t.Value,
 				_ => null,
 			};

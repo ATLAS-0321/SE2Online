@@ -97,10 +97,10 @@ internal static class AdminAccess
     {
         ClientWorld.PlayerLeft();
         MpPlugin.Controller?.WorldExiting(MpClock.NowMs());
-        __instance._gameApp.Disconnect();
+        __instance._gameStateChanger.TransitionToMainMenu();
     }, "Leave");
 
-    private static bool ExitPrefix(InGameMenuScreenViewModel __instance) => !ConfirmLeave(__instance, () => __instance._gameApp.ExitGame(), "Leave and exit");
+    private static bool ExitPrefix(InGameMenuScreenViewModel __instance) => !ConfirmLeave(__instance, () => __instance._gameStateChanger.ExitGame(), "Leave and exit");
 
     private static bool ConfirmLeave(InGameMenuScreenViewModel menu, Action leave, string confirm)
     {

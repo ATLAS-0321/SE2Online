@@ -59,7 +59,7 @@ internal sealed class OwnSignal(string name, OwnArg[] args)
 		{
 			if (arg.Kind == ArgKind.Entity && !Named(ids, arg.Value!)) return false;
 			if (arg.Kind == ArgKind.Object && arg.Value is Keen.VRage.Multiplayer.Replications.FailureStrategies.ISkipOnReplicationFail
-				&& Keen.VRage.Multiplayer.Replications.FailureStrategies.ReplicationFailureStrategyHelpers.GetWrappedValue(arg.Value) is { } inner
+				&& FailureStrategy.GetWrappedValue(arg.Value) is { } inner
 				&& (inner as Entity ?? (inner as Component)?.Entity) is { } wrapped && !Named(ids, wrapped)) return false;
 		}
 		return true;

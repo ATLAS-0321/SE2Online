@@ -99,7 +99,8 @@ internal static class KeenOff
 		harmony.Patch(AccessTools.Method(client, nameof(GameClientNetworkingComponent.PullDataFromServerAsync)), prefix: new HarmonyMethod(typeof(KeenOff), nameof(PullPrefix)));
 		_claim = AccessTools.GetDeclaredMethods(client).FirstOrDefault(m => m.IsStatic && m.Name.Contains("ClaimLocalIdentity"))
 			?.CreateDelegate<Action<SessionBuilder, GameServiceUser>>() ?? throw new MissingMethodException(client.FullName, "ClaimLocalIdentity");
-		harmony.Patch(AccessTools.Method(typeof(ReconnectComponent), nameof(ReconnectComponent.ClientConnected)), prefix: Skip);
+		harmony.Patch(AccessTools.GetDeclaredMethods(typeof(Keen.Game2.Bootstrap.Game.NetworkClient.NetworkClientReconnectorComponent))
+			.First(m => m.Name.EndsWith("HandleConnectionLost")), prefix: Skip);
 		var join = typeof(GameSessionClientComponent);
 		harmony.Patch(AccessTools.Method(join, "Init"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(JoinInitPrefix)));
 		harmony.Patch(AccessTools.Method(join, "Destroy"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(JoinDestroyPrefix)));

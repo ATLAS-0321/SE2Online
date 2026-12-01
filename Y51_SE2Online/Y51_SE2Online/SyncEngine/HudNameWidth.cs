@@ -39,7 +39,7 @@ internal static class HudNameWidth
 		harmony.Patch(AccessTools.Method(typeof(GPSMarkerHelpers), nameof(GPSMarkerHelpers.DrawName)), prefix: new HarmonyMethod(typeof(HudNameWidth), nameof(NamePrefix)));
 	}
 
-	private static bool Wide(GPSMarker marker) => marker is AntennaMarkersSessionComponent.AntennaHUDMarker
+	private static bool Wide(GPSMarker marker) => marker is Keen.Game2.Client.GameSystems.GPS.AntennaMarkersClientSessionComponent.AntennaMarker
 		|| marker.Identifier is NametagOverlay.MarkerIdentifier or PingMarkers.MarkerIdentifier;
 
 	private static void DisplayPrefix(ref MarkerBunch bunch)

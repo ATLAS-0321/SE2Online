@@ -241,7 +241,7 @@ internal sealed class ClientWorld
 			{
 				_modsUnread = mods == null;
 				// Without this the client keeps whatever mods the last single-player world loaded.
-				app.GameData.SetRequiredProjects(WorkshopMods.ToModList(mods ?? new List<WorldMod>()));
+				app.GameData()?.SetRequiredProjects(WorkshopMods.ToModList(mods ?? new List<WorldMod>()));
 				Joining = true;
 				// Timed from here: a Workshop mod download before it can take minutes.
 				_connectingSinceMs = now;
@@ -355,7 +355,7 @@ internal sealed class ClientWorld
 			if (!_menuAsked)
 			{
 				_log.Info("client: join failed; back to the main menu");
-				app.Disconnect();
+				app.TransitionToMainMenu();
 			}
 		}
 		// The server ended this player's session while in its world (kicked, banned, refused after a settings change): leave
@@ -366,7 +366,7 @@ internal sealed class ClientWorld
 			_leftAfterReject = true;
 			_log.Info("client: the server ended this session (" + (_session?.RejectReason ?? "refused") + "); leaving its world");
 			MpPlugin.Controller?.WorldExiting(now);
-			app.Disconnect();
+			app.TransitionToMainMenu();
 		}
 		// Nothing answered (a server still starting, offline or firewalled): the join used to wait on the loading screen forever.
 		if (Progress.Stage == JoinStage.Connecting && _session?.Accept == null && _connectingSinceMs > 0 && now - _connectingSinceMs > ConnectTimeoutMs)
@@ -380,7 +380,7 @@ internal sealed class ClientWorld
 			if (!app.IsTransitioning() && (app.Client() != null || app.Server() != null))
 			{
 				_menuAsked = true;
-				app.Disconnect();
+				app.TransitionToMainMenu();
 			}
 		}
 		// Keen loads the host's world itself: the bar follows the bytes it receives, then Keen building the world (its
@@ -392,7 +392,7 @@ internal sealed class ClientWorld
 		}
 		// Keen's session is loaded: the player is in, with a body or at Keen's own respawn screen (a new survival player),
 		// which a "waiting for your character" overlay would only cover.
-		if (Progress.Stage is JoinStage.Loading or JoinStage.WaitingForCharacter && app.Client() != null && !app.IsTransitioning() && app._sessionLoadingFinished == null)
+		if (Progress.Stage is JoinStage.Loading or JoinStage.WaitingForCharacter && app.Client() != null && !app.IsTransitioning())
 			Progress.Set(JoinStage.Playing, now);
 		if (Progress.Stage != _loggedStage)
 		{
@@ -464,7 +464,7 @@ internal sealed class ClientWorld
 		s_orphanJoinEnded = false;
 		if (app.Client() != null || app.Server() != null) return;
 		GameLog.Instance.Info("client: a join that was not ours to finish ended; back to the main menu");
-		app.Disconnect();
+		app.TransitionToMainMenu();
 	}
 
 	/// <summary>The player left (Leave, or exit to the menu): an automatic rejoin asked for and not yet started is dropped,
@@ -534,9 +534,7 @@ internal sealed class ClientWorld
 	/// <summary>The world being joined runs missions (read from the server before joining).</summary>
 	internal static volatile bool JoinMissions;
 
-	// SE2 builds a joined player's world as a non-mission world without its mission client parts (GameAppComponent's
-	// network join passes isMission false and BuildGameClient(isDedicatedClient: true) skips ClientMissionCoreComponent),
-	// so players had no contracts screen, quest log, objectives or contract GPS; only an in-process host gets them.
+	// SE2 4.2 builds the mission client parts for every player; a joined world still has no debug menu (MissionPartsPostfix).
 	internal static void InstallMissions(HarmonyLib.Harmony harmony)
 	{
 		harmony.Patch(HarmonyLib.AccessTools.Method(typeof(Keen.Game2.Client.GameComponents.GameClientWorldBuilder), "BuildGameClient"),
@@ -551,9 +549,6 @@ internal sealed class ClientWorld
 	{
 		_joinedMissionWorld = isDedicatedClient && JoinMissions && builder.Components != null;
 		if (!_joinedMissionWorld) return;
-		foreach (var c in builder.Components!)
-			if (c.ObjectBuilder is Keen.Game2.Game.SessionComponents.WorldSessionComponentObjectBuilder world) world.IsMission = true;
-		builder.WithComponents(typeof(Keen.Game2.Client.GameSystems.Missions.ClientMissionCoreComponent));
 		GameLog.Instance.Info("client: this world is built with missions and contracts");
 	}
 

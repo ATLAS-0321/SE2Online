@@ -231,7 +231,7 @@ internal static class SelfTest
 		if (_leaveAtMs == 0 || MpClock.NowMs() < _leaveAtMs) return;
 		_leaveAtMs = 0;
 		log.Info("selftest: client leaving the session");
-		app.Disconnect();
+		app.TransitionToMainMenu();
 		_rejoin = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "selftest-rejoin") && !_rejoined;
 	}
 

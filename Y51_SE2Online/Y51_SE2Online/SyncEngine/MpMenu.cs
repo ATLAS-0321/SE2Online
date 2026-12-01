@@ -390,7 +390,7 @@ internal static class MpMenu
             try
             {
                 app.ClientSession()?.SessionComponents.TryGet<Keen.Game2.Client.UI.InGame.SessionInGameUISessionComponent>()?.ShowNotification(
-                    Keen.Game2.Client.UI.HUD.Notification.HudNotification.CreateTextNotification(default, OnlineUi.Raw(settings.SuitBroadcast ? "Broadcast on: name visible" : "Broadcast off: name hidden")));
+                    Keen.Game2.Client.UI.HUD.Notifications.HudNotification.CreateTextNotification(default, OnlineUi.Raw(settings.SuitBroadcast ? "Broadcast on: name visible" : "Broadcast off: name hidden")));
             }
             catch (Exception ex) { GameLog.Instance.WarnOnce("suit-broadcast-toast", "suit broadcast: the HUD notice failed: " + ex.Message); }
             _nextBroadcastSend = 0;

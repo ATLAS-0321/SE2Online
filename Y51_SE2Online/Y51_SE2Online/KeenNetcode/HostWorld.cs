@@ -125,7 +125,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 
 	private static Keen.VRage.Core.Worlds.ModList? LoadedMods()
 	{
-		var projects = MpPlugin.App?.GameData?._projects?.LoadedProjects;
+		var projects = MpPlugin.App?.GameData()?._projects?.LoadedProjects;
 		if (projects == null) return null;
 		var records = projects.Where(p => p.Data.Type == Keen.VRage.Core.Project.ProjectType.Mod)
 			.Select(p => new Keen.VRage.Core.Worlds.ModList.ModRecord { Project = p.Data.ProjectID, Version = p.Data.Version, DisplayName = p.Data.Name }).ToArray();
@@ -165,7 +165,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	{
 		get
 		{
-			try { return _worldSession?.DisplayName ?? "?"; }
+			try { return MpPlugin.App?.WorldName() ?? "?"; }
 			catch (Exception) { return "?"; }
 		}
 	}
@@ -175,7 +175,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	{
 		get
 		{
-			try { return _worldSession?.SaveContainerId?.ToString() ?? WorldName; }
+			try { return MpPlugin.App?.SaveContainerId()?.ToString() ?? WorldName; }
 			catch (Exception) { return WorldName; }
 		}
 	}
@@ -354,7 +354,6 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession())) Engine.StateProbe.Tick(__instance, server: true);
 		else if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) Engine.StateProbe.Tick(__instance, server: false);
 #if !PULSAR
-		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) KeenNetcode.GroupProbe.ClientTick(__instance);
 		KeenNetcode.DockProbe.Tick(__instance);
 		KeenNetcode.BoulderProbe.Tick(__instance);
 #endif

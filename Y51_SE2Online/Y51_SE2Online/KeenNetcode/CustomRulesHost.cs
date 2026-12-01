@@ -99,7 +99,7 @@ internal static class CustomRulesHost
 	private static void WorldInitPrefix(WorldSessionComponentObjectBuilder ob)
 	{
 		if (!ob.IsServer) return;
-		try { BeginServerWorld(ob.WorldContainerToLoad?.WorldContainerToLoad?.ToString() ?? ""); }
+		try { BeginServerWorld(MpPlugin.App?.SaveContainerId()?.ToString() ?? ""); }
 		catch (Exception ex) { GameLog.Instance.Error("custom rules: could not apply this world's rules: " + ex); }
 	}
 
@@ -304,7 +304,7 @@ internal static class CustomRulesHost
 		long now = Environment.TickCount64;
 		if (now < _nextSaveCheckMs) return;
 		_nextSaveCheckMs = now + 2000;
-		string id = MpPlugin.App?.Server()?.Entity.Get<WorldSessionComponent>()?.SaveContainerId?.ToString();
+		string id = MpPlugin.App?.SaveContainerId()?.ToString();
 		if (string.IsNullOrEmpty(id) || WorldRulesStore.IsNew(id)) return;
 		RulesDocument rules;
 		lock (Gate) { rules = _current; _unsaved = false; _worldLabel = id; }

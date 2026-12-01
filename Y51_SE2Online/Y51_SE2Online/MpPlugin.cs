@@ -200,7 +200,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("streaming radius", () => Streaming.Install(_harmony));
 		Optional("seat guard (sitting while seated)", () => SeatGuard.Install(_harmony));
 		Optional("control panel group names", () => NameSync.Install(_harmony));
-		Optional("control panel groups for simultaneous viewers", () => ControlPanelGroupReplication.Install(_harmony));
 		Optional("join status", () => JoinStatusUi.Install(_harmony));
 		Optional("SE2 Online loading screen", () => LoadScreenOverlay.Install(_harmony));
 		Optional("client clock", () => KeenNetcode.ClientClock.Install(_harmony));
@@ -246,9 +245,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 			Optional("build sounds at the block", () => BuildAudio.Install(_harmony));
 			Optional("other players' cockpit and landing gear sounds", () => PlayerAudio.Install(_harmony));
 		}
-		// SE2 4.0 ships the game's own multiplayer behind -enableMultiplayer. SE2 Online's own netcode leaves it off: no
-		// joinable game session, no lobby join, no Steam join requests to the game.
-		Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled = false;
 		_log.Info(DedicatedRuntime.Headless ? "Y51_SE2Online dedicated bootstrap installed" : "Y51_SE2Online ready: use Multiplayer in the main or pause menu");
 	}
 
@@ -338,7 +334,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	public static void Tick(Keen.Game2.GameAppComponent app)
 	{
 		App = app;
-		OwnNet.KeepGameMultiplayerOff();
 		long started = ServerProfiler.Now;
 		KytheraVeh.Tick();
 		if (app.Server() == null) _observedWorld = null;
@@ -498,7 +493,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		public bool IsTransitioning => App?.IsTransitioning() == true;
 		public bool NetworkingStopped => (NetSession.Current == null || NetSession.Current.HasStopped) && (!HasWorld || !HostWorld.CleanupPending);
 		public void StopNetworking() => NetSession.Current?.Stop("multiplayer mode changed", 0);
-		public void ReturnToMenu() => App.Disconnect();
+		public void ReturnToMenu() => App.TransitionToMainMenu();
 		public void ResetMode()
 		{
 			try { _plugin.ResetMode(); }
@@ -648,7 +643,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		try
 		{
 			NetSession.Current?.Stop("plugin disposed");
-			Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled = LaunchArgs.Contains("-enableMultiplayer");
 			MpMenu.Dispose();
 			_modeHarmony.UnpatchAll(_modeHarmony.Id);
 			_harmony.UnpatchAll(_harmony.Id);

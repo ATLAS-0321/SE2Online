@@ -99,7 +99,7 @@ public static class AdminRules
 					_ => "game.admin.debug"
 				};
 			case "PlayerAdmin": return "game.admin.spawn";
-			case "InProcessGameServerSessionComponent":
+			case "InProcessGameServerSessionComponent" or "GameHostSessionComponent":
 				return member switch
 				{
 					"RequestDeleteEntity" or "RequestStopEntityMovement" => "game.admin.delete",

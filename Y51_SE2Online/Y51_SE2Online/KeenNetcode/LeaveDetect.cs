@@ -14,11 +14,11 @@ namespace Y51_SE2Online.KeenNetcode;
 internal static class LeaveDetect
 {
 	public static void Install(Harmony harmony)
-		=> harmony.Patch(AccessTools.Method(typeof(GameAppComponent), nameof(GameAppComponent.Disconnect)), prefix: new HarmonyMethod(typeof(LeaveDetect), nameof(DisconnectPrefix)));
+		=> harmony.Patch(AccessTools.Method(typeof(GameAppComponent), nameof(GameAppComponent.TransitionToMainMenu)), prefix: new HarmonyMethod(typeof(LeaveDetect), nameof(DisconnectPrefix)));
 
 	private static void DisconnectPrefix(GameAppComponent __instance)
 	{
-		if (ClientWorld.Current is not { } client || ClientWorld.Progress.Stage != JoinStage.Playing || __instance.Client == null || client.LossPending) return;
+		if (ClientWorld.Current is not { } client || ClientWorld.Progress.Stage != JoinStage.Playing || __instance.Client() == null || client.LossPending) return;
 		GameLog.Instance.Info("client: exited the world; leaving the host's session");
 		ClientWorld.Progress.Set(JoinStage.Left, MpClock.NowMs());
 		client.Leave();

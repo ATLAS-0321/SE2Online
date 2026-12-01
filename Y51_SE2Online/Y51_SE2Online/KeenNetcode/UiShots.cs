@@ -77,7 +77,7 @@ internal static class UiShots
 			if (MpPlugin.Controller?.Current?.Host != true) return;
 			OnlineScreen.Last?.Close();
 			log.Info($"uishot: hosting the save '{Save}'");
-			_ = app.LoadGameAsync(new WorldLoadArgs { SaveId = new ContainerId(Save!), SkipDebugMenuWarning = true, SkipNewerSaveWarning = true });
+			_ = app.LoadGameAsync(new WorldLoadArgs { SaveId = new ContainerId(Save!) });
 			Next(now, 5000);
 			break;
 		case 5:

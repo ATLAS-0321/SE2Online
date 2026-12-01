@@ -15,6 +15,17 @@ internal static class AppState
 
 	public static Session? ClientSession(this GameAppComponent app) => app.Client()?.Session;
 
+	/// <summary>The save the running world loads from and writes to (WorldSessionComponent.SaveContainerId on 4.0).</summary>
+	public static Keen.VRage.Library.Filesystem.StorageManagers.ContainerId? SaveContainerId(this GameAppComponent app)
+		=> app.GameBootstrap?.CoreEntity.TryGet<GameWorldSaveProviderComponent>()?.ContainerId;
+
+	/// <summary>The running world's name (WorldSessionComponent.DisplayName on 4.0).</summary>
+	public static string? WorldName(this GameAppComponent app)
+		=> app.GameBootstrap?.CoreEntity.TryGet<GameWorldNameProviderComponent>()?.WorldName.ToString();
+
+	public static Keen.Game2.Simulation.RuntimeSystems.GameData.GameDataLoaderComponent? GameData(this GameAppComponent app)
+		=> ((Keen.Game2.Simulation.RuntimeSystems.CoreScenes.GameCoreScene)app.Entity.Scene.UserObject).SingleOrDefault<Keen.Game2.Simulation.RuntimeSystems.GameData.GameDataLoaderComponent>();
+
 	// shortcut: 4.2 has no transition flag, so "a game bootstrap whose load has not finished" stands in; revisit if menu-to-menu transitions matter.
 	public static bool IsTransitioning(this GameAppComponent app)
 		=> app.GameBootstrap?.CoreEntity.TryGet<AwaitableGameLoadingComponent>() is { } loading && !loading.LoadTask.IsCompleted;

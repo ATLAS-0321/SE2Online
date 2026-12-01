@@ -37,7 +37,7 @@ internal static class ClientRagdolls
 
 	private static void EnablePostfix(CharacterRagdollComponent __instance)
 	{
-		if (MpPlugin.App is not { ServerSession: null, ClientSession: not null }) return;
+		if (MpPlugin.App is not { } app || app.ServerSession() != null || app.ClientSession() == null) return;
 		if (CorpseRules.SimulateHere(KillSwitch, LocalArg))
 		{
 			__instance.Entity.Data.TryRemove<Keen.VRage.Game.Multiplayer.MotionHistory>();

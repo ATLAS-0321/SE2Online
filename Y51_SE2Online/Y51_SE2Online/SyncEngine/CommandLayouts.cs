@@ -35,7 +35,7 @@ internal static class CommandLayouts
 	// camera shake and character hit effects ([Clients] handlers only). A joiner must never send these to the server.
 	private static readonly HashSet<Type> DownstreamStructs = new()
 	{
-		typeof(Keen.VRage.Voxels.Storage.Operations.CutOutCapsulesBuilder), typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.Movement.ThrusterSyncData),
+		typeof(Keen.VRage.Voxels.Storage.Operations.CutOutCapsulesBuilder),
 		typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.Damage.GridExplosionHitInfo), typeof(Keen.Game2.Simulation.GameSystems.ProjectileSystems.ExplosionHit),
 		typeof(Keen.Game2.Simulation.WorldObjects.Characters.Stats.StatChangeData),
 		// User message popups (contract completed, undo/redo, respawn notices): sent only to the player they are for.

@@ -168,7 +168,7 @@ internal static class AnimPlayout
 	// The cursor this frame's playback used. Stamps come in whole server frames; one within half a frame of it is due.
 	private static long Cursor(MotionInterpolationSessionComponent interpolation, in MotionHistory history)
 	{
-		var delay = history.Cadence > interpolation.FrameStep ? history.Cadence - interpolation.FrameStep : TimeSpan.Zero;
+		var delay = interpolation.Clock - interpolation.Cursor;
 		return (interpolation.Clock + interpolation.FrameStep * 0.5 - delay).Ticks;
 	}
 

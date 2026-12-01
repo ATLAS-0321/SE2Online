@@ -85,7 +85,7 @@ internal static class OwnStories
 		foreach (var field in fields)
 		{
 			object? value = field.GetValue(machine);
-			if (IsUnpairedSkip(field.FieldType, value, ids) || ObservableObjectReplicationDeltas.ContainsUnpairedReplicatedReference(value, ids))
+			if (IsUnpairedSkip(field.FieldType, value, ids) || FailureStrategy.ContainsUnpairedReplicatedReference(value, ids))
 			{
 				why = field.Name + " names something the other side does not have";
 				return null;
@@ -181,9 +181,9 @@ internal static class OwnStories
 	private static bool IsUnpairedSkip(Type fieldType, object? value, IReplicationSerializationContext ids)
 	{
 		if (value == null) return false;
-		ReplicationFailureStrategyHelpers.GetStrategy(fieldType, out ReplicationFailureStrategy strategy, out Type wrapped);
+		FailureStrategy.GetStrategy(fieldType, out ReplicationFailureStrategy strategy, out Type wrapped);
 		if (strategy != ReplicationFailureStrategy.Skip || wrapped == fieldType) return false;
-		object? inner = ReplicationFailureStrategyHelpers.GetWrappedValue(value);
-		return inner is ObservableObject or IObservedCollection && !ids.IdOf(inner).HasValue;
+		object? inner = FailureStrategy.GetWrappedValue(value);
+		return inner is ObservableObject or IObservedCollection && !ids.TryGetId(inner).HasValue;
 	}
 }

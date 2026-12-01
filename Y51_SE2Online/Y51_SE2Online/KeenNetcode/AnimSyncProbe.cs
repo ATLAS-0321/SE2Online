@@ -98,7 +98,7 @@ internal static class AnimSyncProbe
 
 	internal static long PlayoutCursor(MotionInterpolationSessionComponent interpolation, in MotionHistory history)
 	{
-		var delay = history.Cadence > interpolation.FrameStep ? history.Cadence - interpolation.FrameStep : TimeSpan.Zero;
+		var delay = interpolation.Clock - interpolation.Cursor;
 		return (interpolation.Clock - delay).Ticks;
 	}
 

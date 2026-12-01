@@ -97,7 +97,7 @@ internal static class KeenRespawn
         var client = ClientWorld.Current?.BoundSession;
         long identity = OwnIdentity(respawn, local);
         long version = client?.Assignment.Version ?? 0;
-        controller.RequestUnpossessionAll();
+        _ = Keen.Game2.Simulation.GameSystems.Control.PossessionSessionComponent.RequestUnpossessAll(MpPlugin.App!.ClientSession()!);
         if (local) HostWorld.Current?.RequestLocalCharacter(-1, died);
         else client?.RequestCharacter(died ? CharacterRequestMessage.Respawn : CharacterRequestMessage.Initial);
         GameLog.Instance.Info($"spawn: asked the host for the spawn menu ({(died ? "respawn" : "first spawn")}, IdentityId {identity}{(local ? ", listen host" : "")})");
@@ -106,7 +106,7 @@ internal static class KeenRespawn
         Entity? body;
         string? failure = null;
         // The game's own respawn screen shows the host's menu (InGameRespawn); its answer becomes the card choice.
-        Keen.VRage.Library.Threading.Task<Keen.Game2.Simulation.GameSystems.Respawn.RespawnRequestType> screen = default;
+        Keen.VRage.Library.Threading.Task<(Keen.Game2.Simulation.GameSystems.Respawn.RespawnRequestType Type, Keen.Game2.Simulation.GameSystems.Ownership.IdentityId? TargetPlayer)> screen = default;
         bool screenOpen = false;
         while (true)
         {
@@ -118,7 +118,7 @@ internal static class KeenRespawn
                 screenOpen = false;
                 int index = -1;
                 // A cancelled or disposed screen task rethrows here; no answer, so the screen opens again.
-                try { if (screen.TryGetResult(out var answer)) index = InGameRespawn.Resolve(answer); }
+                try { if (screen.TryGetResult(out var answer)) index = InGameRespawn.Resolve(answer.Type); }
                 catch (Exception ex) { GameLog.Instance.Warn($"spawn: the game's respawn screen gave no answer ({ex.GetType().Name}: {ex.Message})"); }
                 if (index >= 0) Choose(index);
             }
@@ -166,9 +166,9 @@ internal static class KeenRespawn
             wait.Dispose();
         }
         if (!loading.IsCompleted) GameLog.Instance.Warn("spawn: surroundings still loading after 15 s; taking the character anyway");
-        controller.RequestUnpossessionAll();
+        _ = Keen.Game2.Simulation.GameSystems.Control.PossessionSessionComponent.RequestUnpossessAll(MpPlugin.App!.ClientSession()!);
         respawn.SubscribeToCharacterDeath(body);
-        controller.RequestPossession(body.Single<IControllable>());
+        _ = controller.PossessOnly(body.Single<IControllable>());
         respawn.OnClientRespawn(body);
         if (local) HostWorld.Current?.OnLocalPossessed();
         else client?.RequestCharacter(CharacterRequestMessage.Possessed);

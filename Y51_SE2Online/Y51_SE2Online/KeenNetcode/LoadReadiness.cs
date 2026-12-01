@@ -183,7 +183,7 @@ internal static class LoadReadiness
 	private static Probe Character(PlayerControllerComponent? controller, Entity? body)
 	{
 		if (body == null) return new Probe(false, 0, "waiting for your character");
-		if (controller!.IsDirty) return new Probe(false, 0.5, "taking control");
+		if (controller!._dirty) return new Probe(false, 0.5, "taking control");
 		// A character's body is made when it enters the scene (RigidBodyComponent.OnAddedToScene sets _initialized).
 		if (body.TryGet<CharacterPhysicsEntityComponent>() is { } physics && !physics._initialized) return new Probe(false, 0.75, "waiting for its physics");
 		return Probe.Done;

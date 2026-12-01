@@ -228,15 +228,18 @@ internal static class SyncProperties
 	{
 		int written = 0;
 		if (entity.TryGet<Keen.Game2.Simulation.WorldObjects.Characters.Stats.StatCollectionComponent>() is { } stats
-			&& core.WriterTable.TryGetValue(typeof(Keen.Game2.Simulation.WorldObjects.Characters.Stats.StatCollectionComponent.UpdateStatSignal), out var update))
+			&& core.WriterTable.TryGetValue(typeof(Keen.Game2.Simulation.WorldObjects.Characters.Stats.StatCollectionComponent.SyncStatSignal), out var listed)
+			&& core.WriterTable.TryGetValue(typeof(Keen.Game2.Simulation.WorldObjects.Characters.Stats.StatCollectionComponent.SyncUnlistedStatSignal), out var unlisted))
 		{
 			var three = new object?[3];
 			foreach (var (stat, value) in stats._values.ToList())
 			{
+				// 4.2 sends stats quantized to a byte, by index into the definition's list when the stat is listed.
+				int index = stats._definition.Stats.IndexOf(stat);
 				three[0] = entity;
-				three[1] = stat;
-				three[2] = value;
-				try { update.Info.Invoke(null, three); written++; }
+				three[1] = index >= 0 ? (byte)index : stat;
+				three[2] = Keen.Game2.Simulation.WorldObjects.Characters.Stats.StatCollectionComponent.Quantize(stat, value);
+				try { (index >= 0 ? listed : unlisted).Info.Invoke(null, three); written++; }
 				catch (Exception ex) { GameLog.Instance.WarnOnce("syncprop-stats", $"sync properties: stats could not be refreshed ({ex.GetType().Name}: {ex.InnerException?.Message ?? ex.Message})"); }
 			}
 		}

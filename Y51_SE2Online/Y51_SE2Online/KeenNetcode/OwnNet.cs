@@ -46,34 +46,7 @@ internal static class OwnNet
 	public static void Install(Harmony harmony)
 	{
 		_log.Info("netcode: SE2 Online's own (the game's network handshake, transport, lobby join and reconnect never run)");
-		// The terminal's Players tab exists only while the game's own multiplayer is on; SE2 Online's sessions have players too.
-		try
-		{
-			harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Client.UI.TerminalScreen.TerminalScreenViewModel), "BuildScreenTree"),
-				prefix: Hook(nameof(PlayersTabPrefix)), finalizer: Hook(nameof(PlayersTabFinalizer)));
-		}
-		catch (Exception ex) { _log.Warn("netcode: the terminal's Players tab stays hidden (" + ex.Message + ")"); }
 	}
-
-	/// <summary>Main thread (MpPlugin.Tick): the game's own multiplayer stays off (-enableMultiplayer turns it on while the engine builds).</summary>
-	public static void KeepGameMultiplayerOff()
-	{
-		if (Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled) Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled = false;
-	}
-
-	private static void PlayersTabPrefix(out bool __state)
-	{
-		__state = Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled;
-		if (MpPlugin.Online) Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled = true;
-	}
-
-	private static Exception? PlayersTabFinalizer(Exception? __exception, bool __state)
-	{
-		Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled = __state;
-		return __exception;
-	}
-
-	private static HarmonyMethod Hook(string name) => new(typeof(OwnNet), name);
 
 	// --- users ---
 

@@ -69,7 +69,7 @@ internal static class MarkerColors
 
     public static void ApplyToAntennas(GPSMarkerRenderSessionComponent renderer)
     {
-        var markers = renderer._antennas?.ActiveMarkers;
+        var markers = ((Session)SessionProperty.GetValue(renderer)!).SessionComponents.TryGet<Keen.Game2.Client.GameSystems.GPS.AntennaMarkersClientSessionComponent>()?._markersByAntennaId.Values;
         if (markers == null) return;
         long now = MpClock.NowMs();
         if (now >= _nextScanMs)

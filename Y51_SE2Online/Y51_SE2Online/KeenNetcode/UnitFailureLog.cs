@@ -17,7 +17,7 @@ internal static class UnitFailureLog
 		try
 		{
 			// A joined player's game only: a host's or server's own failures are logged where they happen.
-			if (!MpPlugin.Online || MpPlugin.App is not { ClientSession: { } session, ServerSession: null }) return;
+			if (!MpPlugin.Online || MpPlugin.App is not { } app || app.ClientSession() is not { } session || app.ServerSession() != null) return;
 			var (line, summary) = Failures.Note(session, kind, what, detail, MpClock.NowMs());
 			if (line != null) GameLog.Instance.Warn("units: " + line);
 			if (summary != null) GameLog.Instance.Warn("units: in the last minute: " + summary);
@@ -29,7 +29,7 @@ internal static class UnitFailureLog
 	{
 		try
 		{
-			if (!MpPlugin.Online || MpPlugin.App is not { ClientSession: not null, ServerSession: null }) return;
+			if (!MpPlugin.Online || MpPlugin.App is not { } app || app.ClientSession() == null || app.ServerSession() != null) return;
 			var (what, detail) = UnitFailures.DescribePairing(message);
 			Note("pairing", what, detail);
 		}

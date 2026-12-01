@@ -469,15 +469,16 @@ internal sealed class WorldSocial
         _tagged.RemoveWhere(e => EngineCodec.IsDead(e) || e.TryGet<CubeBlockComponent>() == null);
         // JSON has no NaN: one bad transform would fail the whole faction save.
         State.TaggedAntennas = _tagged.Select(Saved).Where(a => double.IsFinite(a.PX) && double.IsFinite(a.PY) && double.IsFinite(a.PZ)).Concat(_unmatched).ToList();
-        var markers = session.SessionComponents.TryGet<AntennaMarkersSessionComponent>()?._markers;
-        if (markers == null) return;
-        foreach (var (antenna, marker) in markers.AntennaToMarker)
+        var trackers = session.SessionComponents.TryGet<AntennaMarkersSessionComponent>()?._trackers;
+        if (trackers == null) return;
+        foreach (var (entity, tracker) in trackers)
         {
-            if (antenna?.Entity == null || EngineCodec.IsDead(antenna.Entity)) continue;
-            string name = ((antenna.BroadcastCustomMessage ? null : marker.Grid?.DisplayName) ?? antenna.CustomMessage).EvaluateText() ?? "";
-            string tag = IsTagged(antenna.Entity) ? tagOf(TeamPermissions.OwnerOf(antenna.Entity)) : null;
+            if (entity == null || EngineCodec.IsDead(entity) || tracker.IsDisposed) continue;
+            var antenna = tracker._antenna;
+            string name = ((antenna.BroadcastCustomMessage ? null : entity.TryGet<CubeBlockComponent>()?.Grid.DisplayName) ?? antenna.CustomMessage).EvaluateText() ?? "";
+            string tag = IsTagged(entity) ? tagOf(TeamPermissions.OwnerOf(entity)) : null;
             string wanted = FactionTag.Prefix(tag, name);
-            if (marker.Name != wanted) marker.Name = wanted;
+            if (tracker.Location.Name.EvaluateText() != wanted) tracker.Location.Name = new Keen.VRage.Library.Localization.LocalizableText(wanted);
         }
     }
 

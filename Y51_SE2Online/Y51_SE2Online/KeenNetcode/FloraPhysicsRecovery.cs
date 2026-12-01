@@ -118,7 +118,7 @@ internal static class FloraPhysicsRecovery
 		{
 			var entity = physics.Entity;
 			var at = entity.Data.GetWorldTransform().Position;
-			var planet = entity.TryGet<FloraSectorComponent>()?.PlanetEntity ?? NearestPlanet(session, at);
+			var planet = entity.TryGet<FloraSectorComponent>()?.PlanetFlora?.Entity ?? NearestPlanet(session, at);
 			// The server scene's planets (a co-op host) have no client flora: their sectors are built there already.
 			if (planet == null || TryGetClientFlora!.Invoke(planet, new object[] { default(Keen.VRage.Library.Utils.StringId) }) is not { } flora) continue;
 			try
@@ -151,7 +151,7 @@ internal static class FloraPhysicsRecovery
 		foreach (var entity in session.GetEntitiesOfType<PlanetFloraSectorPhysicsComponent>())
 		{
 			if (EngineCodec.IsDead(entity) || entity.TryGet<PlanetFloraSectorPhysicsComponent>() is not { } physics || !Initialized(physics) || physics.Builder == null) continue;
-			var planet = entity.TryGet<FloraSectorComponent>()?.PlanetEntity ?? NearestPlanet(session, entity.Data.GetWorldTransform().Position);
+			var planet = entity.TryGet<FloraSectorComponent>()?.PlanetFlora?.Entity ?? NearestPlanet(session, entity.Data.GetWorldTransform().Position);
 			if (planet == null || TryGetClientFlora!.Invoke(planet, new object[] { default(Keen.VRage.Library.Utils.StringId) }) is not { } flora) continue;
 			if (RemovedItems!.GetValue(flora) is not HashSetDictionary<SectorId, short> removed) continue;
 			if (Pruned.TryGetValue(physics, out var applied) && ReferenceEquals(applied, removed)) continue;
