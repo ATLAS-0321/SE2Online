@@ -277,3 +277,41 @@ The hook-target checker (`hookcheck`, session scratchpad) lists them. Everything
 
 - The respawn card overlay (`InGameRespawn.Additions`) falls back to the plain menu. 4.2's respawn screen is an options
   list, so the cards need a port.
+
+## Status after phase 3 (2026-12-01)
+
+- The plugin builds with 0 errors. The HookTargets checker resolves all 75 registry members. It also checks 161 members the
+  code names by string: 155 resolve, and the other 6 are `GameApp` (an alias of `Keen.Game2.Game2`) and a generic type
+  that the checker cannot parse.
+- The 26 gaps from phase 2 were registry entries that nothing hooked any more (4.0 probes). They are deleted.
+  `CharacterRemovalGuard` is dropped, because 4.2 no longer leaks the subscription it guarded.
+- The protocol is 22.
+- Tests live in worktree `D:\SE2Online-port\wt-190-tests`, branch `dev-0.19-tests`. The harness is
+  `D:\SE2Online-port\release-0.19.0`, with junctions to wt-190 and wt-190-tests. All of Build.ps1's test stages pass on
+  the playtest:
+  - NetGate
+  - OwnNet (114 passed)
+  - Session
+  - Movement
+  - UI
+  - Validation
+- `DedicatedServer\Validation` needs System.Text.Json 10, because 4.2 ships it beside the game. That change and the
+  regenerated `PERMISSIONS-REFERENCE.md` are in the harness copy of `DedicatedServer`, which is not under git.
+- Session kinds:
+  - A Steam invite, join code or rich-presence join goes through the game's own join flow in Coop mode.
+  - An address join stays on our netcode.
+  - The Host button calls `IGameHost.SetFriendsCanJoin(true)` on the loaded world.
+- The respawn cards fill 4.2's `RespawnOptionViewModel` list. The 4.0 overlay is deleted.
+
+### Still blocking a first playtest
+
+- (a) **Dedicated server**: never run on 4.2. The new parts are the `GameBuilderPrefix` world, Keen's dedicated loader on
+  a headless engine, `AppState.IsTransitioning` and the save ids. The motion playout is off.
+- (b) **Co-op on Keen's netcode**: runs Keen's netcode only. None of our features reach co-op players yet:
+  - the join gate, password, whitelist and bans
+  - kick and admin
+  - chat, permissions and the control panel
+  - cleanup
+
+  That needs the KeenLink carrier (plan step 3) and the second implementations (step 4). User decision 1 makes those
+  release blockers.
