@@ -340,6 +340,14 @@ internal static class OwnUnits
 		case ArgKind.Null:
 			break;
 		case ArgKind.Object:
+			// Keen's ProjectionSourceComponent.ProjectionDataProperty sends a bare EntityBundle rather than Detached<EntityBundle>,
+			// so embedded [Replicate] objects like ToolbarActionTile fail BinarySerializer pairing unless serialized in Detached context.
+			if (arg.Value is Keen.VRage.Core.Game.Systems.EntityBundle bundle)
+				w.Write(Leaf(leaves, typeof(Keen.VRage.Multiplayer.Utils.Detached<Keen.VRage.Core.Game.Systems.EntityBundle>),
+					new Keen.VRage.Multiplayer.Utils.Detached<Keen.VRage.Core.Game.Systems.EntityBundle>(bundle)));
+			else
+				w.Write(Leaf(leaves, typeof(object), arg.Value!));
+			break;
 		case ArgKind.Inline:
 		case ArgKind.Span:
 			w.Write(Leaf(leaves, typeof(object), arg.Value!));
@@ -381,8 +389,19 @@ internal static class OwnUnits
 		{
 			try
 			{
+				Type[] shape = OwnSignals.Shapes.Of(name);
 				var resolved = new OwnArg[args.Length];
-				for (int a = 0; a < args.Length; a++) resolved[a] = Resolve(args[a], ids, leaves);
+				for (int a = 0; a < args.Length; a++)
+				{
+					OwnArg item = Resolve(args[a], ids, leaves);
+					if (item.Kind == ArgKind.Object
+						&& item.Value is Keen.VRage.Multiplayer.Utils.Detached<Keen.VRage.Core.Game.Systems.EntityBundle> detached
+						&& (shape == null || a >= shape.Length || shape[a] != typeof(Keen.VRage.Multiplayer.Utils.Detached<Keen.VRage.Core.Game.Systems.EntityBundle>)))
+					{
+						item = detached.Value != null ? new OwnArg(ArgKind.Object, detached.Value) : new OwnArg(ArgKind.Null, null);
+					}
+					resolved[a] = item;
+				}
 				signals.Add(new OwnSignal(name, resolved));
 			}
 			catch (Exception ex) when (ex.CanHandle())
