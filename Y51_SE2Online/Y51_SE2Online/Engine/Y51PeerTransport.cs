@@ -182,7 +182,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		// name scheduled for it (SharedBlobs), as its own serialization would have done.
 		public byte[]? Archive(Y51PeerTransport peer)
 		{
-			if (_failed) return null;
+			if (_failed || Units.Count > MaxSignalsPerArchive) return null;
 			if (_archive != null)
 			{
 				SharedBlobs.Replay(_blobs, peer.PeerClientId);
@@ -540,9 +540,24 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		}
 	}
 
+	// OwnUnits.WriteSignals writes a 16-bit signal count (ushort.MaxValue = 65535); chunking below that keeps
+	// large sync-property refreshes on big worlds wire-compatible and bounds Salvage() work if one signal fails.
+	private const int MaxSignalsPerArchive = 8192;
+
 	private void WriteUnits(EngineWire.Writer w, List<OwnSignal> units)
 	{
 		if (units.Count == 0) return;
+		if (units.Count <= MaxSignalsPerArchive)
+		{
+			WriteUnitsChunk(w, units);
+			return;
+		}
+		for (int offset = 0; offset < units.Count; offset += MaxSignalsPerArchive)
+			WriteUnitsChunk(w, units.GetRange(offset, Math.Min(MaxSignalsPerArchive, units.Count - offset)));
+	}
+
+	private void WriteUnitsChunk(EngineWire.Writer w, List<OwnSignal> units)
+	{
 		try
 		{
 			byte[] bytes = SerializeSignals(units);
