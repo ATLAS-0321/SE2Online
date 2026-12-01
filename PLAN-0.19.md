@@ -315,3 +315,33 @@ The hook-target checker (`hookcheck`, session scratchpad) lists them. Everything
 
   That needs the KeenLink carrier (plan step 3) and the second implementations (step 4). User decision 1 makes those
   release blockers.
+
+## Status after phase B (2026-12-01): co-op on the game's connection
+
+- `KeenNetcode/KeenCoop.cs` is new, and `Net/KeenLink.cs` is restored from 0.16.8. In Coop mode, `NetSession.RunKeen`
+  (`NetHost/NetSession.Keen.cs`) runs SE2 Online's own host and player sessions on channels 120 to 122 of the game's
+  connection.
+- **Join gate.** The player's hello is held in `GameServerNetworkingComponent.HandleClientHello` until `HostSession`
+  admits the player or refuses it. The check covers the password, whitelist, bans, version and a full server. A refused
+  player is rejected with the game's `RejectPeer`. A password change drops admissions that are still unused.
+- **Kick.** A kick goes `HostSession` to `KeenLink.Close` to `KeenCoop.Kick` to `RejectPeer`.
+- **Admin and access.** These checks find the caller's Steam account through the game's ClientId
+  (`ConnectedUsersServerSessionComponent` to `KeenCoop.SteamOfClient`).
+- **Shared without changes.** Chat, admin panel, permissions, control panel, cleanup, rules, factions, GPS, trade,
+  nametags and the spawn menu cards run in `HostSession`/`ClientSession` and the server-side patches, so co-op uses the
+  same code as dedicated.
+- **Hosting.** Every co-op world that the player hosts starts SE2 Online's host session (`MpPlugin.CoopHostTick`). The Host
+  button also sets `FriendsCanJoin`.
+- **Joining.** A Keen invite or join code becomes an SE2 Online join (`OnlineSettings.KeenJoinOptions`), and the game builds
+  the world itself. SE2 Online's mod preparation is skipped on that path, because 4.2's handshake checks mods.
+- The test build is 0.19.0-test2 (`D:\SE2Online-port\release-0.19.0\dist\0.19.0-test2`). All Build.ps1 stages pass.
+
+### Untested and open
+
+- None of this has run. The co-op join has two connections in play: Keen's handshake and our join check, which holds it.
+  This is the first thing to check in a playtest.
+- The protocol now carries a co-op player's identity through Keen (`SteamUsers.UserOf`), not through our own
+  `UserFor`/`OwnNet` path.
+- No SE2 Online server browser listing for co-op worlds. A listed co-op world could not be joined over our netcode.
+- `TurretControl`: 4.2 moved turret control to the server, so the old client guard is skipped. The listen-host panel
+  case needs a check.
