@@ -206,3 +206,74 @@ At runtime, `Core/HookTargets.cs` still names `GameBuild = "4.0.0.3169"` and 106
    Keen's.
 3. Our dedicated server stays local-save only, with no cloud-world import.
 4. Our runner keeps its own Steam game server registration on port 27016.
+
+## Status after phase 2 (2026-12-01)
+
+The plugin builds with 0 errors against the playtest (4.2.0.1334), commits `c8efa4d` to `893b76a` on `dev-0.19`. Nothing
+is fenced. The 1334 assemblies the plugin uses were decompiled to the session scratchpad; 1326 was close enough for every
+lookup.
+
+### Dedicated server on 4.2
+
+- The headless engine (`Dedicated/HeadlessEngine.cs`) still composes its own GPU-less engine. It now registers 4.2's
+  bootstrap jobs (`AddGameBootstrapping`) and creates `GameAppComponent` in the core scene, as `Game2.PostEngineInit` does.
+- The world loads through Keen's own `LoadDedicatedServerAsync`, which runs `DedicatedServerGameLoaderComponent`.
+  HeadlessEngine's own load and transition code is deleted.
+- `GameBuilderPrefix` replaces the dedicated game builder on a headless server. It drops `AutoPauseWorldComponent`, which
+  needs the UI, and adds SE2 Online's server networking (`KeenOff.AddServerNetworking`). The window adapter's render and
+  window services are stripped, and its show-window signal is skipped.
+- The save id, world name and renames come from `SaveGameContainerWorldSessionStorageComponent` and
+  `GameSaveInfoSessionComponent` (`Core/AppState.cs`). The profiler hooks `DedicatedServerGameLoaderComponent.GameUpdate`.
+- Our runner keeps its own Steam registration and port 27016. Keen's 27015 listener stays inert through `KeenOff`.
+
+### Superseded by 4.2 and dropped
+
+- `FastTravelGuard`: fast travel now has per-trip results and a cancel request.
+- `ControlPanelGroupReplication`, `GroupProbe` and the `NameSync` viewer patches: 4.2 updates every viewer's group models.
+- The mission client-parts patch: 4.2 builds `ClientMissionCoreComponent` for every client.
+- `MotionSmoothing` playout: it now writes 4.2's 8-sample buffer, but Keen plays from its own cursor. The playout is opt-in
+  (`-y51online:playout:on`) until it is re-tuned on a 4.2 trace.
+
+### Wire format
+
+- Story leaves now travel as their runtime type, because 4.2 has no `StoryFieldValue<T>` box. Old clients cannot read
+  them, so 0.19 needs a protocol bump.
+
+### HookTargets: 26 of 101 engine members still have no 4.2 counterpart
+
+The hook-target checker (`hookcheck`, session scratchpad) lists them. Everything else resolves.
+
+- In-process replication internals that the dedicated server's own netcode hooks:
+  - `ReplicationCommandBuffer.Replay`
+  - `ServerSceneContext+ServerToClientEntityReplicationData` (and its Builder)
+  - `ServerSceneContext+ServerSessionComponent.MoveToClient`
+  - `ClientSceneContext+ClientSessionComponent.AwaitReplication`
+  - `InProcessReplicationSessionComponent._replayTable` and `MoveNextRemotely`
+  - `ObservableObjectReplication(Client)SessionComponent.OnReplicate*`, `OnRelease*` and `_queuedSignals`
+
+  4.2 rewrote this layer (`InProcessCommandBufferContext`, `ReplayContext`, `LegacyServerSessionComponent`). **This
+  blocks a running dedicated server.** It is the next job.
+- `PlayersSessionComponent.AllocatePlayer` and `PropagateCreatedPlayer`, and `PlayersSessionObjectBuilder.Identities`:
+  player identity allocation for players.
+- `SpectatingModesSessionComponent.GetNextCharacter` and `SetEntityTypeToPossess`, from 0.7.5.
+- `StreamedControlPanelSessionComponent.DetachControlPanelList` and `DetachAllBlockDetailsFromEntity`, the per-viewer
+  panel fix. 4.2 may cover it.
+- `CharacterMovementComponent.OnEntityRemoved`.
+- `IRenderContracts.DestroyEntity`, a render crash guard whose signature changed.
+
+### Session-kind switch (step 2, started)
+
+- `Core/NetMode.cs` sets the session kind. It is Dedicated on our runner, DedicatedClient after a join to an
+  `OwnSessionID`, and Coop for a world loaded from the game or a join through Keen.
+- `KeenOff` turns Keen's networking, lobby and reconnect off only when `NetMode.Own` is true. Co-op therefore runs Keen's
+  4.2 netcode untouched.
+- Still to do in step 2:
+  - `MpPlugin.KeenJoinPrefix` still sends Keen invites through SE2 Online's controller.
+  - The menu's "Host" still starts our own host.
+  - Our replication and Steam host need the same gate.
+  - Tests (`Tests/ControlPanelGroupChecks` names the dropped types) and `SE2Bin` in Tests need repointing.
+
+### Other follow-ups
+
+- The respawn card overlay (`InGameRespawn.Additions`) falls back to the plain menu. 4.2's respawn screen is an options
+  list, so the cards need a port.
