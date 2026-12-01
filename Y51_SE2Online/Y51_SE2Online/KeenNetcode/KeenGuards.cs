@@ -1,4 +1,5 @@
 using System;
+using System.Linq.Expressions;
 using HarmonyLib;
 using Keen.Game2.Client.WorldObjects.CubeBlocks.MechanicalBlocks.Wheels;
 using Keen.Game2.Simulation.GameSystems.Discoveries;
@@ -77,6 +78,12 @@ internal static class KeenGuards
 			foreach (var method in AccessTools.GetDeclaredMethods(sceneManager))
 				if (method.Name.StartsWith("IRootEntity_", StringComparison.Ordinal) && !method.IsAbstract && !method.ContainsGenericParameters)
 					Guard("render entity " + method.Name, () => harmony.Patch(method, finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(RenderEntityFinalizer))));
+		if (AccessTools.TypeByName("Keen.VRage.Render12.SceneSystem.Components.FloraSectorEntityComponent") is { } floraSector)
+			Guard("flora gpu proxy", () =>
+			{
+				_scrubFloraProxies = CompileFloraProxyScrubber(floraSector);
+				harmony.Patch(AccessTools.Method(floraSector, "UpdateProxiesOnGpu"), prefix: new HarmonyMethod(typeof(KeenGuards), nameof(FloraProxyUpdatePrefix)));
+			});
 		Guard("camera sync", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.Game2.Client.GameSystems.CameraSystems.CameraSystemComponent"), "TrySyncCameraData"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(CameraSyncFinalizer))));
 		Guard("thrust unsubscribe", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.Game2.Client.WorldObjects.Shared.Movement.Effects.GridThrustEffectsComponent"), "UnsubscribeBlock"),
@@ -448,5 +455,97 @@ internal static class KeenGuards
 		GameLog.Instance.WarnOnce("wheel-audio-null", "keen guards: a wheel touched a surface without a sound group; rolling sound skipped");
 		__result = false;
 		return null;
+	}
+
+	// FloraSectorEntityComponent.UpdateProxiesOnGpu can see a queued proxy update whose entity still has GpuProxyLocation == -1
+	// (not yet uploaded to the GPU scene); SparseUpdateData.ScheduleUpdate asserts on index -1 without returning and still
+	// writes targetIndex -1 (0xFFFFFFFF) into the GPU upload buffer, causing a GPU write page fault / DXGI_ERROR_DEVICE_REMOVED
+	// (especially fatal on AMD/VKD3D). Mark those unallocated proxy updates with EntityID = -1 so UpdateProxiesOnGpu skips them.
+	private static Func<object, int> _scrubFloraProxies;
+
+	private static void FloraProxyUpdatePrefix(object __instance)
+	{
+		if (_scrubFloraProxies == null) return;
+		int skipped = _scrubFloraProxies(__instance);
+		if (skipped > 0)
+			GameLog.Instance.WarnOnce("flora-gpu-proxy", $"keen guards: skipped {skipped} flora GPU proxy update(s) with unallocated GPU slot (-1) to prevent a GPU fault");
+	}
+
+	private static Func<object, int> CompileFloraProxyScrubber(Type floraType)
+	{
+		var proxiesField = AccessTools.Field(floraType, "_proxiesToUpdate") ?? throw new MissingFieldException(floraType.FullName, "_proxiesToUpdate");
+		var entitiesField = AccessTools.Field(floraType, "_instancedModelEntities") ?? throw new MissingFieldException(floraType.FullName, "_instancedModelEntities");
+		var proxiesType = proxiesField.FieldType;
+		var entitiesType = entitiesField.FieldType;
+		var pCountProp = proxiesType.GetProperty("Count") ?? throw new MissingMemberException(proxiesType.FullName, "Count");
+		var pBufField = AccessTools.Field(proxiesType, "_buffer") ?? throw new MissingFieldException(proxiesType.FullName, "_buffer");
+		var eCountProp = entitiesType.GetProperty("Count") ?? throw new MissingMemberException(entitiesType.FullName, "Count");
+		var eBufField = AccessTools.Field(entitiesType, "_buffer") ?? throw new MissingFieldException(entitiesType.FullName, "_buffer");
+		var proxyElemType = pBufField.FieldType.GetElementType() ?? throw new InvalidOperationException("unexpected _proxiesToUpdate buffer type");
+		var entityElemType = eBufField.FieldType.GetElementType() ?? throw new InvalidOperationException("unexpected _instancedModelEntities buffer type");
+		var entityIdField = AccessTools.Field(proxyElemType, "EntityID") ?? throw new MissingFieldException(proxyElemType.FullName, "EntityID");
+		var gpuProxyLocField = AccessTools.Field(entityElemType, "GpuProxyLocation") ?? throw new MissingFieldException(entityElemType.FullName, "GpuProxyLocation");
+		var gpuEntityLocField = AccessTools.Field(entityElemType, "GpuEntityLocation") ?? throw new MissingFieldException(entityElemType.FullName, "GpuEntityLocation");
+
+		var instParam = Expression.Parameter(typeof(object), "inst");
+		var flora = Expression.Variable(floraType, "flora");
+		var proxies = Expression.Variable(proxiesType, "proxies");
+		var entities = Expression.Variable(entitiesType, "entities");
+		var pBuf = Expression.Variable(pBufField.FieldType, "pBuf");
+		var eBuf = Expression.Variable(eBufField.FieldType, "eBuf");
+		var pCount = Expression.Variable(typeof(int), "pCount");
+		var eCount = Expression.Variable(typeof(int), "eCount");
+		var i = Expression.Variable(typeof(int), "i");
+		var id = Expression.Variable(typeof(int), "id");
+		var skipped = Expression.Variable(typeof(int), "skipped");
+		var retLabel = Expression.Label(typeof(int), "ret");
+		var breakLabel = Expression.Label("break");
+		var zero = Expression.Constant(0);
+		var negOne = Expression.Constant(-1);
+
+		var invalidSlot = Expression.OrElse(
+			Expression.GreaterThanOrEqual(id, eCount),
+			Expression.OrElse(
+				Expression.LessThan(Expression.Field(Expression.ArrayAccess(eBuf, id), gpuProxyLocField), zero),
+				Expression.LessThan(Expression.Field(Expression.ArrayAccess(eBuf, id), gpuEntityLocField), zero)));
+
+		var loopBody = Expression.Block(
+			Expression.IfThen(Expression.GreaterThanOrEqual(i, pCount), Expression.Break(breakLabel)),
+			Expression.Assign(id, Expression.Field(Expression.ArrayAccess(pBuf, i), entityIdField)),
+			Expression.IfThen(
+				Expression.AndAlso(Expression.GreaterThanOrEqual(id, zero), invalidSlot),
+				Expression.Block(
+					Expression.Assign(Expression.Field(Expression.ArrayAccess(pBuf, i), entityIdField), negOne),
+					Expression.PreIncrementAssign(skipped))),
+			Expression.PreIncrementAssign(i));
+
+		var body = Expression.Block(
+			new[] { flora, proxies, entities, pBuf, eBuf, pCount, eCount, i, id, skipped },
+			Expression.Assign(skipped, zero),
+			Expression.Assign(flora, Expression.Convert(instParam, floraType)),
+			Expression.Assign(proxies, Expression.Field(flora, proxiesField)),
+			Expression.Assign(entities, Expression.Field(flora, entitiesField)),
+			Expression.IfThen(
+				Expression.OrElse(
+					Expression.ReferenceEqual(proxies, Expression.Constant(null, proxiesType)),
+					Expression.ReferenceEqual(entities, Expression.Constant(null, entitiesType))),
+				Expression.Return(retLabel, zero)),
+			Expression.Assign(pCount, Expression.Property(proxies, pCountProp)),
+			Expression.IfThen(Expression.LessThanOrEqual(pCount, zero), Expression.Return(retLabel, zero)),
+			Expression.Assign(pBuf, Expression.Field(proxies, pBufField)),
+			Expression.Assign(eBuf, Expression.Field(entities, eBufField)),
+			Expression.IfThen(
+				Expression.OrElse(
+					Expression.ReferenceEqual(pBuf, Expression.Constant(null, pBufField.FieldType)),
+					Expression.ReferenceEqual(eBuf, Expression.Constant(null, eBufField.FieldType))),
+				Expression.Return(retLabel, zero)),
+			Expression.IfThen(Expression.GreaterThan(pCount, Expression.ArrayLength(pBuf)), Expression.Assign(pCount, Expression.ArrayLength(pBuf))),
+			Expression.Assign(eCount, Expression.Property(entities, eCountProp)),
+			Expression.IfThen(Expression.GreaterThan(eCount, Expression.ArrayLength(eBuf)), Expression.Assign(eCount, Expression.ArrayLength(eBuf))),
+			Expression.Assign(i, zero),
+			Expression.Loop(loopBody, breakLabel),
+			Expression.Label(retLabel, skipped));
+
+		return Expression.Lambda<Func<object, int>>(body, instParam).Compile();
 	}
 }
