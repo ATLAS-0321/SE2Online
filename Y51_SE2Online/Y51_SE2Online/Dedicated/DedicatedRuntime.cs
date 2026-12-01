@@ -97,7 +97,7 @@ internal static class DedicatedRuntime
                 prefix: new HarmonyMethod(typeof(DedicatedRuntime), nameof(StartupPrefix)));
             harmony.Patch(AccessTools.Method(typeof(GameApp), nameof(GameApp.Exit)),
                 prefix: new HarmonyMethod(typeof(DedicatedRuntime), nameof(ExitPrefix)));
-            harmony.Patch(AccessTools.Method(typeof(GameAppComponent), "GameUpdate"),
+            harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Bootstrap.Game.DedicatedServer.DedicatedServerGameLoaderComponent), "GameUpdate"),
                 postfix: new HarmonyMethod(typeof(DedicatedRuntime), nameof(GameUpdatePostfix)));
             ServerProfiler.Enabled = true;
             if (!string.IsNullOrWhiteSpace(Config.ProfileFile))
@@ -343,8 +343,8 @@ internal static class DedicatedRuntime
             bool inProfile = save.HasValue && (resumed || (string.IsNullOrWhiteSpace(Config.StartContent) && Config.StartWorkshopId == 0));
             var load = new WorldLoadArgs
             {
-                SaveId = save, OverrideDisplayName = inProfile ? null : Config.WorldName, EnableAutosave = Config.EnableAutosave,
-                PlayMission = Config.PlayMission, SkipDebugMenuWarning = true, SkipNewerSaveWarning = true,
+                SaveId = save, OverrideWorldName = inProfile ? null : Keen.Game2.Simulation.RuntimeSystems.Saves.WorldName.FromPlainText(Config.WorldName), EnableAutosave = Config.EnableAutosave,
+                PlayMission = Config.PlayMission,
                 OverrideModList = mods
             };
             // SE2 4.0: Keen's own dedicated server session (Steam game server listener + network replication).
@@ -364,12 +364,12 @@ internal static class DedicatedRuntime
             // thread waits for a voxel blob from that collection, and the commit's continuation needs the main thread.
             if (inProfile)
             {
-                _savedId = (world.SaveContainerId ?? save.Value).ToString();
+                _savedId = (world.SaveContainerId() ?? save.Value).ToString();
                 // SE2 saves into the folder named after the shown name, so a shown name that is another folder's name would overwrite that save.
-                if (world.SaveContainerId.HasValue && world.DisplayName != _savedId)
+                if (world.SaveContainerId().HasValue && world.DisplayName() != _savedId)
                 {
-                    GameLog.Instance.Info($"dedicated: save '{_savedId}' shows the name '{world.DisplayName}'; it is saved back into its own folder under its folder name");
-                    await world.SetDisplayName(_savedId);
+                    GameLog.Instance.Info($"dedicated: save '{_savedId}' shows the name '{world.DisplayName()}'; it is saved back into its own folder under its folder name");
+                    world.SetDisplayName(_savedId);
                 }
                 _nextSave = MpClock.NowMs() + Config.SaveIntervalSeconds * 1000L;
             }
@@ -379,7 +379,7 @@ internal static class DedicatedRuntime
                 _loaded = true;
                 Status = "World loaded";
                 PlanRestart(DateTime.Now);
-                GameLog.Instance.Info("dedicated: ordinary native world loaded" + (inProfile ? "" : " and saved") + "; ContainerId " + world.SaveContainerId);
+                GameLog.Instance.Info("dedicated: ordinary native world loaded" + (inProfile ? "" : " and saved") + "; ContainerId " + world.SaveContainerId());
             }
         }
         catch (Exception ex) { Fail("world load", !resumed && Config.StartWorkshopId != 0 ? DedicatedMods.ExplainStartFailure(ex, Config.StartWorkshopId) : ex); }
@@ -482,7 +482,7 @@ internal static class DedicatedRuntime
             {
                 await world.WaitForSavingToFinish();
                 if (world.IsSaving) await Task.Delay(TimeSpan.FromMilliseconds(100));
-                result = await world.TrySaveWorldSession(WorldPick.SaveName(world.SaveContainerId.HasValue ? _savedId : null, world.SaveContainerId.HasValue, Config.WorldName), variant: null);
+                result = await world.TrySaveWorldSession(WorldPick.SaveName(world.SaveContainerId().HasValue ? _savedId : null, world.SaveContainerId().HasValue, Config.WorldName));
             }
             if (result == SaveResults.FailureSaveInProgress && !exiting && _loaded)
             {
@@ -493,7 +493,7 @@ internal static class DedicatedRuntime
                 return false;
             }
             if (result != SaveResults.Success) throw new InvalidOperationException("Native world save returned " + result);
-            var state = new ResumeState(world.SaveContainerId.Value.ToString(), Config.SaveId, Config.StartContent, Config.WorldName, Config.StartWorkshop);
+            var state = new ResumeState(world.SaveContainerId().Value.ToString(), Config.SaveId, Config.StartContent, Config.WorldName, Config.StartWorkshop);
             Directory.CreateDirectory(Path.GetDirectoryName(Config.ResumePath));
             string temp = Config.ResumePath + ".tmp";
             File.WriteAllText(temp, JsonSerializer.Serialize(state, DedicatedConfig.Json));
@@ -502,7 +502,7 @@ internal static class DedicatedRuntime
             _lastSaveUtc = DateTime.UtcNow;
             _lastSaveFailed = false;
             _nextSave = MpClock.NowMs() + Config.SaveIntervalSeconds * 1000L;
-            GameLog.Instance.Info("dedicated: durable native save completed " + world.SaveContainerId);
+            GameLog.Instance.Info("dedicated: durable native save completed " + world.SaveContainerId());
             if (Error?.StartsWith("final save:", StringComparison.Ordinal) == true || Error?.StartsWith("saving:", StringComparison.Ordinal) == true)
             {
                 Error = null;

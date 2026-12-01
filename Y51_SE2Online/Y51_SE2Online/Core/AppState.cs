@@ -17,7 +17,18 @@ internal static class AppState
 
 	/// <summary>The save the running world loads from and writes to (WorldSessionComponent.SaveContainerId on 4.0).</summary>
 	public static Keen.VRage.Library.Filesystem.StorageManagers.ContainerId? SaveContainerId(this GameAppComponent app)
-		=> app.GameBootstrap?.CoreEntity.TryGet<GameWorldSaveProviderComponent>()?.ContainerId;
+		=> app.Server()?.Entity.TryGet<Keen.Game2.Game.SessionComponents.WorldSessionComponent>()?.SaveContainerId()
+			?? app.GameBootstrap?.CoreEntity.TryGet<GameWorldSaveProviderComponent>()?.ContainerId;
+
+	/// <summary>The save this world writes to; it moves to a new container on its first save as.</summary>
+	public static Keen.VRage.Library.Filesystem.StorageManagers.ContainerId? SaveContainerId(this Keen.Game2.Game.SessionComponents.WorldSessionComponent world)
+		=> world.Entity.TryGet<Keen.Game2.Simulation.RuntimeSystems.Saves.SaveGameContainerWorldSessionStorageComponent>()?.SaveContainerId;
+
+	public static string DisplayName(this Keen.Game2.Game.SessionComponents.WorldSessionComponent world)
+		=> world.OwnedSession.SessionComponents.Get<Keen.Game2.Simulation.RuntimeSystems.Saves.GameSaveInfoSessionComponent>().WorldName.ToString();
+
+	public static void SetDisplayName(this Keen.Game2.Game.SessionComponents.WorldSessionComponent world, string name)
+		=> world.OwnedSession.SessionComponents.Get<Keen.Game2.Simulation.RuntimeSystems.Saves.GameSaveInfoSessionComponent>().WorldName = Keen.Game2.Simulation.RuntimeSystems.Saves.WorldName.FromPlainText(name);
 
 	/// <summary>The running world's name (WorldSessionComponent.DisplayName on 4.0).</summary>
 	public static string? WorldName(this GameAppComponent app)

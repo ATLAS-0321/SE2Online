@@ -4,6 +4,8 @@ using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Keen.Game2;
+using Keen.Game2.Bootstrap;
+using Keen.Game2.Bootstrap.Game.DedicatedServer;
 using Keen.Game2.Game.EngineComponents;
 using Keen.Game2.Game.Helpers;
 using Keen.Game2.Game.GameComponents;
@@ -54,10 +56,10 @@ internal static class HeadlessEngine
             postfix: new HarmonyMethod(typeof(HeadlessEngine), nameof(ComponentInfoPostfix)));
         harmony.Patch(AccessTools.Method(typeof(GameApp), "CreateEngine"),
             prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(CreateEnginePrefix)));
-        harmony.Patch(AccessTools.Method(typeof(GameAppComponent), "Init"),
-            prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(AppInitPrefix)));
-        harmony.Patch(AccessTools.Method(typeof(GameAppComponent), nameof(GameAppComponent.LoadDedicatedServerAsync)),
-            prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(LoadPrefix)));
+        harmony.Patch(AccessTools.GetDeclaredMethods(typeof(DedicatedServerGameBuilderProviderComponent)).First(m => m.Name.EndsWith("GetGameBuilderAsync")),
+            prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(GameBuilderPrefix)));
+        harmony.Patch(AccessTools.Method(typeof(DedicatedServerGameAppAdapterComponent), "ShowDedicatedServerGameWindow"),
+            prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(DiagnosticPrefix)));
     }
 
     private static void FatalPrefix(Exception ex, ref bool userReport)
@@ -82,17 +84,19 @@ internal static class HeadlessEngine
             if (__result.BuildDependencies.Any(d => IsPresentationDependency(d.Field)))
                 __result.BuildDependencies = __result.BuildDependencies
                     .Where(d => !IsPresentationDependency(d.Field)).ToArray();
-            if (__result.Services.Any(s => s.Field.Name == "_contentIntegrityReporter"))
-                __result.Services = __result.Services.Where(s => s.Field.Name != "_contentIntegrityReporter").ToArray();
+            if (__result.Services.Any(s => s.Field.Name == "_contentIntegrityReporter" || IsPresentationDependency(s.Field)))
+                __result.Services = __result.Services.Where(s => s.Field.Name != "_contentIntegrityReporter" && !IsPresentationDependency(s.Field)).ToArray();
         }
         else if (__0.FullName == "Keen.VRage.Platform.Windows.EngineComponents.WinSystemEngineComponent"
             && __result.BuildDependencies.Any(d => d.Field.Name == "_platformWindows"))
             __result.BuildDependencies = __result.BuildDependencies.Where(d => d.Field.Name != "_platformWindows").ToArray();
         if (typeof(WorldTickComponent).IsAssignableFrom(__0))
             __result.Services = __result.Services.Where(s => s.Field.FieldType.FullName != "Keen.VRage.Render.EngineComponents.RenderEngineComponent").ToArray();
+        if (__0 == typeof(Keen.Game2.Bootstrap.Game.DedicatedServer.DedicatedServerGameAppAdapterComponent))
+            __result.Services = __result.Services.Where(s => !IsPresentationDependency(s.Field)).ToArray();
     }
 
-    private static bool IsPresentationDependency(FieldInfo field) => field.Name == "_windows" || field.Name == "_ui" || field.Name == "_gameRender"
+    private static bool IsPresentationDependency(FieldInfo field) => field.Name == "_windows" || field.Name == "_ui" || field.Name == "_sharedUI" || field.Name == "_gameRender"
         || field.FieldType.FullName == "Keen.VRage.Core.Platform.IPlatformWindows"
         || field.FieldType.FullName == "Keen.VRage.UI.EngineComponents.UIEngineComponent"
         || field.FieldType.FullName == "Keen.Game2.GameRenderComponent";
@@ -170,7 +174,7 @@ internal static class HeadlessEngine
         string maxPlayers = args.FirstOrDefault(a => a.StartsWith("-maxPlayers:", StringComparison.Ordinal));
         if (maxPlayers != null && int.TryParse(maxPlayers.Substring("-maxPlayers:".Length), out int max) && max >= 1)
             engine.Configure<GameCoreConfigurationObjectBuilder>().MaxPlayers = max;
-        engine.Add<GameAppComponent>(new GameAppComponentObjectBuilder());
+        engine.AddGameBootstrapping();
         if (args.Contains("-loadScripts")) AccessTools.Method(typeof(GameApp), "AddScripting").Invoke(null, new object[] { engine });
         __instance._plugins?.InvokeOnBeforeEngineInstantiated(engine);
         var graphical = engine.EntityBuilder.Components.Where(c => IsGraphical(c.Type)).Select(c => c.Type.FullName).ToArray();
@@ -189,7 +193,6 @@ internal static class HeadlessEngine
     private static void PostEngineInit(GameCoreScene scene)
     {
         scene.Dynamic().Create("Dedicated Core Game Systems",
-            typeof(FailureResolutionComponent),
             typeof(LoadStatsLoggerComponent),
             typeof(TickManagementComponent),
             new EntityBuilder.ComponentBuildInfo
@@ -198,106 +201,38 @@ internal static class HeadlessEngine
                 ObjectBuilder = Activator.CreateInstance(Resolve("VRage.Game", "Keen.VRage.Game.ReplayTool.RecorderProviderComponentObjectBuilder"))
             },
             typeof(HeadlessParallelInitComponent));
-        var failure = scene.Single<FailureResolutionComponent>();
-        failure.SetShouldDisplayLoadingFailure(false);
-        failure.SetLoadingFailureStrategy(FailureResolutionComponent.LoadingFailureStrategy.Exit);
         scene.Dynamic().Create("Dedicated Core Game Data",
             typeof(SceneWideServiceProviderComponent),
             Resolve("Game2.Simulation", "Keen.Game2.Simulation.RuntimeSystems.Serialization.GameWorldsComponent"),
             typeof(GameDataLoaderComponent));
         scene.Single<GameDataLoaderComponent>().AdditionalWorldServiceComponents.Add(
             (ComponentType: typeof(Keen.VRage.Game.Armor.Components.ArmorMesherComponent), ObjectBuilder: new Keen.VRage.Game.Armor.Components.ArmorMesherObjectBuilder()));
+        scene.Dynamic().Create("Dedicated Game App", new EntityBuilder.ComponentBuildInfo { Type = typeof(GameAppComponent), ObjectBuilder = new GameAppComponentObjectBuilder() });
         Singleton<TextManager>.Instance.InitializeBaseCulture();
     }
 
-    // GameAppComponent.Init hides the (absent) window until the first world shows.
-    private static bool AppInitPrefix(GameAppComponent __instance, GameAppComponentObjectBuilder ob)
+    // SE2 4.2 loads a dedicated world through its own bootstrap (GameAppComponent.LoadDedicatedServerAsync ->
+    // DedicatedServerGameLoaderComponent). Its game builder adds AutoPauseWorldComponent, which needs the UI and the
+    // renderer, so the headless server builds the same world without it; SE2 Online's netcode replaces Keen's (KeenOff).
+    private static bool GameBuilderPrefix(DedicatedServerGameBuilderProviderComponent __instance, ref Keen.VRage.Library.Threading.Task<EntityBuilder> __result)
     {
         if (!DedicatedRuntime.Headless) return true;
-        __instance._instanceIndex = ob.InstanceIndex.GetValueOrDefault();
-        __instance.EnableTransitionDelay = false;
+        EntityBuilder builder = __instance.Scene.Dynamic(autoDispose: false);
+        builder.WithComponent<Keen.Game2.OutOfProcess.DedicatedServerWorldTickMockComponent>();
+        builder.WithComponent<ReplicationServerCoreComponent>();
+        Y51_SE2Online.Engine.KeenOff.AddServerNetworking(ref builder);
+        var world = GameWorldBuilder.CreateBaseGame(ref builder, isServer: true);
+        GameWorldBuilder.BuildGameServer(ref builder);
+        world.ResolvedWorldName = __instance._worldNameProvider.WorldName;
+        var save = __instance._worldToLoad;
+        GameWorldBuilder.AddSaveGameStorage(ref builder, new SaveGameContainerWorldSessionStorageComponent.ObjectBuilder
+        {
+            Container = save?.ContainerId,
+            Backup = save?.BackupId,
+            DetachAfterLoad = save?.DetachFromContainerAfterLoad ?? false
+        });
+        __result = Task.FromResult(builder);
         return false;
-    }
-
-    // Keen's TransitionToGame waits for UI pins and the renderer fence and shows the window, and R2R inlines it into
-    // BuildAndRunDedicatedServerGame, so the whole dedicated load is replaced: same server entity, headless transition.
-    private static bool LoadPrefix(GameAppComponent __instance, WorldLoadArgs args, ref Task __result)
-    {
-        if (!DedicatedRuntime.Headless) return true;
-        __result = LoadDedicatedServer(__instance, args);
-        return false;
-    }
-
-    private static async Task LoadDedicatedServer(GameAppComponent app, WorldLoadArgs args)
-    {
-        await Task.SetLifetime(app.Scene);
-        if (!app._isTransitioning.Set()) throw new InvalidOperationException("A world transition is already running.");
-        try
-        {
-            await app.WaitForSaveToFinish();
-            bool mission = await MissionScreenSessionComponent.IsMissionWorld(args, app);
-            var server = app.Scene.Dynamic();
-            server.WithComponent<Keen.Game2.OutOfProcess.DedicatedServerWorldTickMockComponent>();
-            server.WithComponent<ReplicationServerCoreComponent>();
-            Y51_SE2Online.Engine.KeenOff.AddServerNetworking(ref server);
-            var ob = GameWorldBuilder.CreateBaseGame(ref server, true, app._instanceIndex, mission);
-            GameWorldBuilder.BuildGameServer(ref server);
-            if (args.SaveId.HasValue)
-                ob.WorldContainerToLoad = new WorldSessionComponentObjectBuilder.ContainerLoadData
-                {
-                    WorldContainerToLoad = args.SaveId, ContainerBackupId = args.SaveBackupId,
-                    DetachFromContainerAfterLoad = args.PlayMission == true
-                };
-            if (args.OverrideModList != null) ob.OverrideModList = args.OverrideModList;
-            await Transition(app, server);
-            var world = app.Server().Entity.Get<WorldSessionComponent>();
-            var session = world.OwnedSession;
-            bool content = false;
-            if (args.SaveId.HasValue)
-            {
-                var source = await SaveHelper.TryGetSaveAsync(args.SaveId.Value);
-                content = source.HasValue && source.Value.IsExternal;
-                if (content && args.SaveId.Value.ToString().StartsWith("$Content:", StringComparison.Ordinal))
-                    session.SessionComponents.Get<GameSaveInfoSessionComponent>().UsedDebugMenu = false;
-            }
-            if (args.EnableAutosave.HasValue) session.SessionComponents.Get<SaveSessionComponent>().EnableAutosave = args.EnableAutosave.Value;
-            if (args.OverrideDisplayName != null) await world.SetDisplayName(args.OverrideDisplayName);
-            session.SessionComponents.TryGet<MissionSessionComponent>()?.Configure(args.PlayMission, content);
-        }
-        catch (Exception ex)
-        {
-            app.NotifySessionLoadFinished(ex);
-            throw;
-        }
-        finally { app._isTransitioning.Clear(); }
-    }
-
-    private static async Task Transition(GameAppComponent app, EntityBuilder? server)
-    {
-        await Task.SetLifetime(app.Scene);
-        await app.WaitForSaveToFinish();
-        app.NotifySessionLoadFinished(new System.Threading.Tasks.TaskCanceledException());
-        var data = app.Scene.Single<GameDataLoaderComponent>();
-        if (server.HasValue)
-        {
-            // Pauses single player while a menu or video is open; it needs the UI and renderer.
-            server.Value.Components.RemoveAll(c => c.Type == typeof(AutoPauseWorldComponent));
-            var world = server.Value.OBsOfType<WorldSessionComponentObjectBuilder>().Single();
-            if (world.OverrideModList != null) data.SetRequiredProjects(world.OverrideModList);
-            else if (world.WorldContainerToLoad?.WorldContainerToLoad is { } save)
-                data.SetRequiredProjects(await SaveHelper.TryGetModList(save, app));
-        }
-        if (!data.CurrentProjectsMatchRequired)
-        {
-            app.Scene.UnloadAllScenes();
-            await data.PreloadWorldDataIfNeeded();
-        }
-        app.Scene.UnloadAllScenes();
-        await data.LoadWorldDataIfNeeded();
-        if (server.HasValue)
-            foreach (var component in server.Value.Components)
-                ComponentInfoPostfix(component.Type, RuntimeComponentInfo.For(component.Type));
-        await app.Scene.TransitionToGame(server, null);
     }
 
     private static void AddSteam(EngineBuilder engine, GameApp app)
