@@ -249,6 +249,15 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     public string BindEndpoint => (BindAddress?.Contains(':') == true ? "[" + BindAddress + "]" : BindAddress) + ":" + ListenPort;
     public MpOptions JoinAddressOptions(string address) => Options("join-address:" + ServerEndpoint.Parse(address));
 
+    /// <summary>SE2 4.2 co-op: the game joins this session itself (its invite or join code); SE2 Online rides that connection.</summary>
+    public MpOptions KeenJoinOptions(Keen.VRage.Core.Services.GameSessions.GameSessionID session)
+    {
+        var options = Options("join:wait");
+        options.KeenSession = session;
+        options.KeenAttached = true;
+        return options;
+    }
+
     public MpOptions JoinCodeOptions(string code)
     {
         if (!Keen.VRage.Core.Services.GameSessions.SessionJoinCode.TryParse(code?.Trim(), out var parsed)) throw new ArgumentException("A join code is 8 letters and digits, like ABCD-1234.");

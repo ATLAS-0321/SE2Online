@@ -129,6 +129,7 @@ internal sealed partial class NetSession
 		_o.Description = after.Description.Trim();
 		_o.PublicAddress = after.PublishedAddress;
 		_o.Country = Countries.Normalize(after.Country) ?? "";
+		if ((_o.Password ?? "") != (after.Password ?? "")) KeenCoop.ForgetAdmissions();
 		_o.Password = after.Password ?? "";
 		_o.Pvp = after.Pvp;
 		_o.OfflineRaidProtection = after.OfflineRaidProtection;
@@ -411,7 +412,7 @@ internal sealed partial class NetSession
 		return !_stop;
 	}
 
-	private void RunCore() => RunOwn();
+	private void RunCore() { if (NetMode.Own) RunOwn(); else RunKeen(); }
 
 	private (HostSession? Host, ClientSession? Client) CreateSessions(MpTransport transport, string name, ulong localId)
 	{

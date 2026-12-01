@@ -448,6 +448,7 @@ internal static class MpMenu
         }
         NetMode.Kind = SessionKind.Coop;
         host.SetFriendsCanJoin(true);
+        if (MpPlugin.Controller is { State: OnlineSessionState.Offline } controller) controller.Request(Settings.HostOptions(false), MpClock.NowMs());
         GameLog.Instance.Info("menu: hosting this world for Steam friends with the game's co-op netcode");
         Report("Your world is open to Steam friends. Its join code is on the game's Multiplayer screen.");
     }

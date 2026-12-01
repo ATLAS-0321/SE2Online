@@ -143,11 +143,14 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	{
 		Current = null;
 		OwnNet.ResetHost();
+		KeenCoop.HostingActive = false;
+		KeenCoop.ResetHost();
 	}
 
 	public void Bind(HostSession host)
 	{
 		_host = host;
+		KeenCoop.HostingActive = true;
 	}
 
 	public void SetWorldSession(WorldSessionComponent world) => _worldSession = world;
@@ -155,7 +158,8 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	private Session? ServerSession => _worldSession?.OwnedSession;
 
 	// Own netcode: the accept carries the mod list and missions flag, so they must have been read for this world first.
-	public bool WorldReady => ServerSession is { } session && OwnNet.ServerReady && ReferenceEquals(_readFor, session);
+	// Co-op: the game's own server networking admits the player once SE2 Online's join check passed (KeenCoop).
+	public bool WorldReady => ServerSession is { } session && (NetMode.Own ? OwnNet.ServerReady && ReferenceEquals(_readFor, session) : KeenCoop.ServerComms != null);
 
 	public bool HostMissions => _missions;
 
@@ -250,7 +254,11 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	}
 
 	// The world goes to the player once its game asks for the snapshot (SnapshotRequested), after any mod downloads.
-	public void RequestCapture(PeerId client) => _host?.AcceptKeen(client);
+	public void RequestCapture(PeerId client)
+	{
+		if (!NetMode.Own) KeenCoop.Admit(client.Value);
+		_host?.AcceptKeen(client);
+	}
 
 	// The game user of a player, as SE2 Online registers it (OwnUsers).
 	private Keen.VRage.Core.Services.Data.GameServiceUser UserOf(PeerId peer, string key) => OwnNet.UserFor(peer, key, _host?.HostSteamId ?? 0);
@@ -284,7 +292,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 
 	public void CancelCapture(PeerId client) { }
 
-	public void Rejected(PeerId peer, string why) { }
+	public void Rejected(PeerId peer, string why) { if (!NetMode.Own) KeenCoop.Refuse(peer.Value, why); }
 
 	public void OnOwnMotion(ushort clientId, byte[] inputs) => KeenNetcode.OwnMotion.Offer(clientId, inputs);
 

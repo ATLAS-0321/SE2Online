@@ -228,7 +228,7 @@ internal sealed class ClientWorld
 		if (_pendingJoin is { } join && _preparing == null)
 		{
 			_preparedFor = join;
-			_preparing = PrepareMods(join);
+			_preparing = join is OwnSessionID ? PrepareMods(join) : System.Threading.Tasks.Task.FromResult<(string? Error, List<WorldMod>? Mods)>((null, null));
 		}
 		if (_preparing is { IsCompleted: true } prepared && _preparedFor is { } target && !app.IsTransitioning())
 		{
@@ -242,7 +242,7 @@ internal sealed class ClientWorld
 			{
 				_modsUnread = mods == null;
 				// Without this the client keeps whatever mods the last single-player world loaded.
-				app.GameData()?.SetRequiredProjects(WorkshopMods.ToModList(mods ?? new List<WorldMod>()));
+				if (target is OwnSessionID) app.GameData()?.SetRequiredProjects(WorkshopMods.ToModList(mods ?? new List<WorldMod>()));
 				Joining = true;
 				// Timed from here: a Workshop mod download before it can take minutes.
 				_connectingSinceMs = now;

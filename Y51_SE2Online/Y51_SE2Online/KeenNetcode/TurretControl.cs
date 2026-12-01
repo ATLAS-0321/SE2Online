@@ -23,7 +23,10 @@ internal static class TurretControl
 		harmony.Patch(AccessTools.PropertySetter(typeof(AutomatedTurretBlockDetailModel), nameof(AutomatedTurretBlockDetailModel.IsControlling)),
 			postfix: new HarmonyMethod(typeof(TurretControl), nameof(PanelSetPostfix)));
 		var client = AccessTools.TypeByName("Keen.Game2.Client.WorldObjects.CubeBlocks.Weapons.AutoTargetingClientComponent");
-		harmony.Patch(AccessTools.Method(client, "SetControl"), prefix: new HarmonyMethod(typeof(TurretControl), nameof(SetControlPrefix)));
+		// SE2 4.2 moved direct turret control to the server (AutoTargetingComponent.SetControl, entered through possession);
+		// the client component it guarded has no SetControl any more.
+		if (AccessTools.Method(client, "SetControl") is { } setControl) harmony.Patch(setControl, prefix: new HarmonyMethod(typeof(TurretControl), nameof(SetControlPrefix)));
+		else GameLog.Instance.Info("turrets: the game's client no longer takes turret control itself (SE2 4.2); the panel guard is not needed");
 	}
 
 	// The server's own copy of a player's panel (in a listen host's process) is that player's request, not the host's.

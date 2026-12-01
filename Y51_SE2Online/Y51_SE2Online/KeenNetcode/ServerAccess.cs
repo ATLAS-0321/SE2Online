@@ -241,6 +241,7 @@ internal static partial class ServerAccess
 	internal static ulong SteamOfCaller(HostSession host, Keen.VRage.Multiplayer.ClientId client)
 	{
 		if (client.Id == 1) return host.SteamOfClient(SyncProtocol.HostClientId);
+		if (!NetMode.Own) return KeenCoop.SteamOfClient(client);
 		return Engine.Y51Replication.ServerOf(client) is { } connection ? Y51_SE2Online.Net.PeerAlias.SteamOf(connection.Peer.Value) : 0;
 	}
 

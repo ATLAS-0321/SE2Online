@@ -185,6 +185,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("world saves survive a reference to an unsaved entity", () => KeenNetcode.SaveGuard.Install(_harmony));
 		Optional("log noise: repeated not-serializable notes", () => KeenNetcode.LogNoise.Install(_harmony));
 		Optional("SE2 Online replication engine", () => Engine.Y51Replication.Install(_harmony));
+		Optional("co-op on the game's own connection", () => KeenCoop.Install(_harmony, GameLog.Instance));
 		Optional("death ragdolls on joined games", () => Engine.ClientRagdolls.Install(_harmony));
 		Optional("corpses follow the server", () => Engine.CorpseMotion.Install(_harmony));
 		Optional("server sync properties reach players", () => Engine.SyncProperties.Install(_harmony));
@@ -331,6 +332,20 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		}
 	}
 
+	private static object? _coopHosted;
+
+	// SE2 4.2 hosts every world a player loads (a hidden Steam session players join by invite or join code), so SE2 Online
+	// hosts it too, once per world: the join check, admin, chat and the rest then cover every co-op player.
+	private static void CoopHostTick(Keen.Game2.GameAppComponent app)
+	{
+		if (NetMode.Own || Controller is not { State: OnlineSessionState.Offline } controller || MpMenu.Settings == null) return;
+		if (app.ServerSession() is not { } server || app.ClientSession() == null || HostWorld.Current?.WorldLoaded != true || app.IsTransitioning()) return;
+		if (ReferenceEquals(_coopHosted, server)) return;
+		_coopHosted = server;
+		GameLog.Instance.Info("session: hosting this co-op world with SE2 Online on the game's own connection");
+		controller.Request(MpMenu.Settings.HostOptions(false), MpClock.NowMs());
+	}
+
 	public static void Tick(Keen.Game2.GameAppComponent app)
 	{
 		App = app;
@@ -353,6 +368,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 #endif
 		Instance?.AutoJoin(app);
 		Y51_SE2Online.Steam.SteamJoins.Tick();
+		CoopHostTick(app);
 		RunParkedJoin();
 #if !PULSAR
 		if (_steamReady) UiShots.Tick(app);
@@ -436,9 +452,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	// downloads the host's mods, which the game's own join never does, and its join session must exist for the host to admit us.
 	private static bool KeenJoinPrefix(Keen.VRage.Core.Services.GameSessions.GameSessionID sessionID, ref Keen.VRage.Library.Threading.Task __result)
 	{
-		if (ClientWorld.Joining || _passKeenJoin || Instance == null || Controller == null) return true;
-		// A Steam invite or join code joins the host with the game's own co-op netcode (NetMode); an address stays SE2 Online's.
-		if (sessionID is not Keen.VRage.Core.Services.GameSessions.GameSessionIPEndpoint && !Controller.Busy) { LeaveForCoop(sessionID); return true; }
+		if (ClientWorld.Joining || Instance == null || Controller == null) return true;
 		// While a session change is under way the game's own join used to run unwatched, and its end (refused, failed) went
 		// to the game's crash monitor; it waits for the change to finish and goes through SE2 Online like any other.
 		if (Controller.Busy)
@@ -460,23 +474,15 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	}
 	private static Keen.VRage.Core.Services.GameSessions.GameSessionID? _parkedJoin;
 
-	private static bool _passKeenJoin;
-
-	private static void LeaveForCoop(Keen.VRage.Core.Services.GameSessions.GameSessionID sessionID)
-	{
-		NetMode.Kind = SessionKind.Coop;
-		GameLog.Instance.Info($"session: joining {sessionID} with the game's own co-op netcode");
-		NetSession.Current?.Stop("joining a co-op game");
-	}
 
 	private static void RequestKeenJoin(Keen.VRage.Core.Services.GameSessions.GameSessionID sessionID)
 	{
 		if (sessionID is not Keen.VRage.Core.Services.GameSessions.GameSessionIPEndpoint { IPEndpoint: { } address })
 		{
-			LeaveForCoop(sessionID);
-			_passKeenJoin = true;
-			try { _ = App.LoadNetworkClientAsync(sessionID); }
-			finally { _passKeenJoin = false; }
+			// A Steam invite or join code: the game's own co-op netcode joins (NetMode), SE2 Online's session rides it.
+			NetMode.Kind = SessionKind.Coop;
+			GameLog.Instance.Info($"session: joining {sessionID} with the game's own co-op netcode");
+			Controller!.Request(MpMenu.Settings.KeenJoinOptions(sessionID), MpClock.NowMs());
 			return;
 		}
 		GameLog.Instance.Info($"session: the game asked to join {sessionID}; SE2 Online joins {address}");
