@@ -82,7 +82,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	}
 
 	public long FramesOut, FramesIn, BytesOut, BytesIn, UnitsIn, UnitsFailed, SignalsOut, SignalsIn, DataOut, DataIn, SampledOut, SampledIn, StaleSampled, StoriesOut, StoriesIn, Dropped;
-	private bool _disposed;
+	private volatile bool _disposed;
 
 	public bool Disposed => _disposed;
 
@@ -110,6 +110,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	public virtual void Dispose()
 	{
 		_disposed = true;
+		while (_outbound.TryDequeue(out _)) { }
 		foreach (var tcs in _storiesInFlight.Values) tcs.Dispose();
 		_storiesInFlight.Clear();
 		_storyTypes.Clear();
@@ -253,7 +254,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 			rate = MotionRelevance.IntervalFrames(_observer, in at.Position) > 1 ? DataRates.FarMs : 0;
 		// The player's own character and ship are simulated on their game as well, so its copy can drift from what it was
 		// last sent: every value the server has for them goes, as on Keen's transport.
-		_lane.Set(id, key, BytesOf(in data), sampled: false, MpClock.NowMs(), rate, exact: own);
+		_lane.Set(id, key, MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in data)), sampled: false, MpClock.NowMs(), rate, exact: own);
 		DataOut++;
 	}
 
@@ -270,7 +271,6 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		if (_disposed) { Dropped++; return; }
 		if (!ReplicatedDataValidator.IsSerializable(typeof(T)) || IdOf(entity) is not uint id) { Dropped++; return; }
 		ushort key = KeyOf(typeof(T));
-		byte[] bytes = BytesOf(in data);
 		SampledOut++;
 		if (typeof(T) == typeof(Keen.VRage.Game.Multiplayer.EntityMotionState) && Host.IsServer)
 		{
@@ -284,7 +284,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 				if (interval > 1 && _motionSentAt.TryGetValue(id, out long sentAt) && _dispatches - sentAt < interval)
 				{
 					// The newest value goes when this entity's interval is up, even if nothing newer comes.
-					_motionHeld[id] = (sentAt + interval, key, bytes);
+					_motionHeld[id] = (sentAt + interval, key, motion);
 					MotionThinned++;
 					return;
 				}
@@ -297,9 +297,14 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 				_motionSentAt.Remove(id);
 			}
 		}
+		ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in data));
 		if (mode == SendMode.Unreliable)
 		{
-			_unreliable[(id, key)] = (id, key, bytes);
+			var uKey = (id, key);
+			if (_unreliable.TryGetValue(uKey, out var existing) && existing.Bytes.Length == bytes.Length)
+				bytes.CopyTo(existing.Bytes);
+			else
+				_unreliable[uKey] = (id, key, bytes.ToArray());
 			return;
 		}
 		// A reliable value (the body came to rest, a teleport) supersedes any unreliable one still pending.
@@ -349,15 +354,15 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		BeforeDispatch();
 		if (_motionHeld.Count > 0)
 		{
-			List<uint>? due = null;
+			_dueMotion.Clear();
 			foreach (var (id, held) in _motionHeld)
 				if (_dispatches >= held.Due)
 				{
-					_unreliable[(id, held.Key)] = (id, held.Key, held.Bytes);
+					_unreliable[(id, held.Key)] = (id, held.Key, BytesOf(in held.Motion));
 					_motionSentAt[id] = _dispatches;
-					(due ??= new()).Add(id);
+					_dueMotion.Add(id);
 				}
-			if (due != null) foreach (uint id in due) _motionHeld.Remove(id);
+			foreach (uint id in _dueMotion) _motionHeld.Remove(id);
 		}
 		long stamp = ++_sampledStamp, reliableStamp = ++_sampledStamp;
 		var w = new EngineWire.Writer(UpstreamKind);
@@ -407,33 +412,97 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		}
 		foreach (byte[] desync in _desyncOut) w.Archive(EngineWire.Unit.Desync, desync);
 		_desyncOut.Clear();
+		EngineWire.Writer frameWriter = null;
+		uint frameSeq = 0;
 		if (!w.IsEmpty)
 		{
-			byte[] frame = _deflater != null ? _deflater.Pack(w.Finish(_nextSeq++, compress: false)) : w.Finish(_nextSeq++);
+			frameWriter = w;
+			frameSeq = _nextSeq++;
 			FramesOut++;
-			BytesOut += frame.Length;
-			FrameBytesOut += frame.Length;
-			Send(frame, state: false);
 		}
+		List<(uint, ushort, byte[])>? stateEntries = null;
 		if (_unreliable.Count > 0)
 		{
-			var entries = new List<(uint, ushort, byte[])>(_unreliable.Values);
+			stateEntries = new List<(uint, ushort, byte[])>(_unreliable.Values);
 			_unreliable.Clear();
-			foreach (var e in entries)
+			foreach (var e in stateEntries)
 			{
 				EngineCoverage.Note("sampled", _keyNames[e.Item2], Out, 8 + e.Item3.Length);
 				if (Host.IsServer) CollectionsMarshal.GetValueRefOrAddDefault(_motionPerEntity, e.Item1, out _)++;
 			}
-			foreach (byte[] message in EngineWire.EncodeState(stamp, entries, SyncProtocol.StateMessageBytes))
-			{
-				BytesOut += message.Length;
-				StateBytesOut += message.Length;
-				Send(message, state: true);
-			}
 		}
+		if (frameWriter != null || stateEntries != null)
+			EnqueueOutbound(new OutboundWork(frameWriter, frameSeq, stamp, stateEntries));
 		if (unsent != null) EndUnsentWaits(unsent);
 		AfterDispatch();
 		EngineCoverage.MaybeWrite();
+	}
+
+	private readonly record struct OutboundWork(EngineWire.Writer Frame, uint Seq, long Stamp, List<(uint NetId, ushort Key, byte[] Bytes)>? State);
+
+	// Per-peer FIFO queue drained by a single ThreadPool worker at a time: keeps Deflate compression off the simulation
+	// thread and scales across cores with multiple players while preserving strict _nextSeq / StreamDeflater ordering.
+	private readonly ConcurrentQueue<OutboundWork> _outbound = new();
+	private int _outboundActive;
+
+	private void EnqueueOutbound(in OutboundWork work)
+	{
+		if (_disposed) return;
+		_outbound.Enqueue(work);
+		if (_disposed)
+		{
+			while (_outbound.TryDequeue(out _)) { }
+			return;
+		}
+		if (System.Threading.Interlocked.CompareExchange(ref _outboundActive, 1, 0) == 0)
+			System.Threading.ThreadPool.UnsafeQueueUserWorkItem(static state => ((Y51PeerTransport)state!).DrainOutbound(), this);
+	}
+
+	private void DrainOutbound()
+	{
+		while (true)
+		{
+			try
+			{
+				while (!_disposed && _outbound.TryDequeue(out var work))
+					ProcessOutbound(in work);
+			}
+			catch (Exception ex) when (ex.CanHandle())
+			{
+				GameLog.Instance.WarnOnce("engine-outbound-" + Name, $"engine {Name}: outbound compression failed ({ex.GetType().Name}: {ex.Message})");
+			}
+			if (_disposed)
+			{
+				while (_outbound.TryDequeue(out _)) { }
+				System.Threading.Volatile.Write(ref _outboundActive, 0);
+				return;
+			}
+			System.Threading.Interlocked.Exchange(ref _outboundActive, 0);
+			if (_outbound.IsEmpty || System.Threading.Interlocked.CompareExchange(ref _outboundActive, 1, 0) != 0)
+				return;
+		}
+	}
+
+	private void ProcessOutbound(in OutboundWork work)
+	{
+		if (work.Frame != null)
+		{
+			byte[] frame = _deflater != null ? _deflater.Pack(work.Frame.Finish(work.Seq, compress: false)) : work.Frame.Finish(work.Seq);
+			if (_disposed) return;
+			System.Threading.Interlocked.Add(ref BytesOut, frame.Length);
+			System.Threading.Interlocked.Add(ref FrameBytesOut, frame.Length);
+			Send(frame, state: false);
+		}
+		if (work.State != null)
+		{
+			foreach (byte[] message in EngineWire.EncodeState(work.Stamp, work.State, SyncProtocol.StateMessageBytes))
+			{
+				if (_disposed) return;
+				System.Threading.Interlocked.Add(ref BytesOut, message.Length);
+				System.Threading.Interlocked.Add(ref StateBytesOut, message.Length);
+				Send(message, state: true);
+			}
+		}
 	}
 
 	// A story goes in a unit of its own, headed by its id: the other side answers it even if it cannot read it.
@@ -1098,7 +1167,8 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 
 	private long _dispatches;
 	private readonly Dictionary<uint, long> _motionSentAt = new();
-	private readonly Dictionary<uint, (long Due, ushort Key, byte[] Bytes)> _motionHeld = new();
+	private readonly Dictionary<uint, (long Due, ushort Key, Keen.VRage.Game.Multiplayer.EntityMotionState Motion)> _motionHeld = new();
+	private readonly List<uint> _dueMotion = new();
 	public long MotionThinned, FrameBytesOut, StateBytesOut;
 	private readonly Dictionary<uint, int> _motionPerEntity = new();
 	private readonly Dictionary<uint, Keen.VRage.Library.Mathematics.Vector3D> _motionPos = new();
@@ -1158,7 +1228,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		return _ownCharacters.Contains(entity) || _ownRoots.Count > 0 && _ownRoots.Contains(Keen.VRage.Core.Game.Data.ParentDataFunctions.GetTopLevelParent(entity));
 	}
 
-	public string DescribeLane() => $"shared signal archives {SharedArchives} used {SharedUses} times; wire: frames {FrameBytesOut / 1024} KiB, state {StateBytesOut / 1024} KiB; data coalesced {_lane.Coalesced}, unchanged skipped {_lane.Unchanged}, rate-deferred {_lane.Deferred}, motion thinned {MotionThinned}, repeated signals skipped {_signalDedupe.Skipped}, own-body changes {OwnChanges}, sync properties refreshed {PropertiesRefreshed}, signals held for entities being built {SignalsParked} (applied {ParkedSignalsApplied}), motion restarts {MotionRestarts}";
+	public string DescribeLane() => $"shared signal archives {SharedArchives} used {SharedUses} times; wire: frames {System.Threading.Interlocked.Read(ref FrameBytesOut) / 1024} KiB, state {System.Threading.Interlocked.Read(ref StateBytesOut) / 1024} KiB; data coalesced {_lane.Coalesced}, unchanged skipped {_lane.Unchanged}, rate-deferred {_lane.Deferred}, motion thinned {MotionThinned}, repeated signals skipped {_signalDedupe.Skipped}, own-body changes {OwnChanges}, sync properties refreshed {PropertiesRefreshed}, signals held for entities being built {SignalsParked} (applied {ParkedSignalsApplied}), motion restarts {MotionRestarts}";
 
 	private void NoteMotion(long serverTicks)
 	{
@@ -1303,5 +1373,5 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	/// <summary>A moved story rebuilt on this side and bound to its narrator (the server also fills in the request's caller).</summary>
 	protected virtual IAsyncStateMachine RestoreStory(ClientId sender, StoryId storyId, OwnStoryMove move) => OwnStories.Restore(move, storyId, Host.Replication, Host.IsServer);
 
-	public string Describe() => $"{Name}: frames out {FramesOut} in {FramesIn} ({MpLogExtensions.Bytes(BytesOut)} / {MpLogExtensions.Bytes(BytesIn)}), signals {SignalsOut}/{SignalsIn}, data {DataOut}/{DataIn}, sampled {SampledOut}/{SampledIn} ({StaleSampled} stale), stories {StoriesOut}/{StoriesIn}, units failed {UnitsFailed}, stories unreadable {StoriesLost}, dropped {Dropped}, waiting for frame #{_frames.NextExpected} ({_frames.Buffered} early)";
+	public string Describe() => $"{Name}: frames out {FramesOut} in {FramesIn} ({MpLogExtensions.Bytes(System.Threading.Interlocked.Read(ref BytesOut))} / {MpLogExtensions.Bytes(BytesIn)}), signals {SignalsOut}/{SignalsIn}, data {DataOut}/{DataIn}, sampled {SampledOut}/{SampledIn} ({StaleSampled} stale), stories {StoriesOut}/{StoriesIn}, units failed {UnitsFailed}, stories unreadable {StoriesLost}, dropped {Dropped}, waiting for frame #{_frames.NextExpected} ({_frames.Buffered} early)";
 }
