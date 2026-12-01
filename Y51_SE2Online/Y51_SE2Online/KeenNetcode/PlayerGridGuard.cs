@@ -1,8 +1,10 @@
 #nullable enable
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using HarmonyLib;
 using Keen.Game2.Simulation.GameSystems.Encounters;
 using Keen.Game2.Simulation.GameSystems.Ownership;
@@ -33,7 +35,30 @@ internal static class PlayerGridGuard
 	private static readonly Dictionary<Entity, IDisposable> Pins = new(ReferenceEqualityComparer.Instance);
 	// Grids that just became a player's (or that the game just tried to remove): taken out of the trackers on the next server tick.
 	private static readonly HashSet<Entity> Pending = new(ReferenceEqualityComparer.Instance);
+	private static int _pendingCount;
 	private static long _sweepMs;
+
+	private static readonly FieldInfo PlanetEntitiesField = AccessTools.Field(typeof(Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent), "_entities");
+	private static readonly FieldInfo ContractsField = AccessTools.Field(typeof(ContractSessionComponent), "_contracts");
+	private static readonly ConcurrentDictionary<Type, FieldInfo?> SpawnedFields = new();
+	private static readonly ConcurrentDictionary<Type, FieldInfo?> StateFields = new();
+
+	// Reusable server-thread buffers to keep the 60 Hz pending check and 30 s sweep allocation-free.
+	private static readonly List<Entity> PendingBuf = new(), GroupBuf = new(), RemoveBuf = new(), GonePins = new(), StuckBuf = new();
+	private static readonly HashSet<Entity> Seen = new(ReferenceEqualityComparer.Instance),
+		Keep = new(ReferenceEqualityComparer.Instance),
+		GroupDedup = new(ReferenceEqualityComparer.Instance),
+		FreshGrids = new(ReferenceEqualityComparer.Instance),
+		FreshLogged = new(ReferenceEqualityComparer.Instance),
+		PendingTargets = new(ReferenceEqualityComparer.Instance);
+
+	private static void EnqueuePending(Entity entity)
+	{
+		lock (Pending)
+		{
+			if (Pending.Add(entity)) System.Threading.Volatile.Write(ref _pendingCount, Pending.Count);
+		}
+	}
 
 	public static void Install(Harmony harmony)
 	{
@@ -76,7 +101,7 @@ internal static class PlayerGridGuard
 		if (_automatic > 1 || !On || MpPlugin.App?.ServerSession is not { } session) return;
 		// A despawn state machine: only where it starts (the space despawn also at state 0); its later steps run in the
 		// game's parallel sections, after the list it saves was taken.
-		if (__originalMethod.Name == "MoveNext" && __instance != null && AccessTools.Field(__instance.GetType(), "<>1__state")?.GetValue(__instance) is int state
+		if (__originalMethod.Name == "MoveNext" && __instance != null && StateFields.GetOrAdd(__instance.GetType(), static t => AccessTools.Field(t, "<>1__state"))?.GetValue(__instance) is int state
 			&& !(state == -1 || (state == 0 && __instance.GetType().DeclaringType?.Name == "ProceduralSpaceContract"))) return;
 		try { PurgeContracts(session); }
 		catch (Exception ex) { GameLog.Instance.WarnOnce("player-grid-purge", "cleanup: could not take player grids out of a contract before it was saved: " + ex.Message); }
@@ -88,15 +113,20 @@ internal static class PlayerGridGuard
 		var drop = new List<Entity>();
 		void Scan(ICollection<Entity> tracked)
 		{
+			if (tracked.Count == 0) return;
 			drop.Clear();
 			foreach (var e in tracked) if (e != null && e.Scene != null && e.TryGet<CubeGridComponent>() != null && IsPlayerGroup(e)) drop.Add(e);
-			foreach (var e in drop) { tracked.Remove(e); e.Data.TryRemove<Keen.VRage.Core.Game.GameSystems.ProceduralGeneration.ProcedurallyGeneratedTag>(); lock (Pending) Pending.Add(e); }
+			foreach (var e in drop) { tracked.Remove(e); e.Data.TryRemove<Keen.VRage.Core.Game.GameSystems.ProceduralGeneration.ProcedurallyGeneratedTag>(); EnqueuePending(e); }
 		}
 		if (session.SessionComponents.TryGet<Keen.Game2.Simulation.GameSystems.Encounters.SpaceEncounters.SpaceContractsManagerSessionComponent>() is { } space)
 			foreach (var contract in space.Contracts.Values) Scan(contract.Entities);
-		foreach (var planet in session.GetEntitiesOfType<Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent>())
-			if (AccessTools.Field(typeof(Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent), "_entities")?.GetValue(planet.Get<Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent>()) is IDictionary lists)
-				foreach (var list in lists.Values.OfType<ICollection<Entity>>().ToList()) Scan(list);
+		if (PlanetEntitiesField != null)
+		{
+			foreach (var planet in session.GetEntitiesOfType<Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent>())
+				if (PlanetEntitiesField.GetValue(planet.Get<Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent>()) is IDictionary lists)
+					foreach (var val in lists.Values)
+						if (val is ICollection<Entity> list) Scan(list);
+		}
 	}
 
 	// A world area saves its grids, then deletes them: a player group never goes into the save, and is no longer managed.
@@ -112,14 +142,14 @@ internal static class PlayerGridGuard
 				if (e == null || e.TryGet<CubeGridComponent>() == null || !IsPlayerGroup(e)) continue;
 				list.RemoveAt(i);
 				areas?.TryUnmanage(e);
-				lock (Pending) Pending.Add(e);
+				EnqueuePending(e);
 			}
 		}
 		catch (Exception ex) { GameLog.Instance.WarnOnce("player-grid-area", "cleanup: could not keep player grids out of a world area save: " + ex.Message); }
 	}
 
 	/// <summary>A grid changed owner (the game's own ownership signal, any path): checked on the next server tick.</summary>
-	public static void Queue(Entity grid) { if (grid != null) lock (Pending) Pending.Add(grid); }
+	public static void Queue(Entity grid) { if (grid != null) EnqueuePending(grid); }
 
 	// Every game path that removes grids on its own (decompiled 4.0.0.3165): trash removal, encounters, contracts, streaming.
 	private static IEnumerable<(string, System.Reflection.MethodBase?)> AutomaticRemovals()
@@ -192,7 +222,7 @@ internal static class PlayerGridGuard
 			GameLog.Instance.Info($"cleanup: kept player grid '{Name(entity)}' (owner identity {TeamPermissions_OwnerOf(entity)}) at {at.X:0}, {at.Y:0}, {at.Z:0}: the game tried to remove it automatically");
 			AuditLog.Write("cleanup", "game", "kept player grid", $"'{Name(entity)}' owner {TeamPermissions_OwnerOf(entity)} at {at.X:0},{at.Y:0},{at.Z:0}");
 			// Not here: the game may be walking the very tracker this grid would be taken out of (a contract's list).
-			lock (Pending) Pending.Add(entity);
+			EnqueuePending(entity);
 			return false;
 		}
 		catch (Exception ex)
@@ -205,7 +235,7 @@ internal static class PlayerGridGuard
 	private static void TransferPostfix(IdentityId newOwner, Entity target, bool __result)
 	{
 		if (!__result || !On || !PlayerIdentities.IsHuman((long)newOwner) || target?.TryGet<CubeGridComponent>() == null) return;
-		lock (Pending) Pending.Add(target);
+		EnqueuePending(target);
 	}
 
 	private static long TeamPermissions_OwnerOf(Entity e) => Y51_SE2Online.SyncEngine.TeamPermissions.OwnerOf(e);
@@ -215,11 +245,41 @@ internal static class PlayerGridGuard
 		try { return SocialState.Clean(grid.Get<CubeGridComponent>().DisplayName.EvaluateText(), 64); } catch (Exception) { return "grid"; }
 	}
 
+	internal static void FillGroup(Entity grid, List<Entity> dest, HashSet<Entity> dedup)
+	{
+		dest.Clear();
+		dedup.Clear();
+		if (dedup.Add(grid)) dest.Add(grid);
+		foreach (var e in grid.Get<CubeGridComponent>().GridGraphHandler.GetAllConnectedEntities(grid))
+			if (e.TryGet<CubeGridComponent>() != null && dedup.Add(e)) dest.Add(e);
+	}
+
 	/// <summary>The grid and every grid connected to it (rotors, pistons, connectors, merge blocks).</summary>
 	internal static List<Entity> Group(Entity grid)
-		=> grid.Get<CubeGridComponent>().GridGraphHandler.GetAllConnectedEntities(grid).Where(e => e.TryGet<CubeGridComponent>() != null).Append(grid).Distinct().ToList();
+	{
+		var list = new List<Entity>(1) { grid };
+		HashSet<Entity>? dedup = null;
+		foreach (var e in grid.Get<CubeGridComponent>().GridGraphHandler.GetAllConnectedEntities(grid))
+		{
+			if (ReferenceEquals(e, grid) || e.TryGet<CubeGridComponent>() == null) continue;
+			if (dedup == null)
+			{
+				dedup = new HashSet<Entity>(ReferenceEqualityComparer.Instance) { grid, e };
+				list.Add(e);
+			}
+			else if (dedup.Add(e)) list.Add(e);
+		}
+		return list;
+	}
 
-	internal static bool IsPlayerGroup(Entity grid) => Group(grid).Any(g => PlayerIdentities.IsHuman(TeamPermissions_OwnerOf(g)));
+	internal static bool IsPlayerGroup(Entity grid)
+	{
+		if (PlayerIdentities.IsHuman(TeamPermissions_OwnerOf(grid))) return true;
+		foreach (var e in grid.Get<CubeGridComponent>().GridGraphHandler.GetAllConnectedEntities(grid))
+			if (!ReferenceEquals(e, grid) && e.TryGet<CubeGridComponent>() != null && PlayerIdentities.IsHuman(TeamPermissions_OwnerOf(e)))
+				return true;
+		return false;
+	}
 
 	private static WeakReference<Session>? _session;
 
@@ -231,35 +291,88 @@ internal static class PlayerGridGuard
 		{
 			_session = new WeakReference<Session>(session);
 			Pins.Clear();
-			lock (Pending) Pending.Clear();
+			lock (Pending)
+			{
+				Pending.Clear();
+				System.Threading.Volatile.Write(ref _pendingCount, 0);
+			}
 		}
-		List<Entity> pending;
-		lock (Pending) { pending = Pending.ToList(); Pending.Clear(); }
-		foreach (var grid in pending)
+		if (System.Threading.Volatile.Read(ref _pendingCount) != 0)
 		{
-			try { if (grid.Scene != null && grid.TryGet<CubeGridComponent>() != null && IsPlayerGroup(grid)) Detach(session, Group(grid)); }
-			catch (Exception ex) { GameLog.Instance.WarnOnce("player-grid-detach", "cleanup: could not take a player's grid out of the game's trackers: " + ex.Message); }
+			PendingBuf.Clear();
+			lock (Pending)
+			{
+				if (Pending.Count > 0)
+				{
+					PendingBuf.AddRange(Pending);
+					Pending.Clear();
+					System.Threading.Volatile.Write(ref _pendingCount, 0);
+				}
+			}
+			if (PendingBuf.Count > 0)
+			{
+				PendingTargets.Clear();
+				for (int i = 0; i < PendingBuf.Count; i++)
+				{
+					var grid = PendingBuf[i];
+					try
+					{
+						if (grid.Scene == null || grid.TryGet<CubeGridComponent>() == null || PendingTargets.Contains(grid)) continue;
+						FillGroup(grid, GroupBuf, GroupDedup);
+						bool player = false;
+						for (int j = 0; j < GroupBuf.Count; j++)
+							if (PlayerIdentities.IsHuman(TeamPermissions_OwnerOf(GroupBuf[j]))) { player = true; break; }
+						if (!player) continue;
+						for (int j = 0; j < GroupBuf.Count; j++) PendingTargets.Add(GroupBuf[j]);
+					}
+					catch (Exception ex) { GameLog.Instance.WarnOnce("player-grid-detach", "cleanup: could not take a player's grid out of the game's trackers: " + ex.Message); }
+				}
+				if (PendingTargets.Count > 0)
+				{
+					try { DetachBatch(session, PendingTargets); }
+					catch (Exception ex) { GameLog.Instance.WarnOnce("player-grid-detach", "cleanup: could not take a player's grid out of the game's trackers: " + ex.Message); }
+				}
+				PendingBuf.Clear();
+				PendingTargets.Clear();
+				GroupBuf.Clear();
+				GroupDedup.Clear();
+			}
 		}
 		long now = MpClock.NowMs();
 		if (!force && now - _sweepMs < 30_000) return;
 		_sweepMs = now;
 		ReportStuckCloses(session);
-		var seen = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
-		var keep = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+		Seen.Clear();
+		Keep.Clear();
 		foreach (var grid in session.GetEntitiesOfType<CubeGridComponent>())
 		{
-			if (grid.Scene == null || seen.Contains(grid)) continue;
-			var group = Group(grid);
-			foreach (var g in group) seen.Add(g);
-			if (!group.Any(g => PlayerIdentities.IsHuman(TeamPermissions_OwnerOf(g)))) continue;
-			foreach (var g in group) keep.Add(g);
-			Detach(session, group);
+			if (grid.Scene == null || Seen.Contains(grid)) continue;
+			FillGroup(grid, GroupBuf, GroupDedup);
+			bool player = false;
+			for (int i = 0; i < GroupBuf.Count; i++)
+			{
+				var g = GroupBuf[i];
+				Seen.Add(g);
+				if (!player && PlayerIdentities.IsHuman(TeamPermissions_OwnerOf(g))) player = true;
+			}
+			if (!player) continue;
+			for (int i = 0; i < GroupBuf.Count; i++) Keep.Add(GroupBuf[i]);
 		}
-		foreach (var gone in Pins.Keys.Where(e => !keep.Contains(e)).ToList())
+		if (Keep.Count > 0) DetachBatch(session, Keep);
+		GonePins.Clear();
+		foreach (var entity in Pins.Keys)
+			if (!Keep.Contains(entity)) GonePins.Add(entity);
+		for (int i = 0; i < GonePins.Count; i++)
 		{
+			var gone = GonePins[i];
 			try { Pins[gone].Dispose(); } catch (Exception) { }
 			Pins.Remove(gone);
 		}
+		GonePins.Clear();
+		Seen.Clear();
+		Keep.Clear();
+		GroupBuf.Clear();
+		GroupDedup.Clear();
 	}
 
 	private static long _doubleCloses;
@@ -269,43 +382,90 @@ internal static class PlayerGridGuard
 	private static void ReportStuckCloses(Session session)
 	{
 		var closing = Y51_SE2Online.SyncEngine.EngineCodec.ClosingEntities(session);
-		var stuck = closing == null ? new List<Entity>() : closing.Where(_closingLastSweep.Contains).ToList();
+		StuckBuf.Clear();
+		if (closing != null)
+		{
+			foreach (var e in closing)
+				if (_closingLastSweep.Contains(e)) StuckBuf.Add(e);
+		}
 		long doubles = System.Threading.Interlocked.Exchange(ref _doubleCloses, 0);
-		if (stuck.Count > 0 || doubles > 0)
-			GameLog.Instance.Warn($"cleanup: {stuck.Count} entities stuck in the game's close queue for 30 s+{(stuck.Count > 0 ? " (first: " + Y51_SE2Online.SyncEngine.EngineCodec.Describe(stuck[0]) + ")" : "")}; {doubles} repeat closes of already-closed entities skipped");
+		if (StuckBuf.Count > 0 || doubles > 0)
+			GameLog.Instance.Warn($"cleanup: {StuckBuf.Count} entities stuck in the game's close queue for 30 s+{(StuckBuf.Count > 0 ? " (first: " + Y51_SE2Online.SyncEngine.EngineCodec.Describe(StuckBuf[0]) + ")" : "")}; {doubles} repeat closes of already-closed entities skipped");
+		StuckBuf.Clear();
 		_closingLastSweep.Clear();
 		if (closing != null) _closingLastSweep.UnionWith(closing);
 	}
 
-	private static void Detach(Session session, List<Entity> group)
+	private static void DetachFrom(ICollection<Entity> tracked, HashSet<Entity> targets, List<Entity> removeBuf, HashSet<Entity> fresh)
 	{
-		bool fresh = false;
-		foreach (var spawner in session.GetEntitiesOfType<EncounterSpawnerComponent>())
+		if (tracked.Count == 0) return;
+		if (tracked is IList<Entity> list)
 		{
-			var tracked = spawner.Get<EncounterSpawnerComponent>().SpawnedEntities;
-			foreach (var g in group) fresh |= tracked.Remove(g);
+			for (int i = list.Count - 1; i >= 0; i--)
+			{
+				var e = list[i];
+				if (e != null && targets.Contains(e))
+				{
+					list.RemoveAt(i);
+					fresh.Add(e);
+				}
+			}
+			return;
 		}
+		removeBuf.Clear();
+		foreach (var e in tracked)
+			if (e != null && targets.Contains(e)) removeBuf.Add(e);
+		for (int i = 0; i < removeBuf.Count; i++)
+		{
+			var e = removeBuf[i];
+			if (tracked.Remove(e)) fresh.Add(e);
+		}
+	}
+
+	// Single O(N_trackers + N_targets) pass across every encounter/contract tracker, instead of rescanning all trackers once per player grid group.
+	private static void DetachBatch(Session session, HashSet<Entity> targets)
+	{
+		FreshGrids.Clear();
+		foreach (var spawner in session.GetEntitiesOfType<EncounterSpawnerComponent>())
+			DetachFrom(spawner.Get<EncounterSpawnerComponent>().SpawnedEntities, targets, RemoveBuf, FreshGrids);
 		if (session.SessionComponents.TryGet<Keen.Game2.Simulation.GameSystems.Encounters.SpaceEncounters.SpaceContractsManagerSessionComponent>() is { } space)
 			foreach (var contract in space.Contracts.Values)
-				foreach (var g in group) fresh |= contract.Entities.Remove(g);
-		foreach (var planet in session.GetEntitiesOfType<Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent>())
-			if (AccessTools.Field(typeof(Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent), "_entities")?.GetValue(planet.Get<Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent>()) is IDictionary lists)
-				foreach (var list in lists.Values.OfType<ICollection<Entity>>())
-					foreach (var g in group) fresh |= list.Remove(g);
-		if (session.SessionComponents.TryGet<ContractSessionComponent>() is { } contracts && AccessTools.Field(typeof(ContractSessionComponent), "_contracts")?.GetValue(contracts) is IDictionary local)
+				DetachFrom(contract.Entities, targets, RemoveBuf, FreshGrids);
+		if (PlanetEntitiesField != null)
+		{
+			foreach (var planet in session.GetEntitiesOfType<Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent>())
+				if (PlanetEntitiesField.GetValue(planet.Get<Keen.Game2.Simulation.GameSystems.Encounters.PlanetEncounters.ContractPlanetEnvironmentModuleComponent>()) is IDictionary lists)
+					foreach (var value in lists.Values)
+						if (value is ICollection<Entity> list) DetachFrom(list, targets, RemoveBuf, FreshGrids);
+		}
+		if (ContractsField != null && session.SessionComponents.TryGet<ContractSessionComponent>() is { } contracts && ContractsField.GetValue(contracts) is IDictionary local)
+		{
 			foreach (var contract in local.Values)
-				if (contract != null && AccessTools.Field(contract.GetType(), "Spawned")?.GetValue(contract) is ICollection<Entity> spawned)
-					foreach (var g in group) fresh |= spawned.Remove(g);
+				if (contract != null && SpawnedFields.GetOrAdd(contract.GetType(), static t => AccessTools.Field(t, "Spawned"))?.GetValue(contract) is ICollection<Entity> spawned)
+					DetachFrom(spawned, targets, RemoveBuf, FreshGrids);
+		}
 		var areas = session.SessionComponents.TryGet<Keen.VRage.Core.Game.GameSystems.ManagedWorldAreas.ManagedWorldAreaSessionComponent>();
 		IGridPinning? pinning = session.SessionComponents.TryGet<GridPCUTrashRemovalSessionComponent>();
-		foreach (var g in group)
+		foreach (var g in targets)
 		{
-			if (areas != null && g.Data.Has<Keen.VRage.Core.Game.GameSystems.ManagedWorldAreas.ManagedByWorldAreaTag>()) fresh |= areas.TryUnmanage(g);
-			fresh |= g.Data.TryRemove<Keen.VRage.Core.Game.GameSystems.ProceduralGeneration.ProcedurallyGeneratedTag>();
+			if (areas != null && g.Data.Has<Keen.VRage.Core.Game.GameSystems.ManagedWorldAreas.ManagedByWorldAreaTag>() && areas.TryUnmanage(g)) FreshGrids.Add(g);
+			if (g.Data.TryRemove<Keen.VRage.Core.Game.GameSystems.ProceduralGeneration.ProcedurallyGeneratedTag>()) FreshGrids.Add(g);
 			if (pinning != null && !Pins.ContainsKey(g)) Pins[g] = pinning.Pin(g.Get<CubeGridComponent>());
 		}
-		if (!fresh) return;
-		Detached++;
-		GameLog.Instance.Info($"cleanup: player grid '{Name(group[0])}' ({group.Count} grid{(group.Count == 1 ? "" : "s")}) is no longer tracked by the game's encounters, contracts or world areas; only its owner's inactivity can remove it");
+		if (FreshGrids.Count > 0)
+		{
+			FreshLogged.Clear();
+			foreach (var g in FreshGrids)
+			{
+				if (FreshLogged.Contains(g)) continue;
+				FillGroup(g, GroupBuf, GroupDedup);
+				for (int i = 0; i < GroupBuf.Count; i++) FreshLogged.Add(GroupBuf[i]);
+				Detached++;
+				GameLog.Instance.Info($"cleanup: player grid '{Name(GroupBuf[0])}' ({GroupBuf.Count} grid{(GroupBuf.Count == 1 ? "" : "s")}) is no longer tracked by the game's encounters, contracts or world areas; only its owner's inactivity can remove it");
+			}
+			FreshLogged.Clear();
+			FreshGrids.Clear();
+		}
+		RemoveBuf.Clear();
 	}
 }
