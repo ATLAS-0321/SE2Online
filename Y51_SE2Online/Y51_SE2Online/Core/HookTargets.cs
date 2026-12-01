@@ -4,7 +4,7 @@ namespace Y51_SE2Online.Core;
 
 public static class HookTargets
 {
-	public const string GameBuild = "4.0.0.3169";
+	public const string GameBuild = "4.2.0.1334";
 
 	private const string Mp = "VRage.Multiplayer";
 
@@ -30,7 +30,7 @@ public static class HookTargets
 
 	public static readonly EngineMember SteamShutdown = new EngineMember("steam-shutdown", "Steamworks.NET", "Steamworks.SteamAPI", MemberKind.Method, "Shutdown", Array.Empty<string>(), "net: close connections before SteamAPI shuts down");
 
-	public static readonly EngineMember GameUpdate = new EngineMember("game-update", "SpaceEngineers2", "Keen.Game2.GameAppComponent", MemberKind.Method, "GameUpdate", Array.Empty<string>(), "client: main-thread pump that starts the client-only game");
+	public static readonly EngineMember GameUpdate = new EngineMember("game-update", "VRage.Core", "Keen.VRage.Core.VRageCore", MemberKind.Method, "Update", new string[1] { "System.TimeSpan" }, "main thread, every frame in menus and in game: the plugin's pump (4.0 had GameAppComponent.GameUpdate)");
 
 	public static readonly EngineMember ClientBeforeTick = new EngineMember("client-before-tick", "SpaceEngineers2", "Keen.Game2.ClientWorldTickComponent", MemberKind.Method, "BeforeTick", Array.Empty<string>(), "joiner: reset AllowIncompleteFrames and LimitPerFrameWork after loading (no InProcessServerWorldTickComponent)");
 
@@ -185,7 +185,7 @@ public static class HookTargets
 		RenderDestroyEntity, CockpitTogglePower, CockpitToggleDampeners, CockpitToggleLights, CockpitToggleBrakes, CockpitBoost, GpsDrawHud, PaintToolAdded, GpsDrawFilter
 	};
 
-	public static readonly EngineMember[] Reflected = new EngineMember[54]
+	public static readonly EngineMember[] Reflected = new EngineMember[53]
 	{
 		new EngineMember("cb-buffers", "VRage.DCS", "Keen.VRage.DCS.Utils.CommandBufferBase", MemberKind.Field, "_committedBuffers", null, "probe: walk committed buffers"),
 		new EngineMember("cb-read", "VRage.DCS", "Keen.VRage.DCS.Utils.CommandBufferBase", MemberKind.Method, "ReadBuffer", new string[3] { "System.Int32", "System.IntPtr&", "System.IntPtr&" }, "probe: buffer extents"),
@@ -196,7 +196,6 @@ public static class HookTargets
 		new EngineMember("sh-hash2str", "VRage.Library", "Keen.VRage.Library.Utils.StringHash", MemberKind.Field, "_hashToString", null, "0.5.1 host: StringHash names sent to joiners"),
 		new EngineMember("sh-lock", "VRage.Library", "Keen.VRage.Library.Utils.StringHash", MemberKind.Field, "_lock", null, "0.5.1 host: StringHash registry lock"),
 		new EngineMember("ipr-story", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.InProcessReplicationSessionComponent", MemberKind.Method, "MoveNextRemotely", null, "probe: story closures capture 'stateMachine'"),
-		new EngineMember("app-transitioning", "SpaceEngineers2", "Keen.Game2.GameAppComponent", MemberKind.Field, "_isTransitioning", null, "client: wait for the game's own transition before LoadNetworkClientAsync"),
 		new EngineMember("bundle-count", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerToClientEntityReplicationData", MemberKind.Property, "EntityCount", null, "probe"),
 		new EngineMember("bundle-skipped", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerToClientEntityReplicationData", MemberKind.Property, "SkippedEntities", null, "probe"),
 		new EngineMember("bundle-staged", "VRage.Multiplayer", "Keen.VRage.Multiplayer.Replications.InProcess.ServerSceneContext+ServerToClientEntityReplicationData", MemberKind.Property, "StagedEntities", null, "probe"),
@@ -237,7 +236,7 @@ public static class HookTargets
 		new EngineMember("ui-loading-name", "Game2.Client", "Keen.Game2.Client.UI.Overlays.LoadingTransitionScreenViewModel", MemberKind.Property, "Name", null, "0.7.5 joiner: bound to PART_LoadingName (LoadingTransitionScreen.cs:804)"),
 		new EngineMember("ui-notifications", "Game2.Client", "Keen.Game2.Client.UI.Library.SharedUIComponent", MemberKind.Property, "NotificationsScreenViewModel", null, "0.7.5 joiner: progress toast (main menu: MainMenuComponent.cs:209; in game: SessionInGameUISessionComponent.cs:574)"),
 		new EngineMember("ui-system-message", "Game2.Client", "Keen.Game2.Client.UI.Shared.SystemNotification.NotificationsScreenViewModel", MemberKind.Method, "DisplaySystemMessage", null, "0.7.5 joiner: progress toast (timeout null = stays until disposed)"),
-		new EngineMember("app-disconnect", "SpaceEngineers2", "Keen.Game2.GameAppComponent", MemberKind.Method, "Disconnect", Array.Empty<string>(), "0.7.5 joiner: back to the main menu after the host connection is lost (what the in-game menu's exit does, GameAppComponent.cs:162-179)"),
+		new EngineMember("app-disconnect", "SpaceEngineers2", "Keen.Game2.GameAppComponent", MemberKind.Method, "TransitionToMainMenu", Array.Empty<string>(), "0.7.5 player: back to the main menu after the host connection is lost (4.2: what the in-game menu's exit does)"),
 		new EngineMember("render-streaming-copylist", "VRage.Render12", "Keen.VRage.Render12.SceneSystem.Components.ManagedTextureStreamingComponent", MemberKind.Field, "_openedCopyList", null, "0.7.5 exit crash: the open 'Streaming Copy Mips' list (ManagedTextureStreamingComponent.cs:137-148)"),
 		new EngineMember("render-early-exit", "VRage.Render12", "Keen.VRage.Render12.Core.CoreSystems", MemberKind.Property, "EarlyTaskExit", null, "0.7.5 exit crash: set at the start of CoreSystems.Dispose (:579); GPUDispose then releases resources immediately"),
 		new EngineMember("defs-tryany", "VRage.Library", "Keen.VRage.Library.Definitions.DefinitionManager", MemberKind.Method, "TryGetAnyDefinition", new string[2] { "System.Guid", "Keen.VRage.Library.Definitions.Definition&" }, "0.7.2: a definition by Guid that may be a Configuration (TryGetDefinition asserts 'Use TryGetConfiguration' for those, :174)")

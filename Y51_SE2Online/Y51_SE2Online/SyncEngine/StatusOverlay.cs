@@ -17,13 +17,14 @@ internal static class StatusOverlay
 	private static StatKey _desyncRepairs, _desyncMismatches;
 	private static StatKey _frames, _frameP50, _frameP95, _frameMax, _frameGame, _framePlugin, _frameGc, _worstQueue;
 
-	public static void GameUpdatePrefix(Keen.Game2.GameAppComponent __instance)
+	public static void GameUpdatePrefix(Keen.VRage.Core.VRageCore __instance)
 	{
 		try
 		{
-			MpPlugin.Tick(__instance);
+			if (AppState.AppOf(__instance) is not { } app) return;
+			MpPlugin.Tick(app);
 			if (Y51_SE2Online.Dedicated.DedicatedRuntime.Headless) return;
-			MpMenu.Tick(__instance);
+			MpMenu.Tick(app);
 			UpdateStats(MpClock.NowMs());
 		}
 		catch (Exception ex)

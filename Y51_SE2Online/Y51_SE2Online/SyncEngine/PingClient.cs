@@ -65,9 +65,9 @@ internal static class PingClient
 		catch (Exception ex) { GameLog.Instance.Warn("markers: the vanilla marker filter is not installed, vanilla markers always show (" + ex.GetType().Name + ": " + ex.Message + ")"); }
 	}
 
-	private static void GameUpdatePostfix(Keen.Game2.GameAppComponent __instance)
+	private static void GameUpdatePostfix(Keen.VRage.Core.VRageCore __instance)
 	{
-		try { Tick(__instance); }
+		try { if (AppState.AppOf(__instance) is { } app) Tick(app); }
 		catch (Exception ex) { GameLog.Instance.WarnOnce("ping-tick", "pings: client update failed: " + ex); }
 	}
 

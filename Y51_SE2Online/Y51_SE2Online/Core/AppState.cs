@@ -11,6 +11,10 @@ internal static class AppState
 
 	public static WorldTickComponent? Client(this GameAppComponent app) => app.GameBootstrap?.GameClient?.CoreEntity.TryGet<WorldTickComponent>();
 
+	/// <summary>The game's app component from the engine's per-frame update (4.2 has no GameAppComponent.GameUpdate).</summary>
+	public static GameAppComponent? AppOf(Keen.VRage.Core.VRageCore core)
+		=> MpPlugin.App ?? (core as global::Keen.Game2.Game2)?.CoreScene?.SingleOrDefault<GameAppComponent>();
+
 	public static Session? ServerSession(this GameAppComponent app) => app.Server()?.Session;
 
 	public static Session? ClientSession(this GameAppComponent app) => app.Client()?.Session;
