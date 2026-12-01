@@ -1,4 +1,4 @@
-namespace Y51_SE2Online.Core;
+namespace Y51_SE2Online;
 
 internal enum SessionKind
 {

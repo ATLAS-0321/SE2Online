@@ -91,6 +91,12 @@ internal static class MpMenu
 
     public static void MenuButtonsPostfix(GameMenu __instance, StackPanel ____buttonsPanel)
     {
+        try { MenuButtons(__instance, ____buttonsPanel); }
+        catch (Exception ex) { GameLog.Instance.WarnOnce("menu-buttons", "menu: SE2 Online's menu buttons failed (" + ex + ")"); }
+    }
+
+    private static void MenuButtons(GameMenu __instance, StackPanel ____buttonsPanel)
+    {
         if (____buttonsPanel == null) return;
         if (__instance.DataContext is MainMenuScreenViewModel main) _mainMenu = main;
         if (__instance.DataContext is not MainMenuScreenViewModel && __instance.DataContext is not InGameMenuScreenViewModel) return;

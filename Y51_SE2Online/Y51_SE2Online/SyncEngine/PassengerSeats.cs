@@ -239,11 +239,11 @@ internal static class PassengerSeats
         harmony.Patch(AccessTools.Method(typeof(UsePilotableAction), "OnSuppliedChanged"), prefix: new HarmonyMethod(typeof(PassengerSeats), nameof(SuppliedChangedPrefix)));
     }
 
-    private static readonly Func<UsePilotableAction, bool, string, string> HintText =
-        AccessTools.MethodDelegate<Func<UsePilotableAction, bool, string, string>>(AccessTools.Method(typeof(UsePilotableAction), "GetHintText"));
+    private static readonly Func<UsePilotableAction, bool, Entity?, string, string> HintText =
+        AccessTools.MethodDelegate<Func<UsePilotableAction, bool, Entity?, string, string>>(AccessTools.Method(typeof(UsePilotableAction), "GetHintText"));
 
-    private static readonly Action<UsePilotableAction, bool> RefreshHint =
-        AccessTools.MethodDelegate<Action<UsePilotableAction, bool>>(AccessTools.Method(typeof(UsePilotableAction), "RefreshHint"));
+    private static readonly Action<UsePilotableAction, bool, Entity?> RefreshHint =
+        AccessTools.MethodDelegate<Action<UsePilotableAction, bool, Entity?>>(AccessTools.Method(typeof(UsePilotableAction), "RefreshHint"));
 
     // SE2 4.0's seat hint asks the block's cockpit whether someone sits in it; a passenger seat has no cockpit, and
     // looking at a bed or toilet (every POI has them) closed the game. The seat itself knows.
@@ -252,7 +252,7 @@ internal static class PassengerSeats
         var seat = PassengerSeat(__instance);
         if (seat == null) return true;
         hint.Title = __instance.Entity.Get<FunctionalBlockComponent>().DisplayName.EvaluateText();
-        hint.Text = HintText(__instance, seat.Pilot != null, hint.Title);
+        hint.Text = HintText(__instance, seat.Pilot != null, seat.Pilot, hint.Title);
         return false;
     }
 
@@ -260,7 +260,7 @@ internal static class PassengerSeats
     {
         var seat = PassengerSeat(__instance);
         if (seat == null) return true;
-        RefreshHint(__instance, seat.Pilot != null);
+        RefreshHint(__instance, seat.Pilot != null, seat.Pilot);
         return false;
     }
 
