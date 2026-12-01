@@ -271,6 +271,8 @@ internal static class EngineCodec
 		return true;
 	}
 
+	public static HashSet<Entity>? ClosingEntities(Session session) => CloseField?.GetValue(session) as HashSet<Entity>;
+
 	public static int PurgeDeadFromCloseQueues(Session session, out string? sample)
 	{
 		sample = null;

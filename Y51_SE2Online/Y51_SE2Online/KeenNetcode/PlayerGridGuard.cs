@@ -165,6 +165,13 @@ internal static class PlayerGridGuard
 
 	private static bool ClosePrefix(Session __instance, Entity entity, bool moveToStaging)
 	{
+		// A despawn can run twice for the same encounter (0.18.5 server logs showed the same Debris grids removed twice);
+		// closing a destroyed or already-closing entity again leaves it in the session's close queue for good.
+		if (entity != null && (Y51_SE2Online.SyncEngine.EngineCodec.IsDead(entity) || Y51_SE2Online.SyncEngine.EngineCodec.IsClosing(__instance, entity)))
+		{
+			System.Threading.Interlocked.Increment(ref _doubleCloses);
+			return false;
+		}
 		// moveToStaging false is the game closing an empty grid (its last block ground away): always allowed.
 		if (_automatic <= 0 || _allowed > 0 || !moveToStaging || entity == null || !On || __instance.IsUnloading) return true;
 		try
@@ -236,6 +243,7 @@ internal static class PlayerGridGuard
 		long now = MpClock.NowMs();
 		if (!force && now - _sweepMs < 30_000) return;
 		_sweepMs = now;
+		ReportStuckCloses(session);
 		var seen = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
 		var keep = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
 		foreach (var grid in session.GetEntitiesOfType<CubeGridComponent>())
@@ -252,6 +260,21 @@ internal static class PlayerGridGuard
 			try { Pins[gone].Dispose(); } catch (Exception) { }
 			Pins.Remove(gone);
 		}
+	}
+
+	private static long _doubleCloses;
+	private static readonly HashSet<Entity> _closingLastSweep = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>Entities the game marked for close but has not destroyed 30 s later: a task attached to them never finished.</summary>
+	private static void ReportStuckCloses(Session session)
+	{
+		var closing = Y51_SE2Online.SyncEngine.EngineCodec.ClosingEntities(session);
+		var stuck = closing == null ? new List<Entity>() : closing.Where(_closingLastSweep.Contains).ToList();
+		long doubles = System.Threading.Interlocked.Exchange(ref _doubleCloses, 0);
+		if (stuck.Count > 0 || doubles > 0)
+			GameLog.Instance.Warn($"cleanup: {stuck.Count} entities stuck in the game's close queue for 30 s+{(stuck.Count > 0 ? " (first: " + Y51_SE2Online.SyncEngine.EngineCodec.Describe(stuck[0]) + ")" : "")}; {doubles} repeat closes of already-closed entities skipped");
+		_closingLastSweep.Clear();
+		if (closing != null) _closingLastSweep.UnionWith(closing);
 	}
 
 	private static void Detach(Session session, List<Entity> group)
