@@ -29,6 +29,16 @@ internal static class KeenGuards
 		return false;
 	}
 
+	// GridPastingToolComponent.Cut calls target.GetRoot() before checking whether target is null (for example when cutting
+	// a grid that was removed or lost target focus in the same tick), crashing the client with NullReferenceException.
+	private static bool GridCutPrefix(Keen.VRage.DCS.Components.Entity target, ref Keen.VRage.Library.Threading.Task __result)
+	{
+		if (target != null) return true;
+		GameLog.Instance.WarnOnce("grid-cut-null", "keen guards: GridPastingToolComponent.Cut called with a null target; skipped");
+		__result = System.Threading.Tasks.Task.CompletedTask;
+		return false;
+	}
+
 	public static void Install(Harmony harmony)
 	{
 		int installed = 0, total = 0;
@@ -43,6 +53,8 @@ internal static class KeenGuards
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(EquipToolPrefix))));
 		Guard("wheel audio", () => harmony.Patch(AccessTools.Method(AccessTools.Inner(typeof(DrivingWheelAudioComponent), "AudioAdapter"), "TryGetEffectDefinition"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(WheelAudioFinalizer))));
+		Guard("grid cut null target", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Client.GameSystems.BlockPlacement.BlockPlacer.GridPastingToolComponent), "Cut",
+			new[] { typeof(Keen.VRage.DCS.Components.Entity) }), prefix: new HarmonyMethod(typeof(KeenGuards), nameof(GridCutPrefix))));
 		Guard("discoveries", () => harmony.Patch(AccessTools.Method(typeof(DiscoveriesServerSessionComponent), nameof(DiscoveriesServerSessionComponent.TryIncreaseDiscoveryState)),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(DiscoveryFinalizer))));
 		Guard("body flags", () => harmony.Patch(AccessTools.Method(typeof(HavokSessionComponent), "OnUpdateBodyFlags"), prefix: new HarmonyMethod(typeof(KeenGuards), nameof(BodyFlagsPrefix))));
