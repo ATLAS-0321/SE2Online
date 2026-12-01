@@ -34,8 +34,7 @@ internal static class SteamJoins
 		catch (Exception) { connect = ""; }
 		if (Options(connect) is not { } options)
 		{
-			GameLog.Instance.Info($"steam friends: an invite from {friend} ignored: their game shows no SE2 Online session to join");
-			MpMenu.Report("That invite is not to an SE2 Online session (the friend is not hosting or playing online).");
+			GameLog.Instance.Info($"steam friends: an invite from {friend} is not to an SE2 Online server; the game's own co-op join takes it");
 			return;
 		}
 		GameLog.Instance.Info($"steam friends: joining from an invite ({connect})");

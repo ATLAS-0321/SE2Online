@@ -437,11 +437,27 @@ internal static class MpMenu
 
     public static void RefreshFriends() => Queue(() => _nextScan = 0);
 
+    // SE2 4.2 hosts every world a player loads (a hidden Steam session); hosting opens it to Steam friends and its join code.
+    // SE2 Online's own host runs only on the dedicated runner (NetMode).
+    private static void HostCoop()
+    {
+        if ((MpPlugin.App?.ClientSession() is { } session ? Keen.VRage.Core.Game.Components.GameEntityExtensions.TryGet<Keen.Game2.Simulation.Replication.IGameHost>(session) : null) is not { } host)
+        {
+            Report("Load or start a world first, then host it: SE2 4.2 hosts the world you play.");
+            return;
+        }
+        NetMode.Kind = SessionKind.Coop;
+        host.SetFriendsCanJoin(true);
+        GameLog.Instance.Info("menu: hosting this world for Steam friends with the game's co-op netcode");
+        Report("Your world is open to Steam friends. Its join code is on the game's Multiplayer screen.");
+    }
+
     public static void Activate(MpOptions options)
     {
         Queue(() =>
         {
             if (Busy) return;
+            if (options.Host && !Dedicated.DedicatedRuntime.Requested) { HostCoop(); return; }
             if (options.Join && HasWorld)
             {
                 _shared = JoinStatusUi.FindShared(MpPlugin.App);

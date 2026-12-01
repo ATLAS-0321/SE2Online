@@ -436,7 +436,9 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	// downloads the host's mods, which the game's own join never does, and its join session must exist for the host to admit us.
 	private static bool KeenJoinPrefix(Keen.VRage.Core.Services.GameSessions.GameSessionID sessionID, ref Keen.VRage.Library.Threading.Task __result)
 	{
-		if (ClientWorld.Joining || Instance == null || Controller == null) return true;
+		if (ClientWorld.Joining || _passKeenJoin || Instance == null || Controller == null) return true;
+		// A Steam invite or join code joins the host with the game's own co-op netcode (NetMode); an address stays SE2 Online's.
+		if (sessionID is not Keen.VRage.Core.Services.GameSessions.GameSessionIPEndpoint && !Controller.Busy) { LeaveForCoop(sessionID); return true; }
 		// While a session change is under way the game's own join used to run unwatched, and its end (refused, failed) went
 		// to the game's crash monitor; it waits for the change to finish and goes through SE2 Online like any other.
 		if (Controller.Busy)
@@ -458,12 +460,23 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	}
 	private static Keen.VRage.Core.Services.GameSessions.GameSessionID? _parkedJoin;
 
+	private static bool _passKeenJoin;
+
+	private static void LeaveForCoop(Keen.VRage.Core.Services.GameSessions.GameSessionID sessionID)
+	{
+		NetMode.Kind = SessionKind.Coop;
+		GameLog.Instance.Info($"session: joining {sessionID} with the game's own co-op netcode");
+		NetSession.Current?.Stop("joining a co-op game");
+	}
+
 	private static void RequestKeenJoin(Keen.VRage.Core.Services.GameSessions.GameSessionID sessionID)
 	{
-		// SE2 Online joins over its own link: a server address is joined by address; nothing else maps.
 		if (sessionID is not Keen.VRage.Core.Services.GameSessions.GameSessionIPEndpoint { IPEndpoint: { } address })
 		{
-			GameLog.Instance.Warn($"session: the game asked to join {sessionID}; SE2 Online joins servers by Steam friend, invite, server list or address, so this join is dropped");
+			LeaveForCoop(sessionID);
+			_passKeenJoin = true;
+			try { _ = App.LoadNetworkClientAsync(sessionID); }
+			finally { _passKeenJoin = false; }
 			return;
 		}
 		GameLog.Instance.Info($"session: the game asked to join {sessionID}; SE2 Online joins {address}");
