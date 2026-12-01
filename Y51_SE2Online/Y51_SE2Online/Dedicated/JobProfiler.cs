@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using HarmonyLib;
 using Keen.VRage.DCS.Scenes;
 using Y51_SE2Online.Core;
@@ -21,12 +22,29 @@ internal static class JobProfiler
 		public readonly long Start = start, ChildTicks = childTicks;
 	}
 
+	private sealed class ThreadBucket(int generation, System.Threading.Thread owner)
+	{
+		public readonly int Generation = generation;
+		public readonly System.Threading.Thread Owner = owner;
+		public readonly object Sync = new();
+		public readonly Dictionary<(Scene Scene, int Job, Kind Kind), long> Frame = new();
+	}
+
+	private static readonly long MinOwnTicks = Stopwatch.Frequency / 10000;
+
 	private static readonly object Sync = new();
+
+	// Per-thread buckets eliminate cross-worker lock contention inside End(); TakeFrame drains each bucket once per frame.
+	private static readonly List<ThreadBucket> Buckets = new();
+
+	private static int _generation;
 
 	private static readonly Dictionary<(Scene Scene, int Job, Kind Kind), long> Frame = new();
 
 	// The same, summed over ServerPerf's 30 s window: what a sustained slow tick goes to, not only the spikes.
 	private static readonly Dictionary<(Scene Scene, int Job, Kind Kind), long> Window = new();
+
+	[System.ThreadStatic] private static ThreadBucket _bucket;
 
 	[System.ThreadStatic] private static long _childTicks;
 
@@ -58,6 +76,13 @@ internal static class JobProfiler
 	public static void Install(Harmony harmony)
 	{
 		if (Installed) return;
+		lock (Sync)
+		{
+			_generation++;
+			Buckets.Clear();
+			Frame.Clear();
+			Window.Clear();
+		}
 		Installed = true;
 		harmony.Patch(AccessTools.Method(typeof(Scene), nameof(Scene.Tick)), transpiler: Own(nameof(Transpiler)));
 	}
@@ -68,7 +93,15 @@ internal static class JobProfiler
 		if (!Installed) return;
 		harmony.Unpatch(AccessTools.Method(typeof(Scene), nameof(Scene.Tick)), AccessTools.Method(typeof(JobProfiler), nameof(Transpiler)));
 		Installed = false;
-		lock (Sync) { Frame.Clear(); Window.Clear(); }
+		lock (Sync)
+		{
+			_generation++;
+			foreach (var bucket in Buckets)
+				lock (bucket.Sync) bucket.Frame.Clear();
+			Buckets.Clear();
+			Frame.Clear();
+			Window.Clear();
+		}
 	}
 
 	private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code)
@@ -121,16 +154,29 @@ internal static class JobProfiler
 		finally { End(scene, from, Kind.Async, span); }
 	}
 
+	private static ThreadBucket RegisterBucket(int gen)
+	{
+		var bucket = new ThreadBucket(gen, System.Threading.Thread.CurrentThread);
+		_bucket = bucket;
+		lock (Sync)
+		{
+			if (gen == _generation) Buckets.Add(bucket);
+		}
+		return bucket;
+	}
+
 	private static void End(Scene scene, int job, Kind kind, Span state)
 	{
 		long elapsed = Stopwatch.GetTimestamp() - state.Start;
 		long own = elapsed - _childTicks;
 		_childTicks = state.ChildTicks + elapsed;
-		if (own < Stopwatch.Frequency / 10000) return;
-		lock (Sync)
+		if (own < MinOwnTicks) return;
+		int gen = System.Threading.Volatile.Read(ref _generation);
+		var bucket = _bucket;
+		if (bucket == null || bucket.Generation != gen) bucket = RegisterBucket(gen);
+		lock (bucket.Sync)
 		{
-			Frame.TryGetValue((scene, job, kind), out long sum);
-			Frame[(scene, job, kind)] = sum + own;
+			CollectionsMarshal.GetValueRefOrAddDefault(bucket.Frame, (scene, job, kind), out _) += own;
 		}
 	}
 
@@ -140,10 +186,23 @@ internal static class JobProfiler
 		if (!Installed) return "";
 		lock (Sync)
 		{
-			string text = describe && Frame.Count > 0
+			var target = describe ? Frame : Window;
+			foreach (var bucket in Buckets)
+			{
+				lock (bucket.Sync)
+				{
+					if (bucket.Frame.Count == 0) continue;
+					foreach (var (key, ticks) in bucket.Frame)
+						CollectionsMarshal.GetValueRefOrAddDefault(target, key, out _) += ticks;
+					bucket.Frame.Clear();
+				}
+			}
+			if (!describe) return "";
+			string text = Frame.Count > 0
 				? string.Join(", ", Frame.OrderByDescending(e => e.Value).Take(top).Select(e => $"{Name(e.Key.Scene, e.Key.Job, e.Key.Kind)} {ServerProfiler.Ms(e.Value):0}"))
 				: "";
-			foreach (var (key, ticks) in Frame) Window[key] = (Window.TryGetValue(key, out long sum) ? sum : 0) + ticks;
+			foreach (var (key, ticks) in Frame)
+				CollectionsMarshal.GetValueRefOrAddDefault(Window, key, out _) += ticks;
 			Frame.Clear();
 			return text;
 		}
@@ -155,6 +214,15 @@ internal static class JobProfiler
 		if (!Installed) return "";
 		lock (Sync)
 		{
+			for (int i = Buckets.Count - 1; i >= 0; i--)
+			{
+				var bucket = Buckets[i];
+				if (bucket.Owner.IsAlive) continue;
+				lock (bucket.Sync)
+				{
+					if (bucket.Frame.Count == 0) Buckets.RemoveAt(i);
+				}
+			}
 			string text = Window.Count > 0
 				? string.Join(", ", Window.OrderByDescending(e => e.Value).Take(top).Select(e => $"{Name(e.Key.Scene, e.Key.Job, e.Key.Kind)} {ServerProfiler.Ms(e.Value):0}"))
 				: "";
