@@ -161,6 +161,7 @@ internal sealed class ClientWorld
 	/// <summary>Join this Keen session (a Steam lobby or a dedicated server's address); called from any thread.</summary>
 	public void Join(GameSessionID session)
 	{
+		NetMode.Kind = session is OwnSessionID ? SessionKind.DedicatedClient : SessionKind.Coop;
 		_log.Info(session is OwnSessionID ? $"client: building the world of server {session}" : $"client: joining {session} with the game's own netcode");
 		_lostReason = null;
 		System.Threading.Volatile.Write(ref _lossReported, null);

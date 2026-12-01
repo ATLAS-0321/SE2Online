@@ -52,16 +52,18 @@ internal static class KeenOff
 
 	private static readonly HarmonyMethod Skip = new(typeof(KeenOff), nameof(Never));
 
-	private static bool Never() => false;
+	private static bool Never() => !NetMode.Own;
 
 	private static bool InboundPrefix(OutOfProcessPeerTransportSessionComponent __instance)
 	{
+		if (!NetMode.Own) return true;
 		Y51Replication.Inbound(__instance.GetSession(), __instance.IsServer);
 		return false;
 	}
 
 	private static bool OutboundPrefix(OutOfProcessPeerTransportSessionComponent __instance)
 	{
+		if (!NetMode.Own) return true;
 		Y51Replication.Outbound(__instance.GetSession(), __instance.IsServer);
 		return false;
 	}
@@ -69,12 +71,14 @@ internal static class KeenOff
 	// The world unloads: every player leaves its replication first, as the game's own transport did with its peers.
 	private static void ServerUnloadPrefix(OutOfProcessServerPeerTransportSessionComponent __instance)
 	{
+		if (!NetMode.Own) return;
 		Y51Replication.RemoveAll(__instance.GetSession(), "the world unloaded");
 		OwnNet.WorldUnloaded();
 	}
 
 	private static bool ClientAddPrefix(OutOfProcessClientPeerTransportSessionComponent __instance)
 	{
+		if (!NetMode.Own) return true;
 		// Inside the game's build of the session components: the session does not have them yet, the component does.
 		Y51Replication.AddServer(__instance.GetSession(), __instance._replicationClient, __instance._replicationCore, __instance._replicationContext);
 		return false;
@@ -82,6 +86,7 @@ internal static class KeenOff
 
 	private static bool ClientRemovePrefix(OutOfProcessClientPeerTransportSessionComponent __instance)
 	{
+		if (!NetMode.Own) return true;
 		Y51Replication.RemoveServer(__instance._replicationClient);
 		return false;
 	}
@@ -113,18 +118,21 @@ internal static class KeenOff
 
 	private static bool ServerPollPrefix(GameServerNetworkingComponent __instance)
 	{
+		if (!NetMode.Own) return true;
 		OwnNet.ServerPoll(__instance, __instance._worldSessionComponent?.OwnedSession, __instance._config.TypeOfEntityToSpawnOnStart);
 		return false;
 	}
 
 	private static void ServerDestroyPrefix(GameServerNetworkingComponent __instance)
 	{
+		if (!NetMode.Own) return;
 		Streaming.Reset();
 		if (OwnNet.ServerGone(__instance)) Y51_SE2Online.SyncEngine.HostWorld.Current?.WorldGone();
 	}
 
 	private static bool PullPrefix(GameClientNetworkingComponent __instance, SessionBuilder clientSession, ref KTask __result)
 	{
+		if (!NetMode.Own) return true;
 		__result = OwnNet.Pull(__instance, clientSession, __instance._gameService?.User ?? GameServiceUser.Invalid, _claim!);
 		return false;
 	}
@@ -133,16 +141,17 @@ internal static class KeenOff
 	// it, so the game's session connects nothing. A join SE2 Online did not start never builds a world.
 	private static bool JoinInitPrefix(GameSessionClientComponent __instance, GameSessionClientObjectBuilder ob)
 	{
+		if (!NetMode.Own) return true;
 		__instance._gameSessionTask = ob.SessionToJoin is OwnSessionID
 			? KTask.FromResult<IGameSession>(new JoinedSession())
 			: KTask.FromException<IGameSession>(new InvalidOperationException($"{ob.SessionToJoin} is not a server SE2 Online joined; join through SE2 Online's menu"));
 		return false;
 	}
 
-	private static bool JoinDestroyPrefix(GameSessionClientComponent __instance) => false;
+	private static bool JoinDestroyPrefix(GameSessionClientComponent __instance) => !NetMode.Own;
 
 	// Nobody joins through the game's lobby: it stays private.
-	private static void LobbyInitPrefix(GameSessionHostComponentObjectBuilder ob) => ob.SessionType = JoinableSessionType.Private;
+	private static void LobbyInitPrefix(GameSessionHostComponentObjectBuilder ob) { if (NetMode.Own) ob.SessionType = JoinableSessionType.Private; }
 
 	/// <summary>A dedicated server's world: the game's server networking components it is built with (HeadlessEngine).</summary>
 	public static void AddServerNetworking(ref EntityBuilder server)

@@ -69,6 +69,7 @@ internal static class DedicatedRuntime
         string selected = args.FirstOrDefault(a => a.StartsWith(Argument, StringComparison.OrdinalIgnoreCase));
         if (selected == null) return;
         Requested = true;
+        NetMode.Kind = SessionKind.Dedicated;
         _harmony = harmony;
         Headless = args.Contains("-y51headless");
         // A blocking full collection stops the server frame, and every joiner sees the world pop when it resumes.

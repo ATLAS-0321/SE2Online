@@ -125,6 +125,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Engine.KeenOff.InstallNetworking(_harmony);
 		OwnNet.Install(_harmony);
 		IdentityCarryOver.Install(_harmony, _log);
+		_harmony.Patch(AccessTools.Method(typeof(Keen.Game2.GameAppComponent), nameof(Keen.Game2.GameAppComponent.LoadGameAsync)), prefix: M(nameof(LocalGamePrefix)));
 		_harmony.Patch(AccessTools.Method(typeof(Keen.Game2.GameAppComponent), nameof(Keen.Game2.GameAppComponent.LoadNetworkClientAsync)), prefix: M(nameof(KeenJoinPrefix)));
 		_harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Core.Game.Systems.Session), "Update"), postfix: new HarmonyMethod(typeof(HostWorld), nameof(HostWorld.SessionUpdatePostfix)));
 		var bootstrap = new[]
@@ -522,6 +523,9 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		}
 	}
 
+
+	// A world the player loads or hosts from the game runs the game's co-op netcode (NetMode).
+	private static void LocalGamePrefix() { if (!DedicatedRuntime.Requested) NetMode.Kind = SessionKind.Coop; }
 	private static HarmonyMethod M(string name) => new HarmonyMethod(typeof(MpPlugin), name);
 
 	private IEnumerable<(string, bool, string)> PatchPermissions(string side)
