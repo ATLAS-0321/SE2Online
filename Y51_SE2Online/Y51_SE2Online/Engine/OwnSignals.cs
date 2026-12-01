@@ -135,10 +135,10 @@ internal sealed class OwnSignals : IFrameSerializer
 				break;
 			case ArgKind.Inline:
 			case ArgKind.Nullable:
-				CBMarshal.WriteDynamic(ref target, ref offset, size, Raw.Of(arg));
+				Raw.Write(ref target, ref offset, size, arg);
 				break;
 			case ArgKind.Span:
-				ReplicationCommandBuffer.BlittableSpanPayload.Serialize(ref target, ref offset, size, Raw.OfArray((Array)arg.Value!));
+				Raw.WriteArray(ref target, ref offset, size, (Array)arg.Value!);
 				break;
 			default:
 				throw new InvalidOperationException("unknown argument kind " + arg.Kind);
@@ -151,7 +151,7 @@ internal sealed class OwnSignals : IFrameSerializer
 	{
 		ArgKind.Null or ArgKind.Object or ArgKind.Definition or ArgKind.Entity => CBMarshal.OBJECT_PAYLOAD_SIZE,
 		ArgKind.Inline or ArgKind.Nullable => Raw.SizeOf(arg),
-		ArgKind.Span => ReplicationCommandBuffer.BlittableSpanPayload.GetPayloadSize(Raw.OfArray((Array)arg.Value!)),
+		ArgKind.Span => checked(ReplicationCommandBuffer.BlittableSpanPayload.GetPayloadSize(default) + Raw.SizeOfArray((Array)arg.Value!)),
 		_ => throw new InvalidOperationException("unknown argument kind " + arg.Kind),
 	};
 
@@ -187,23 +187,42 @@ internal sealed class OwnSignals : IFrameSerializer
 
 	public void ClearStorage() { }
 
+	private static readonly ConcurrentDictionary<Type, bool> SerializableCache = new();
+
+	private static bool IsSerializable(Type type) => SerializableCache.GetOrAdd(type, static t => ReplicatedDataValidator.IsSerializable(t));
+
+	private static class ArgTraits<T>
+	{
+		public static readonly Type Underlying = Nullable.GetUnderlyingType(typeof(T));
+		public static readonly bool IsNullable = Underlying != null;
+		public static readonly bool IsValueType = typeof(T).IsValueType;
+		public static readonly bool IsUnmanaged = Raw.IsUnmanaged(typeof(T));
+	}
+
 	public bool AddArgument<T>(in T value)
 	{
 		Type declared = typeof(T);
-		Type type = value?.GetType() ?? declared;
-		if (!ReplicatedDataValidator.IsSerializable(type)) return Refuse("argument of type " + type.FullName);
-		if (Nullable.GetUnderlyingType(declared) != null)
+		if (ArgTraits<T>.IsValueType && !ArgTraits<T>.IsNullable)
 		{
-			if (Raw.IsUnmanaged(declared)) { _args.Add(new OwnArg(ArgKind.Nullable, value, declared)); return true; }
-			_args.Add(value == null ? new OwnArg(ArgKind.Null, null) : new OwnArg(ArgKind.Object, value));
+			if (!IsSerializable(declared)) return Refuse("argument of type " + declared.FullName);
+			_args.Add(ArgTraits<T>.IsUnmanaged ? new OwnArg(ArgKind.Inline, value, declared) : new OwnArg(ArgKind.Object, value));
 			return true;
 		}
-		if (value == null) { _args.Add(new OwnArg(ArgKind.Null, null)); return true; }
-		if (value is Definition definition) { _args.Add(new OwnArg(ArgKind.Definition, definition)); return true; }
-		if (value is Entity entity) { _args.Add(new OwnArg(ArgKind.Entity, entity)); return true; }
-		// A value type in an object slot is stored boxed; a value type slot without references is stored inline.
-		if (declared.IsValueType && Raw.IsUnmanaged(declared)) { _args.Add(new OwnArg(ArgKind.Inline, value, declared)); return true; }
-		_args.Add(new OwnArg(ArgKind.Object, value));
+		object boxed = value;
+		Type type = ArgTraits<T>.IsNullable
+			? (boxed != null ? ArgTraits<T>.Underlying : declared)
+			: (boxed?.GetType() ?? declared);
+		if (!IsSerializable(type)) return Refuse("argument of type " + type.FullName);
+		if (ArgTraits<T>.IsNullable)
+		{
+			if (ArgTraits<T>.IsUnmanaged) { _args.Add(new OwnArg(ArgKind.Nullable, boxed, declared)); return true; }
+			_args.Add(boxed == null ? new OwnArg(ArgKind.Null, null) : new OwnArg(ArgKind.Object, boxed));
+			return true;
+		}
+		if (boxed == null) { _args.Add(new OwnArg(ArgKind.Null, null)); return true; }
+		if (boxed is Definition definition) { _args.Add(new OwnArg(ArgKind.Definition, definition)); return true; }
+		if (boxed is Entity entity) { _args.Add(new OwnArg(ArgKind.Entity, entity)); return true; }
+		_args.Add(new OwnArg(ArgKind.Object, boxed));
 		return true;
 	}
 
@@ -214,7 +233,7 @@ internal sealed class OwnSignals : IFrameSerializer
 
 	public bool AddSpanPayload<T>(ReadOnlySpan<T> value) where T : unmanaged
 	{
-		if (!ReplicatedDataValidator.IsSerializable(typeof(T[]))) return Refuse("span of " + typeof(T).FullName);
+		if (!IsSerializable(typeof(T[]))) return Refuse("span of " + typeof(T).FullName);
 		_args.Add(new OwnArg(ArgKind.Span, value.ToArray(), typeof(T)));
 		return true;
 	}
@@ -251,27 +270,37 @@ internal sealed class OwnSignals : IFrameSerializer
 	/// <summary>The parameters of the game's own writer of each signal (its [Command] trampoline): what a received signal must match.</summary>
 	internal static class Shapes
 	{
-		private static Dictionary<string, Type[]>? _byName;
+		private enum ParamKind : byte { Never, Span, UnmanagedNullable, ManagedNullable, UnmanagedValue, ManagedValue, Reference }
+
+		private readonly record struct ParamShape(ParamKind Kind, Type Expected);
+
+		private sealed record SignalShape(Type[] Types, ParamShape[] Params);
+
+		private static volatile Dictionary<string, SignalShape> _byName;
 		private static readonly object Gate = new();
 
 		public static long Refused;
 
-		public static Type[]? Of(string signal)
+		public static Type[] Of(string signal) => ShapeOf(signal)?.Types;
+
+		private static SignalShape ShapeOf(string signal)
 		{
+			var map = _byName;
+			if (map != null && map.TryGetValue(signal, out var shape)) return shape;
 			lock (Gate)
 			{
-				_byName ??= Build();
-				if (_byName.TryGetValue(signal, out var parameters)) return parameters;
+				map = _byName ??= Build();
+				if (map.TryGetValue(signal, out shape)) return shape;
 				// A module loaded since (a mod) may have brought it.
 				if (!Knows(signal)) return null;
-				_byName = Build();
-				return _byName.GetValueOrDefault(signal);
+				_byName = map = Build();
+				return map.GetValueOrDefault(signal);
 			}
 		}
 
-		private static Dictionary<string, Type[]> Build()
+		private static Dictionary<string, SignalShape> Build()
 		{
-			var table = new Dictionary<string, Type[]>(StringComparer.Ordinal);
+			var table = new Dictionary<string, SignalShape>(StringComparer.Ordinal);
 			foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
 			{
 				if (assembly.IsDynamic) continue;
@@ -280,7 +309,7 @@ internal sealed class OwnSignals : IFrameSerializer
 				catch (Exception) { continue; }
 				foreach (var module in modules)
 				{
-					Type? writers;
+					Type writers;
 					try { writers = module.GetCustomAttribute<Keen.VRage.Multiplayer.Replications.ReplicationCommandBufferModule>()?.WritersReadersType; }
 					catch (Exception) { continue; }
 					if (writers == null) continue;
@@ -288,90 +317,173 @@ internal sealed class OwnSignals : IFrameSerializer
 					{
 						if (!method.Name.StartsWith("Write_", StringComparison.Ordinal) || !method.Name.EndsWith("_Trampoline", StringComparison.Ordinal)
 							|| !method.IsDefined(typeof(Keen.VRage.DCS.Contracts.CommandAttribute), false)) continue;
-						table["Replay_" + method.Name["Write_".Length..]] = method.GetParameters().Select(p => p.ParameterType.IsByRef ? p.ParameterType.GetElementType()! : p.ParameterType).ToArray();
 						// (Sync properties take their value as `in T`: the command layout is the same as for T.)
+						var rawParams = method.GetParameters();
+						var types = new Type[rawParams.Length];
+						var shapes = new ParamShape[rawParams.Length];
+						for (int i = 0; i < rawParams.Length; i++)
+						{
+							var pt = rawParams[i].ParameterType;
+							if (pt.IsByRef) pt = pt.GetElementType()!;
+							types[i] = pt;
+							shapes[i] = Classify(pt);
+						}
+						table["Replay_" + method.Name["Write_".Length..]] = new SignalShape(types, shapes);
 					}
 				}
 			}
 			return table;
 		}
 
+		private static ParamShape Classify(Type parameter)
+		{
+			if (parameter.IsByRefLike && parameter.IsGenericType)
+			{
+				var definition = parameter.GetGenericTypeDefinition();
+				return definition == typeof(ReadOnlySpan<>) || definition == typeof(Span<>)
+					? new ParamShape(ParamKind.Span, parameter.GetGenericArguments()[0])
+					: new ParamShape(ParamKind.Never, parameter);
+			}
+			if (Nullable.GetUnderlyingType(parameter) is { } inner)
+				return Raw.IsUnmanaged(inner)
+					? new ParamShape(ParamKind.UnmanagedNullable, parameter)
+					: new ParamShape(ParamKind.ManagedNullable, inner);
+			if (parameter.IsValueType)
+				return new ParamShape(Raw.IsUnmanaged(parameter) ? ParamKind.UnmanagedValue : ParamKind.ManagedValue, parameter);
+			return new ParamShape(ParamKind.Reference, parameter);
+		}
+
 		/// <summary>Whether every argument is what the writer's parameter at its place takes.</summary>
 		public static bool Fits(OwnSignal signal)
 		{
-			var parameters = Of(signal.Name);
-			bool fits = parameters != null && parameters.Length == signal.Args.Length;
-			for (int i = 0; fits && i < parameters!.Length; i++) fits = Fits(parameters[i], signal.Args[i]);
+			var shape = ShapeOf(signal.Name);
+			bool fits = shape != null && shape.Params.Length == signal.Args.Length;
+			for (int i = 0; fits && i < shape.Params.Length; i++) fits = Fits(in shape.Params[i], signal.Args[i]);
 			if (!fits && System.Threading.Interlocked.Increment(ref Refused) == 1)
 				GameLog.Instance.Warn($"engine: a signal ({Short(signal.Name)}) did not have the arguments the game's signal takes; refused (further ones counted)");
 			return fits;
 		}
 
-		private static bool Fits(Type parameter, OwnArg arg)
+		private static bool Fits(in ParamShape shape, OwnArg arg) => shape.Kind switch
 		{
-			if (parameter.IsByRefLike && parameter.IsGenericType)
-			{
-				var definition = parameter.GetGenericTypeDefinition();
-				return (definition == typeof(ReadOnlySpan<>) || definition == typeof(Span<>)) && arg.Kind == ArgKind.Span && arg.Inline == parameter.GetGenericArguments()[0];
-			}
-			if (Nullable.GetUnderlyingType(parameter) is { } inner)
-			{
-				if (Raw.IsUnmanaged(inner)) return arg.Kind == ArgKind.Nullable && arg.Inline == parameter;
-				return arg.Kind == ArgKind.Null || arg.Kind == ArgKind.Object && arg.Value?.GetType() == inner;
-			}
-			if (parameter.IsValueType)
-			{
-				if (Raw.IsUnmanaged(parameter)) return arg.Kind == ArgKind.Inline && arg.Value?.GetType() == parameter;
-				return arg.Kind == ArgKind.Object && arg.Value?.GetType() == parameter;
-			}
-			return arg.Kind switch
+			ParamKind.Span => arg.Kind == ArgKind.Span && arg.Inline == shape.Expected,
+			ParamKind.UnmanagedNullable => arg.Kind == ArgKind.Nullable && arg.Inline == shape.Expected,
+			ParamKind.ManagedNullable => arg.Kind == ArgKind.Null || arg.Kind == ArgKind.Object && arg.Value?.GetType() == shape.Expected,
+			ParamKind.UnmanagedValue => arg.Kind == ArgKind.Inline && arg.Value?.GetType() == shape.Expected,
+			ParamKind.ManagedValue => arg.Kind == ArgKind.Object && arg.Value?.GetType() == shape.Expected,
+			ParamKind.Reference => arg.Kind switch
 			{
 				ArgKind.Null => true,
-				ArgKind.Object or ArgKind.Entity or ArgKind.Definition => parameter.IsInstanceOfType(arg.Value),
+				ArgKind.Object or ArgKind.Entity or ArgKind.Definition => shape.Expected.IsInstanceOfType(arg.Value),
 				_ => false,
-			};
-		}
+			},
+			_ => false,
+		};
 	}
 
 	/// <summary>Raw bytes of unmanaged values, as the command buffer stores them inline.</summary>
 	internal static class Raw
 	{
+		private delegate void BufferValueWriter(ref byte target, ref nint offset, int size, object boxed);
+		private delegate void BufferArrayWriter(ref byte target, ref nint offset, int size, Array array);
+
 		private static readonly ConcurrentDictionary<Type, bool> Unmanaged = new();
-		private static readonly ConcurrentDictionary<Type, Func<object?, byte[]>> Writers = new();
+		private static readonly ConcurrentDictionary<Type, int> Sizes = new();
+		private static readonly ConcurrentDictionary<Type, BufferValueWriter> DirectWriters = new();
+		private static readonly ConcurrentDictionary<Type, BufferArrayWriter> DirectArrayWriters = new();
+		private static readonly ConcurrentDictionary<Type, Func<object, byte[]>> Writers = new();
 		private static readonly ConcurrentDictionary<Type, Func<Array, byte[]>> ArrayWriters = new();
 		private static readonly MethodInfo ValueDef = typeof(Raw).GetMethod(nameof(ValueBytes), BindingFlags.Static | BindingFlags.NonPublic)!;
 		private static readonly MethodInfo NullableDef = typeof(Raw).GetMethod(nameof(NullableBytes), BindingFlags.Static | BindingFlags.NonPublic)!;
 		private static readonly MethodInfo ArrayDef = typeof(Raw).GetMethod(nameof(ArrayBytes), BindingFlags.Static | BindingFlags.NonPublic)!;
+		private static readonly MethodInfo ValueSizeDef = typeof(Raw).GetMethod(nameof(ValueSize), BindingFlags.Static | BindingFlags.NonPublic)!;
+		private static readonly MethodInfo NullableSizeDef = typeof(Raw).GetMethod(nameof(NullableSize), BindingFlags.Static | BindingFlags.NonPublic)!;
+		private static readonly MethodInfo WriteValueDef = typeof(Raw).GetMethod(nameof(WriteValue), BindingFlags.Static | BindingFlags.NonPublic)!;
+		private static readonly MethodInfo WriteNullableDef = typeof(Raw).GetMethod(nameof(WriteNullable), BindingFlags.Static | BindingFlags.NonPublic)!;
+		private static readonly MethodInfo WriteArrayDef = typeof(Raw).GetMethod(nameof(WriteArray), BindingFlags.Static | BindingFlags.NonPublic)!;
 
 		/// <summary>A value type without references (what the game's command layout writes inline).</summary>
-		public static bool IsUnmanaged(Type type) => Unmanaged.GetOrAdd(type, t =>
+		public static bool IsUnmanaged(Type type) => Unmanaged.GetOrAdd(type, static t =>
 		{
 			var inner = Nullable.GetUnderlyingType(t) ?? t;
 			return inner.IsValueType && !(bool)typeof(RuntimeHelpers).GetMethod(nameof(RuntimeHelpers.IsReferenceOrContainsReferences))!.MakeGenericMethod(inner).Invoke(null, null)!;
 		});
 
+		private static int TypeSize(Type declared) => Sizes.GetOrAdd(declared, static t =>
+		{
+			var inner = Nullable.GetUnderlyingType(t);
+			var method = inner != null ? NullableSizeDef.MakeGenericMethod(inner) : ValueSizeDef.MakeGenericMethod(t);
+			return (int)method.Invoke(null, null)!;
+		});
+
+		public static int SizeOf(OwnArg arg)
+		{
+			Type declared = arg.Inline ?? throw new InvalidOperationException("an inline argument without its type");
+			return TypeSize(declared);
+		}
+
+		public static int SizeOfArray(Array array)
+		{
+			Type element = array.GetType().GetElementType() ?? throw new InvalidOperationException("a span argument without an element type");
+			return checked(array.Length * TypeSize(element));
+		}
+
+		public static void Write(ref byte target, ref nint offset, int size, OwnArg arg)
+		{
+			Type declared = arg.Inline ?? throw new InvalidOperationException("an inline argument without its type");
+			DirectWriters.GetOrAdd(declared, static t =>
+			{
+				var inner = Nullable.GetUnderlyingType(t);
+				var method = inner != null ? WriteNullableDef.MakeGenericMethod(inner) : WriteValueDef.MakeGenericMethod(t);
+				return method.CreateDelegate<BufferValueWriter>();
+			})(ref target, ref offset, size, arg.Value);
+		}
+
+		public static void WriteArray(ref byte target, ref nint offset, int size, Array array)
+		{
+			DirectArrayWriters.GetOrAdd(array.GetType().GetElementType()!, static t =>
+				WriteArrayDef.MakeGenericMethod(t).CreateDelegate<BufferArrayWriter>())(ref target, ref offset, size, array);
+		}
+
 		public static byte[] Of(OwnArg arg)
 		{
 			Type declared = arg.Inline ?? throw new InvalidOperationException("an inline argument without its type");
-			return Writers.GetOrAdd(declared, t =>
+			return Writers.GetOrAdd(declared, static t =>
 			{
 				var inner = Nullable.GetUnderlyingType(t);
 				var method = inner != null ? NullableDef.MakeGenericMethod(inner) : ValueDef.MakeGenericMethod(t);
-				return method.CreateDelegate<Func<object?, byte[]>>();
+				return method.CreateDelegate<Func<object, byte[]>>();
 			})(arg.Value);
 		}
 
-		public static int SizeOf(OwnArg arg) => Of(arg).Length;
+		public static byte[] OfArray(Array array) => ArrayWriters.GetOrAdd(array.GetType().GetElementType()!, static t => ArrayDef.MakeGenericMethod(t).CreateDelegate<Func<Array, byte[]>>())(array);
 
-		public static byte[] OfArray(Array array) => ArrayWriters.GetOrAdd(array.GetType().GetElementType()!, t => ArrayDef.MakeGenericMethod(t).CreateDelegate<Func<Array, byte[]>>())(array);
+		private static int ValueSize<T>() where T : struct => Unsafe.SizeOf<T>();
 
-		private static byte[] ValueBytes<T>(object? boxed) where T : struct
+		private static int NullableSize<T>() where T : struct => Unsafe.SizeOf<T?>();
+
+		private static void WriteValue<T>(ref byte target, ref nint offset, int size, object boxed) where T : struct
+		{
+			T value = boxed is T v ? v : default;
+			CBMarshal.WriteDynamic(ref target, ref offset, size, MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in value)));
+		}
+
+		private static void WriteNullable<T>(ref byte target, ref nint offset, int size, object boxed) where T : struct
+		{
+			T? value = boxed is T v ? v : null;
+			CBMarshal.WriteDynamic(ref target, ref offset, size, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T?, byte>(ref value), Unsafe.SizeOf<T?>()));
+		}
+
+		private static void WriteArray<T>(ref byte target, ref nint offset, int size, Array array) where T : struct
+			=> ReplicationCommandBuffer.BlittableSpanPayload.Serialize(ref target, ref offset, size, MemoryMarshal.AsBytes(((T[])array).AsSpan()));
+
+		private static byte[] ValueBytes<T>(object boxed) where T : struct
 		{
 			T value = boxed is T v ? v : default;
 			return MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in value)).ToArray();
 		}
 
-		private static byte[] NullableBytes<T>(object? boxed) where T : struct
+		private static byte[] NullableBytes<T>(object boxed) where T : struct
 		{
 			T? value = boxed is T v ? v : null;
 			return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T?, byte>(ref value), Unsafe.SizeOf<T?>()).ToArray();
