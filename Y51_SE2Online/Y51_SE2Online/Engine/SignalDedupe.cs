@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Keen.VRage.DCS.Components;
@@ -29,11 +30,12 @@ internal sealed class SignalDedupe
 	};
 
 	private static readonly bool Off = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "signals:all");
+	private static readonly ConcurrentDictionary<Type, bool> ByValueTypes = new();
 
 	/// <summary>A setter the server repeats with the same values (what IsRepeat may skip for a player).</summary>
 	public static bool IsStateSignal(string name) => StateSignals.Contains(name);
 
-	private readonly Dictionary<(string Signal, object Target), object?[]> _last = new();
+	private readonly Dictionary<(string Signal, object Target), object[]> _last = new();
 	private readonly Dictionary<Entity, List<string>> _signalsOf = new(ReferenceEqualityComparer.Instance);
 
 	public long Skipped;
@@ -51,24 +53,35 @@ internal sealed class SignalDedupe
 		if (Off || args.Length == 0) return false;
 		string name = signal.Name;
 		if (!StateSignals.Contains(name)) return false;
-		var values = new object?[args.Length];
-		for (int i = 0; i < values.Length; i++)
-		{
-			object? value = args[i].Value;
-			if (!ByValue(value)) return false;
-			values[i] = value;
-		}
 		// The first argument is the entity the signal is raised on; anything else and the repeat cannot be told apart.
-		if (values[0] is not Entity target || exact(target)) return false;
+		if (args[0].Value is not Entity target || exact(target)) return false;
+		for (int i = 1; i < args.Length; i++)
+			if (!ByValue(args[i].Value)) return false;
 		var key = (name, (object)target);
-		if (_last.TryGetValue(key, out var last) && last.AsSpan().SequenceEqual(values, Comparer.Instance))
+		if (_last.TryGetValue(key, out var last) && last.Length == args.Length)
 		{
-			Skipped++;
-			return true;
+			int diff = -1;
+			for (int i = 1; i < args.Length; i++)
+			{
+				if (!object.Equals(last[i], args[i].Value))
+				{
+					diff = i;
+					break;
+				}
+			}
+			if (diff < 0)
+			{
+				Skipped++;
+				return true;
+			}
+			for (int i = diff; i < args.Length; i++) last[i] = args[i].Value;
+			return false;
 		}
 		// ponytail: one entry per entity and signal for the peer's life, cleared wholesale past 20000 (removed entities
 		// are never pruned one by one).
 		if (_last.Count > 20000) { _last.Clear(); _signalsOf.Clear(); }
+		var values = new object[args.Length];
+		for (int i = 0; i < values.Length; i++) values[i] = args[i].Value;
 		if (_last.TryAdd(key, values))
 		{
 			if (!_signalsOf.TryGetValue(target, out var signals)) _signalsOf[target] = signals = new List<string>(2);
@@ -78,14 +91,6 @@ internal sealed class SignalDedupe
 		return false;
 	}
 
-	private static bool ByValue(object? value) => value is null or string or Entity
-		|| value.GetType().IsValueType
-		|| value.GetType().Name.EndsWith("Definition", StringComparison.Ordinal);
-
-	private sealed class Comparer : IEqualityComparer<object?>
-	{
-		public static readonly Comparer Instance = new();
-		public new bool Equals(object? a, object? b) => object.Equals(a, b);
-		public int GetHashCode(object? o) => o?.GetHashCode() ?? 0;
-	}
+	private static bool ByValue(object value) => value is null or string or Entity
+		|| ByValueTypes.GetOrAdd(value.GetType(), static t => t.IsValueType || t.Name.EndsWith("Definition", StringComparison.Ordinal));
 }
