@@ -57,6 +57,8 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     public double NametagRange { get; set; } = 200;
     public bool SpawnNearHost { get; set; }
     public bool AutoReconnect { get; set; } = true;
+    /// <summary>Joining: pace local character inputs to a slow server (&lt; 58 ticks/s) to reduce input queue lag and pullback; opt-in.</summary>
+    public bool SlowServerPacing { get; set; }
     public int InterpolationMs { get; set; } = 60;
     public int StateBudgetKiB { get; set; } = 1024;
     public string Password { get; set; } = "";
