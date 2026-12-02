@@ -155,11 +155,15 @@ internal sealed class OwnSignals : IFrameSerializer
 		_ => throw new InvalidOperationException("unknown argument kind " + arg.Kind),
 	};
 
+	[ThreadStatic] private static ReplicationCommandBuffer _replayBuffer;
+
 	/// <summary>Replays one signal into the session (scene thread), as the game replays its own inbound signals; false when
 	/// this game has no such signal.</summary>
 	public static bool Replay(OwnHost host, OwnSignal signal)
 	{
-		Singleton<PoolManager>.Instance.Borrow<ReplicationCommandBuffer>(out var buffer);
+		var buffer = _replayBuffer;
+		if (buffer != null) _replayBuffer = null;
+		else Singleton<PoolManager>.Instance.Borrow(out buffer);
 		try
 		{
 			if (!Write(buffer, signal)) return false;
@@ -170,7 +174,8 @@ internal sealed class OwnSignals : IFrameSerializer
 		finally
 		{
 			buffer.Clear();
-			Singleton<PoolManager>.Instance.Return(buffer);
+			if (_replayBuffer == null) _replayBuffer = buffer;
+			else Singleton<PoolManager>.Instance.Return(buffer);
 		}
 	}
 
