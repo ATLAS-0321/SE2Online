@@ -1,6 +1,6 @@
-# SE2 Online 0.19 on SE2 4.2
+# SE2 Online 1.0.0 on SE2 4.2
 
-Worktree `D:\SE2Online-port\wt-190`, branch `dev-0.19` (from 0.18.8, e4c4019). Target game is the playtest install
+Worktree `D:\SE2Online-port\wt-190`, branch `dev-1.0.0` (from 0.18.8, e4c4019). Target game is the playtest install
 `G:\SteamLibrary\steamapps\common\SpaceEngineers2Playtest\Game2` (SpaceEngineers2.dll 4.2.0.1334). Decompiled reference is
 `C:\Users\Albin\.se2-dev\game-code` at 4.2.0.1326 (HEAD). Diffs against 4.0 come from `git diff a291b0479 HEAD`. Game paths below
 are relative to its `Decompiled/` folder.
@@ -182,7 +182,7 @@ At runtime, `Core/HookTargets.cs` still names `GameBuild = "4.0.0.3169"` and 106
    so it follows a cloud world when the lease moves to another member. Test hand-over between two hosts.
 6. **Dedicated parity pass on 4.2.** Check own prediction against 4.2 physics and possession changes, and late-join
    staged spawns.
-7. **Release plumbing.** Version 0.19.0, protocol bump, `Build.ps1`/`preflight` and the runtime ZIP for 4.2,
+7. **Release plumbing.** Version 1.0.0, protocol bump, `Build.ps1`/`preflight` and the runtime ZIP for 4.2,
    `Tests/NetGate` allow-list, and Tests repointed to the playtest.
 
 ## Risks
@@ -199,7 +199,7 @@ At runtime, `Core/HookTargets.cs` still names `GameBuild = "4.0.0.3169"` and 106
 
 ## User decisions (2026-12-01)
 
-1. No co-op release with Keen's admission only. 0.19 co-op ships with every SE2 Online feature (join gate, password,
+1. No co-op release with Keen's admission only. 1.0.0 co-op ships with every SE2 Online feature (join gate, password,
    whitelist, bans, kick, admin, chat, permissions, panel, cleanup and the rest) on top of Keen's co-op features. Steps
    3 and 4 are release blockers.
 2. The netcode is picked by how the player joined. Our browser or IP means our netcode. A Keen invite or join code means
@@ -209,7 +209,7 @@ At runtime, `Core/HookTargets.cs` still names `GameBuild = "4.0.0.3169"` and 106
 
 ## Status after phase 2 (2026-12-01)
 
-The plugin builds with 0 errors against the playtest (4.2.0.1334), commits `c8efa4d` to `893b76a` on `dev-0.19`. Nothing
+The plugin builds with 0 errors against the playtest (4.2.0.1334), commits `c8efa4d` to `893b76a` on `dev-1.0.0`. Nothing
 is fenced. The 1334 assemblies the plugin uses were decompiled to the session scratchpad; 1326 was close enough for every
 lookup.
 
@@ -237,7 +237,7 @@ lookup.
 ### Wire format
 
 - Story leaves now travel as their runtime type, because 4.2 has no `StoryFieldValue<T>` box. Old clients cannot read
-  them, so 0.19 needs a protocol bump.
+  them, so 1.0.0 needs a protocol bump.
 
 ### HookTargets: 26 of 101 engine members still have no 4.2 counterpart
 
@@ -286,8 +286,8 @@ The hook-target checker (`hookcheck`, session scratchpad) lists them. Everything
 - The 26 gaps from phase 2 were registry entries that nothing hooked any more (4.0 probes). They are deleted.
   `CharacterRemovalGuard` is dropped, because 4.2 no longer leaks the subscription it guarded.
 - The protocol is 22.
-- Tests live in worktree `D:\SE2Online-port\wt-190-tests`, branch `dev-0.19-tests`. The harness is
-  `D:\SE2Online-port\release-0.19.0`, with junctions to wt-190 and wt-190-tests. All of Build.ps1's test stages pass on
+- Tests live in worktree `D:\SE2Online-port\wt-190-tests`, branch `dev-1.0.0-tests`. The harness is
+  `D:\SE2Online-port\release-1.0.0`, with junctions to wt-190 and wt-190-tests. All of Build.ps1's test stages pass on
   the playtest:
   - NetGate
   - OwnNet (114 passed)
@@ -334,7 +334,7 @@ The hook-target checker (`hookcheck`, session scratchpad) lists them. Everything
   button also sets `FriendsCanJoin`.
 - **Joining.** A Keen invite or join code becomes an SE2 Online join (`OnlineSettings.KeenJoinOptions`), and the game builds
   the world itself. SE2 Online's mod preparation is skipped on that path, because 4.2's handshake checks mods.
-- The test build is 0.19.0-test2 (`D:\SE2Online-port\release-0.19.0\dist\0.19.0-test2`). All Build.ps1 stages pass.
+- The test build is 1.0.0-test2 (`D:\SE2Online-port\release-1.0.0\dist\1.0.0-test2`). All Build.ps1 stages pass.
 
 ### Untested and open
 
