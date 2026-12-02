@@ -205,6 +205,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("control panel group names", () => NameSync.Install(_harmony));
 		Optional("control panel groups for simultaneous viewers", () => ControlPanelGroupReplication.Install(_harmony));
 		Optional("join status", () => JoinStatusUi.Install(_harmony));
+		Optional("other plugins' hotkeys wait while typing", () => TypingGuard.Install(_harmony));
 		Optional("SE2 Online loading screen", () => LoadScreenOverlay.Install(_harmony));
 		Optional("client clock", () => KeenNetcode.ClientClock.Install(_harmony));
 		Optional("own character movement", () => KeenNetcode.OwnMotion.Install(_harmony));

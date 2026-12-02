@@ -225,7 +225,7 @@ internal static class WorkshopMods
 				{
 					return $"The host's Workshop mod {mod.Describe()} did not download for {StallMs / 1000} s. It may be private, removed, or not a Space Engineers 2 item.";
 				}
-				progress?.Invoke($"Workshop mod {i + 1} of {needed.Count}: {needed[i].Title}  /  {got / 1048576.0:0.0} of {total / 1048576.0:0.0} MiB", (i + (total > 0 ? (double)got / total : 0)) / needed.Count);
+				progress?.Invoke($"Workshop mod {i + 1} of {needed.Count}: {needed[i].Title}  /  " + (total == 0 ? $"waiting for Steam to start it ({itemBytes / 1048576.0:0.0} MiB)" : $"{got / 1048576.0:0.0} of {total / 1048576.0:0.0} MiB"), (i + (total > 0 ? (double)got / total : 0)) / needed.Count);
 				await System.Threading.Tasks.Task.Delay(250, stop);
 			}
 			doneBytes += itemBytes;
