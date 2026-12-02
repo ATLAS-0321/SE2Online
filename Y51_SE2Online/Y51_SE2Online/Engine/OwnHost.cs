@@ -10,6 +10,8 @@ using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Definitions.Internal;
 using Keen.VRage.Library.Serialization;
+using Keen.VRage.Library.Serialization.Binary;
+using Keen.VRage.Library.Serialization.Binary.Archive;
 using Keen.VRage.Library.Utils;
 using Keen.VRage.Multiplayer;
 using Keen.VRage.Multiplayer.Replications;
@@ -137,6 +139,17 @@ internal sealed class OwnHost
 		if (_root != null) Replay.OverrideHandlers(_root);
 	}
 
+	// Engine frames are already compressed off-thread by StreamDeflater; skipping Keen's default synchronous Brotli
+	// compression on archive bundle/type/chunk tables saves main-thread CPU and lets StreamDeflater compress repeated
+	// type names across consecutive frames. Uncompressed tables are natively supported by unmodified clients.
+	private static readonly BinarySerializationParameters UncompressedTables = new()
+	{
+		MainChunkCompression = CompressionType.None,
+		TypeTableCompression = CompressionType.None,
+		ChunkTableCompression = CompressionType.None,
+		BundleTableCompression = CompressionType.None,
+	};
+
 	/// <summary>
 	/// The services the game's serializers look up: definitions by id, the session, and every reference as a network id
 	/// of <paramref name="ids"/> (or of this side's table). The replication components add their own reference contexts
@@ -146,7 +159,7 @@ internal sealed class OwnHost
 	{
 		var builder = ServiceLocatorContext.Builder.Create(default(ReadOnlySpan<object>));
 		builder.Add(target);
-		builder.Add(_definitions).Add(_sessionContext).Add(ImmutableSingleton<SkipNonSharedObjectValidation>.Instance).Add(SerializationOverrides.AllowConfigurationSerialization);
+		builder.Add(_definitions).Add(_sessionContext).Add(UncompressedTables).Add(ImmutableSingleton<SkipNonSharedObjectValidation>.Instance).Add(SerializationOverrides.AllowConfigurationSerialization);
 		var provider = ReplicationSerializationContextProvider.Configure(ref builder, ids ?? Ids);
 		Replication.ConfigureSerialization(provider, ref builder);
 		return builder;

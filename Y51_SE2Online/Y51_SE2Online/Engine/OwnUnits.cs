@@ -31,7 +31,17 @@ internal static class OwnArchive
 	/// <summary>A value and the type it is declared as (the slot it fills), which picks how it is written.</summary>
 	public readonly record struct Leaf(Type Declared, object? Value);
 
-	private static string Chunk(int i) => i == 0 ? "[Main]" : i.ToString();
+	private static readonly string[] ChunkNames = BuildChunkNames();
+
+	private static string[] BuildChunkNames()
+	{
+		var names = new string[256];
+		names[0] = "[Main]";
+		for (int i = 1; i < names.Length; i++) names[i] = i.ToString();
+		return names;
+	}
+
+	private static string Chunk(int i) => (uint)i < (uint)ChunkNames.Length ? ChunkNames[i] : i.ToString();
 
 	private static readonly ConcurrentDictionary<Type, Func<object?, object>> Boxers = new();
 
@@ -43,14 +53,60 @@ internal static class OwnArchive
 
 	private static object BoxAs<T>(object? value) => new StoryFieldValue<T> { Value = value is T typed ? typed : default! };
 
+	[ThreadStatic] private static MemoryStream _archiveStream;
+	private const int MaxPooledStreamCapacity = 256 * 1024;
+
+	private static MemoryStream BorrowArchiveStream()
+	{
+		var ms = _archiveStream;
+		if (ms != null) { _archiveStream = null; ms.SetLength(0); return ms; }
+		return new MemoryStream(1024);
+	}
+
+	private static void ReturnArchiveStream(MemoryStream ms)
+	{
+		if (_archiveStream == null && ms.Capacity <= MaxPooledStreamCapacity)
+		{
+			ms.SetLength(0);
+			_archiveStream = ms;
+		}
+		else ms.Dispose();
+	}
+
+	private static void WriteInto(MemoryStream stream, List<Leaf> leaves, ServiceLocatorContext.Builder services)
+	{
+		using var context = new SerializationContext(stream, "SE2 Online values", services) { LeaveStreamOpen = true };
+		using var writer = new BinaryArchiveWriter(context);
+		for (int i = 0; i < leaves.Count; i++) writer.AddChunk<object>(Chunk(i), Box(leaves[i]));
+	}
+
 	public static byte[] Write(List<Leaf> leaves, ServiceLocatorContext.Builder services)
 	{
 		if (leaves.Count == 0) return Array.Empty<byte>();
-		using var stream = new MemoryStream();
-		using var context = new SerializationContext(stream, "SE2 Online values", services);
-		using (var writer = new BinaryArchiveWriter(context))
-			for (int i = 0; i < leaves.Count; i++) writer.AddChunk<object>(Chunk(i), Box(leaves[i]));
-		return stream.ToArray();
+		var stream = BorrowArchiveStream();
+		try
+		{
+			WriteInto(stream, leaves, services);
+			return stream.ToArray();
+		}
+		finally { ReturnArchiveStream(stream); }
+	}
+
+	internal static void WriteLengthPrefixed(BinaryWriter w, List<Leaf> leaves, ServiceLocatorContext.Builder services)
+	{
+		if (leaves.Count == 0) { w.Write(0); return; }
+		var stream = BorrowArchiveStream();
+		try
+		{
+			WriteInto(stream, leaves, services);
+			int len = checked((int)stream.Length);
+			w.Write(len);
+			if (stream.TryGetBuffer(out ArraySegment<byte> seg))
+				w.Write(seg.Array!, seg.Offset, len);
+			else
+				w.Write(stream.ToArray());
+		}
+		finally { ReturnArchiveStream(stream); }
 	}
 
 	/// <summary>Every value of an archive; one that cannot be read here (it names an object this side does not have) is a
@@ -127,10 +183,12 @@ internal static class OwnArchive
 	// repeated VRage/Game2 type names). Keep a bounded inflation ratio while still enforcing ArchiveCap and unpacked chunks.
 	private const long MaxTableRatio = 64;
 
+	[ThreadStatic] private static List<KeyValuePair<string, ChunkArchiveEntry>> _chunkList;
+
 	private static void CheckSizes(ArraySegment<byte> bytes, SerializationContext context)
 	{
-		using var probe = new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: false);
-		var header = BinaryArchiveParser.TryReadHeader(probe, out var validation) ?? throw new InvalidDataException("values: " + validation);
+		context.Stream.Position = 0;
+		var header = BinaryArchiveParser.TryReadHeader(context.Stream, out var validation) ?? throw new InvalidDataException("values: " + validation);
 		long limit = Math.Min(ArchiveCap(_fromServer && !_budgeted), bytes.Count * MaxTableRatio + 4096), total = 0;
 		// Tables may be packed (the game's writer packs its type table) but inflate at most MaxTableRatio:1; chunks are written unpacked.
 		void Entry(long offset, long size, long inflated, CompressionType compression, bool chunk)
@@ -151,11 +209,22 @@ internal static class OwnArchive
 		CheckTypeTable(bytes, header);
 		if (!header.HasChunkTable) return;
 		context.Stream.Position = 0;
-		var chunks = new List<KeyValuePair<string, ChunkArchiveEntry>>(header.ChunkCount);
-		new BinaryArchiveParser(context).ReadChunkTable(in header, chunks);
-		long before = total;
-		foreach (var (_, chunk) in chunks) Entry(chunk.Offset, chunk.EntrySize, chunk.UncompressedSize, chunk.CompressionType, true);
-		Spend(total - before);
+		var chunks = _chunkList;
+		if (chunks != null) { _chunkList = null; chunks.Clear(); }
+		else chunks = new List<KeyValuePair<string, ChunkArchiveEntry>>(header.ChunkCount);
+		try
+		{
+			if (chunks.Capacity < header.ChunkCount) chunks.Capacity = header.ChunkCount;
+			new BinaryArchiveParser(context).ReadChunkTable(in header, chunks);
+			long before = total;
+			foreach (var (_, chunk) in chunks) Entry(chunk.Offset, chunk.EntrySize, chunk.UncompressedSize, chunk.CompressionType, true);
+			Spend(total - before);
+		}
+		finally
+		{
+			chunks.Clear();
+			if (_chunkList == null && chunks.Capacity <= 4096) _chunkList = chunks;
+		}
 	}
 
 	// Deepest chain of type names and schemas the game's resolver may recurse through (it recurses once per link).
@@ -354,26 +423,64 @@ internal static class OwnArchive
 /// <summary>SE2 Online's units of the engine wire: signals, stories and object batches, with their values in an <see cref="OwnArchive"/>.</summary>
 internal static class OwnUnits
 {
+	[ThreadStatic] private static List<OwnArchive.Leaf> _leaves;
+	[ThreadStatic] private static MemoryStream _unitStream;
+	private const int MaxPooledLeaves = 4096, MaxPooledUnitStream = 256 * 1024;
+
+	private static List<OwnArchive.Leaf> BorrowLeaves()
+	{
+		var list = _leaves;
+		if (list != null) { _leaves = null; list.Clear(); return list; }
+		return new List<OwnArchive.Leaf>(32);
+	}
+
+	private static void ReturnLeaves(List<OwnArchive.Leaf> list)
+	{
+		list.Clear();
+		if (_leaves == null && list.Capacity <= MaxPooledLeaves) _leaves = list;
+	}
+
+	private static MemoryStream BorrowUnitStream()
+	{
+		var ms = _unitStream;
+		if (ms != null) { _unitStream = null; ms.SetLength(0); return ms; }
+		return new MemoryStream(1024);
+	}
+
+	private static void ReturnUnitStream(MemoryStream ms)
+	{
+		if (_unitStream == null && ms.Capacity <= MaxPooledUnitStream) { ms.SetLength(0); _unitStream = ms; }
+		else ms.Dispose();
+	}
+
 	// --- signals: [u16 n]{[string name][u8 argc]{[u8 kind] kind data}} [archive] ---
 
 	public static byte[] WriteSignals(IReadOnlyList<OwnSignal> signals, OwnIds ids, ServiceLocatorContext.Builder services)
 	{
 		if (signals.Count > ushort.MaxValue)
 			throw new ArgumentOutOfRangeException(nameof(signals), $"signal block has {signals.Count} signals (max {ushort.MaxValue})");
-		var leaves = new List<OwnArchive.Leaf>();
-		using var ms = new MemoryStream();
-		using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+		var leaves = BorrowLeaves();
+		var ms = BorrowUnitStream();
+		try
 		{
-			w.Write((ushort)signals.Count);
-			foreach (OwnSignal signal in signals)
+			using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
 			{
-				w.Write(signal.Name);
-				w.Write((byte)signal.Args.Length);
-				foreach (OwnArg arg in signal.Args) WriteArg(w, arg, ids, leaves);
+				w.Write((ushort)signals.Count);
+				foreach (OwnSignal signal in signals)
+				{
+					w.Write(signal.Name);
+					w.Write((byte)signal.Args.Length);
+					foreach (OwnArg arg in signal.Args) WriteArg(w, arg, ids, leaves);
+				}
+				WriteArchive(w, leaves, services);
 			}
-			WriteArchive(w, leaves, services);
+			return ms.ToArray();
 		}
-		return ms.ToArray();
+		finally
+		{
+			ReturnLeaves(leaves);
+			ReturnUnitStream(ms);
+		}
 	}
 
 	private static void WriteArg(BinaryWriter w, OwnArg arg, OwnIds ids, List<OwnArchive.Leaf> leaves)
@@ -427,7 +534,7 @@ internal static class OwnUnits
 			for (int a = 0; a < args.Length; a++) args[a] = ReadArg(r);
 			raw.Add((name, args));
 		}
-		var leaves = ReadArchive(r, services);
+		var leaves = ReadArchive(bytes, r, services);
 		var signals = new List<OwnSignal>(count);
 		foreach (var (name, args) in raw)
 		{
@@ -530,36 +637,52 @@ internal static class OwnUnits
 
 	public static byte[] WriteMove(OwnStoryMove move, ServiceLocatorContext.Builder services)
 	{
-		var leaves = new List<OwnArchive.Leaf>();
-		using var ms = new MemoryStream();
-		using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+		var leaves = BorrowLeaves();
+		var ms = BorrowUnitStream();
+		try
 		{
-			w.Write((byte)1);
-			w.Write(move.TypeName);
-			w.Write(move.State);
-			w.Write((ushort)move.Fields.Count);
-			foreach (var (index, declared, value) in move.Fields)
+			using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
 			{
-				w.Write((ushort)index);
-				w.Write(value != null);
-				if (value != null) w.Write(Leaf(leaves, declared, value));
+				w.Write((byte)1);
+				w.Write(move.TypeName);
+				w.Write(move.State);
+				w.Write((ushort)move.Fields.Count);
+				foreach (var (index, declared, value) in move.Fields)
+				{
+					w.Write((ushort)index);
+					w.Write(value != null);
+					if (value != null) w.Write(Leaf(leaves, declared, value));
+				}
+				WriteArchive(w, leaves, services);
 			}
-			WriteArchive(w, leaves, services);
+			return ms.ToArray();
 		}
-		return ms.ToArray();
+		finally
+		{
+			ReturnLeaves(leaves);
+			ReturnUnitStream(ms);
+		}
 	}
 
 	public static byte[] WriteCompletion(IStoryCompletion completion, ServiceLocatorContext.Builder services)
 	{
-		var leaves = new List<OwnArchive.Leaf>();
-		using var ms = new MemoryStream();
-		using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+		var leaves = BorrowLeaves();
+		var ms = BorrowUnitStream();
+		try
 		{
-			w.Write((byte)2);
-			w.Write(Leaf(leaves, typeof(object), completion));
-			WriteArchive(w, leaves, services);
+			using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+			{
+				w.Write((byte)2);
+				w.Write(Leaf(leaves, typeof(object), completion));
+				WriteArchive(w, leaves, services);
+			}
+			return ms.ToArray();
 		}
-		return ms.ToArray();
+		finally
+		{
+			ReturnLeaves(leaves);
+			ReturnUnitStream(ms);
+		}
 	}
 
 	/// <summary>A story unit: a move (with its id) or a completion; throws when it cannot be read here.</summary>
@@ -570,7 +693,7 @@ internal static class OwnUnits
 		if (kind == 2)
 		{
 			int leaf = r.ReadInt32();
-			var leaves = ReadArchive(r, services);
+			var leaves = ReadArchive(bytes, r, services);
 			return leaves.Get(leaf) as IStoryCompletion ?? throw new InvalidDataException("a story completion that is none");
 		}
 		if (kind != 1) throw new InvalidDataException("unknown story unit " + kind);
@@ -582,7 +705,7 @@ internal static class OwnUnits
 			int index = r.ReadUInt16();
 			fields[i] = (index, r.ReadBoolean() ? r.ReadInt32() : -1);
 		}
-		var values = ReadArchive(r, services);
+		var values = ReadArchive(bytes, r, services);
 		foreach (var (index, leaf) in fields)
 		{
 			// The game's reader leaves a skip-on-fail field naming a removed object as null and the story then dereferences it
@@ -719,17 +842,15 @@ internal static class OwnUnits
 	}
 
 	private static void WriteArchive(BinaryWriter w, List<OwnArchive.Leaf> leaves, ServiceLocatorContext.Builder services)
-	{
-		byte[] archive = OwnArchive.Write(leaves, services);
-		w.Write(archive.Length);
-		w.Write(archive);
-	}
+		=> OwnArchive.WriteLengthPrefixed(w, leaves, services);
 
-	private static OwnArchive.Leaves ReadArchive(BinaryReader r, ServiceLocatorContext.Builder services)
+	private static OwnArchive.Leaves ReadArchive(byte[] source, BinaryReader r, ServiceLocatorContext.Builder services)
 	{
 		int length = r.ReadInt32();
-		if (length < 0 || length > r.BaseStream.Length - r.BaseStream.Position) throw new InvalidDataException($"a unit claims {length} bytes of values");
-		return OwnArchive.Read(r.ReadBytes(length), services);
+		int pos = checked((int)r.BaseStream.Position);
+		if (length < 0 || length > source.Length - pos) throw new InvalidDataException($"a unit claims {length} bytes of values");
+		r.BaseStream.Position = pos + length;
+		return OwnArchive.Read(new ArraySegment<byte>(source, pos, length), services);
 	}
 
 	public static string TypeName(Type type) => type.AssemblyQualifiedName ?? type.FullName ?? type.Name;
