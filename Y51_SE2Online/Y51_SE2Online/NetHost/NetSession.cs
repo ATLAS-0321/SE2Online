@@ -265,6 +265,14 @@ internal sealed partial class NetSession
 		return list;
 	}
 
+	/// <summary>Snapshot stats for a single connected peer, or false when gone.</summary>
+	internal bool TryGetPeerStats(PeerId peer, out PeerStats stats)
+	{
+		stats = null;
+		MpTransport t = _transport;
+		return t != null && !_stop && t.TryGetStats(peer, out stats);
+	}
+
 	public string DescribeStatus()
 	{
 		StringBuilder sb = new StringBuilder();
