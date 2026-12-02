@@ -88,6 +88,11 @@ internal static class MotionSmoothing
 	// Bodies whose playback failed: left to the game's own playback while this world lasts (under Gate).
 	private static readonly HashSet<Entity> Refused = new();
 
+	// Unscaled server-reported linear speed (m/s) per played-back root body at the current playout cursor.
+	// Read by the cockpit speedometer so Havok's kinematic catch-up velocity and playout rate scaling do not
+	// cause the displayed speed to spike past the speed limit or jitter during server catch-up bursts.
+	private static readonly ConcurrentDictionary<Entity, float> ServerSpeeds = new();
+
 	/// <summary>A joined player's game: SE2 Online plays back everything the server moves (<see cref="Sync.PlayoutClock"/>).</summary>
 	private static bool Playout => _playoutInstalled && MpPlugin.App?.ServerSession == null && Y51_SE2Online.NetHost.NetSession.Current?.Client != null;
 
@@ -98,6 +103,7 @@ internal static class MotionSmoothing
 		_characters = new();
 		Widened.Clear();
 		Buffered.Clear();
+		ServerSpeeds.Clear();
 		lock (Gate)
 		{
 			Held.Clear();
@@ -135,6 +141,16 @@ internal static class MotionSmoothing
 			Clock.Wall = !WallOff;
 			Sync.PlayoutTrack<EntityMotionState>.SplitReordered = !MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "playgap:off");
 			harmony.Patch(AccessTools.Method(typeof(MotionInterpolationSessionComponent), "AdvanceClock"), prefix: new HarmonyMethod(typeof(MotionSmoothing), nameof(AdvanceClockPrefix)));
+			try
+			{
+				var updateSpeedometer = AccessTools.Method(typeof(Keen.Game2.Client.UI.HUD.Movement.MovementHUDScreenViewModel), "UpdateSpeedometer");
+				if (updateSpeedometer != null)
+					harmony.Patch(updateSpeedometer, prefix: new HarmonyMethod(typeof(MotionSmoothing), nameof(SpeedometerPrefix)));
+			}
+			catch (Exception ex)
+			{
+				GameLog.Instance.Warn("motion: speedometer patch not installed for this game build (" + ex.GetType().Name + ": " + ex.Message + ")");
+			}
 			_playoutInstalled = true;
 		}
 		GameLog.Instance.Info(on ? $"motion: the game's motion playback (interpolation) is on; {(_playoutInstalled ? "a joined game plays everything the server moves on SE2 Online's playback clock" : "the game's own clock")}; on a hosting game other characters {HoldFrames} frames back{(_buffer ? ", their samples buffered" : "")}" : "motion: playback left off (-y51online:interpolate:off); replicated motion snaps to each sample");
@@ -425,6 +441,7 @@ internal static class MotionSmoothing
 	{
 		if (!Tracks.Remove(entity, out var track)) return;
 		AskedParent.Remove(entity);
+		ServerSpeeds.TryRemove(entity, out _);
 		var scene = MpPlugin.App?.ClientSession?.Scene;
 		if (scene == null || !ReferenceEquals(entity.Scene, scene) || SyncEngine.EngineCodec.IsDead(entity) || !track.Last(out var last)) return;
 		ref var history = ref DataMarshal.TryGetDataPointer<MotionHistory>(scene, entity.DEntity, writeAccess: true);
@@ -504,6 +521,7 @@ internal static class MotionSmoothing
 					if (MotionTrace.Recording) MotionTrace.Play(entity, (long)cursor, previous.ServerTime.Ticks, next.ServerTime.Ticks, extrapolating, track.Lead, Clock.Newest);
 					if (extrapolating) PlayoutHolds++;
 					AskParent(session, entity, in next);
+					UpdateServerSpeed(entity, in previous, in next, cursor);
 					long lead = (long)track.Lead;
 					history.Previous = Scaled(Earlier(previous, lead), k);
 					history.Newest = Scaled(Earlier(next, lead), k);
@@ -545,7 +563,7 @@ internal static class MotionSmoothing
 					GameLog.Instance.WarnOnce("motion-playout-body", "motion: one body could not be played back; it goes back to the game's own playback: " + ex);
 				}
 			}
-			if (gone != null) foreach (var e in gone) { Tracks.Remove(e); AskedParent.Remove(e); }
+			if (gone != null) foreach (var e in gone) { Tracks.Remove(e); AskedParent.Remove(e); ServerSpeeds.TryRemove(e, out _); }
 			if (dropped != null) foreach (var e in dropped) Drop(e);
 			System.Threading.Interlocked.Exchange(ref _nextClock, clock);
 			System.Threading.Interlocked.Exchange(ref _nextStep, step);
@@ -669,6 +687,49 @@ internal static class MotionSmoothing
 		scaled.Body.LinearVelocity *= k;
 		scaled.Body.AngularVelocity *= k;
 		return scaled;
+	}
+
+	private static void UpdateServerSpeed(Entity entity, in EntityMotionState previous, in EntityMotionState next, double cursor)
+	{
+		if ((next.Flags & MotionStateFlags.HasBody) == 0 || next.ParentEpoch != 0)
+		{
+			ServerSpeeds.TryRemove(entity, out _);
+			return;
+		}
+		float speed;
+		if ((previous.Flags & MotionStateFlags.HasBody) != 0 && next.ServerTime > previous.ServerTime)
+		{
+			float t = (float)Math.Clamp((cursor - previous.ServerTime.Ticks) / (double)(next.ServerTime.Ticks - previous.ServerTime.Ticks), 0.0, 1.0);
+			speed = Keen.VRage.Library.Mathematics.Vector3.Lerp(previous.Body.LinearVelocity, next.Body.LinearVelocity, t).Length();
+		}
+		else
+		{
+			speed = next.Body.LinearVelocity.Length();
+		}
+		ServerSpeeds[entity] = speed;
+	}
+
+	// On a joined client, played-back ship grids are kinematic Havok bodies whose RigidBodyData.LinearVelocity is overwritten
+	// with (targetPose - currentPose) / dt (and scaled by the playout rate k). During server catch-up bursts or blends, that
+	// kinematic driving velocity briefly spikes past the ship's real speed limit (e.g. > 1200 km/h) and bounces up and down.
+	// Feed the HUD speedometer the ship's true unscaled server speed instead, leaving Havok physics and deck-carrying untouched.
+	private static bool SpeedometerPrefix(Keen.Game2.Client.UI.HUD.Movement.MovementHUDScreenViewModel __instance)
+	{
+		Entity target = __instance.TargetEntity;
+		if (target == null || !Playout || !ServerSpeeds.TryGetValue(target, out float speed)) return true;
+		__instance.Speed = speed < 1e-4f ? 0f : speed;
+		if (__instance._configuration != null)
+			__instance.ShowSafeSpeedIndicator = speed <= __instance._configuration.SafeSpeed * __instance._configuration.SafeSpeedTolerance;
+		if (target.Data.TryGet<Keen.Game2.Simulation.WorldObjects.Movement.SoftSpeedLimitData>(out var limit) && limit.Speed < __instance.MaxSpeed)
+		{
+			__instance.SoftSpeedLimit = limit.Speed;
+			__instance.ShowSoftSpeedLimit = true;
+		}
+		else
+		{
+			__instance.ShowSoftSpeedLimit = false;
+		}
+		return false;
 	}
 
 	/// <summary>The game's playback cursor for a character (MotionStateApplicationSystem.Cursor).</summary>
