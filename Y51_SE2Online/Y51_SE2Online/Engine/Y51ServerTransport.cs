@@ -50,7 +50,7 @@ internal sealed class Y51ServerTransport : Y51PeerTransport, IServerPeerTranspor
 	{
 		// A peer that connected again gets only its new transport's stream (sequence numbers of its own).
 		if (!Y51Replication.IsCurrent(this)) return;
-		if (!_send(message, state)) SendFailures++;
+		if (!_send(message, state)) System.Threading.Interlocked.Increment(ref SendFailures);
 	}
 
 	protected override void OnOverflow(string reason) => Y51_SE2Online.NetHost.NetSession.Current?.Disconnect(Peer, DisconnectCodes.ProtocolError, reason);

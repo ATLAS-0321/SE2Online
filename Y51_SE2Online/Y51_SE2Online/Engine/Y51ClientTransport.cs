@@ -63,7 +63,7 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 	{
 		// A player's sampled data is rare (the server samples); it rides the reliable lane with everything else.
 		if (state) return;
-		if (!_send(message)) SendFailures++;
+		if (!_send(message)) System.Threading.Interlocked.Increment(ref SendFailures);
 	}
 
 	private static readonly ConcurrentDictionary<(Type, Type), MethodInfo> Creators = new();
