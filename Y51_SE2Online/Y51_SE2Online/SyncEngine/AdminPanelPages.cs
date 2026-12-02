@@ -374,7 +374,7 @@ public sealed partial class AdminScreen
         var manager = Singleton<DefinitionManager>.Instance;
         var list = new List<PrefabDefinition>();
         foreach (var binding in manager.GetDefinitionsOfType<PrefabBindingDefinition>())
-            if (manager.TryGetDefinition(binding.ServerComposite, out PrefabDefinition prefab)) list.Add(prefab);
+            if (manager.TryGetDefinition(binding.ServerComposite, out Definition def) && def is PrefabDefinition prefab) list.Add(prefab);
         return list;
     }
 
