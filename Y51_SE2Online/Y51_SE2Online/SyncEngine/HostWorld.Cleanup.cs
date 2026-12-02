@@ -93,6 +93,7 @@ internal sealed partial class HostWorld
     internal void ReloadCoopCleanup() => _coopCleanup = null;
 
     private volatile string _cleanupStatusText = "The cleanup starts with the world.", _cleanupConfigJson = "";
+    private CleanupSettings _cleanupConfigSerializedFor;
 
     /// <summary>The cleanup's state line, built on the game thread every second (the net thread reads it for the panel).</summary>
     public string CleanupStatus() => _cleanupStatusText;
@@ -129,7 +130,11 @@ internal sealed partial class HostWorld
             {
                 _statusBuiltMs = now;
                 _cleanupStatusText = BuildCleanupStatus();
-                _cleanupConfigJson = JsonSerializer.Serialize(s);
+                if (!ReferenceEquals(s, _cleanupConfigSerializedFor))
+                {
+                    _cleanupConfigSerializedFor = s;
+                    _cleanupConfigJson = JsonSerializer.Serialize(s);
+                }
             }
             if (now - _vanillaAppliedMs > 60_000) { _vanillaAppliedMs = now; ApplyVanilla(session, s); }
             if (_cleanupState == null) LoadCleanupState();
@@ -198,16 +203,33 @@ internal sealed partial class HostWorld
 
     private static double Nearest(List<Vector3D> players, IEnumerable<Entity> entities)
     {
-        double best = double.MaxValue;
+        if (players.Count == 0) return double.MaxValue;
+        double bestSq = double.MaxValue;
         foreach (var e in entities)
         {
             var at = e.Data.GetWorldTransform().Position;
-            foreach (var p in players) best = Math.Min(best, Vector3D.Distance(at, p));
+            for (int i = 0; i < players.Count; i++)
+            {
+                double sq = Vector3D.DistanceSquared(at, players[i]);
+                if (sq < bestSq) bestSq = sq;
+            }
         }
-        return best;
+        return bestSq < double.MaxValue ? Math.Sqrt(bestSq) : double.MaxValue;
     }
 
     private static string NpcKey(string name, Vector3D at) => $"{name}|{Math.Round(at.X / 50)}|{Math.Round(at.Y / 50)}|{Math.Round(at.Z / 50)}";
+
+    private static bool IsNpcOnlyGroup(List<Entity> group)
+    {
+        bool anyNpc = false;
+        for (int i = 0; i < group.Count; i++)
+        {
+            long owner = TeamPermissions.OwnerOf(group[i]);
+            if (PlayerIdentities.IsHuman(owner)) return false;
+            if (PlayerIdentities.IsNpc(owner)) anyNpc = true;
+        }
+        return anyNpc;
+    }
 
     // ponytail: SE2 entities keep no id across a save, so an NPC group is known by its name and 50 m cell; a moved or
     // renamed NPC grid starts its idle clock again (only ever later, never sooner).
@@ -215,18 +237,35 @@ internal sealed partial class HostWorld
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var players = PlayerPositions();
+        double activeRadius = Math.Max(s.NpcGrids.MinDistanceMeters, s.ProtectWithinMeters);
         var live = new HashSet<string>();
-        foreach (var group in Groups(session))
+        var seen = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+        var group = new List<Entity>();
+        var dedup = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+        foreach (var grid in session.GetEntitiesOfType<CubeGridComponent>())
         {
-            var owners = group.Select(TeamPermissions.OwnerOf).ToArray();
-            if (CleanupRules.GroupCategory(owners) != CleanupCategory.NpcGrids) continue;
+            if (EngineCodec.IsDead(grid) || seen.Contains(grid)) continue;
+            group.Clear();
+            dedup.Clear();
+            if (dedup.Add(grid)) group.Add(grid);
+            foreach (var e in grid.Get<CubeGridComponent>().GridGraphHandler.GetAllConnectedEntities(grid))
+                if (e.TryGet<CubeGridComponent>() != null && dedup.Add(e)) group.Add(e);
+            for (int i = 0; i < group.Count; i++) seen.Add(group[i]);
+            if (!IsNpcOnlyGroup(group)) continue;
             var main = Main(group);
             string key = NpcKey(GridName(main), main.Data.GetWorldTransform().Position);
             live.Add(key);
-            if (Nearest(players, group) < Math.Max(s.NpcGrids.MinDistanceMeters, s.ProtectWithinMeters)) _cleanupState.NpcIdleSince[key] = now;
+            if (Nearest(players, group) < activeRadius) _cleanupState.NpcIdleSince[key] = now;
             else _cleanupState.NpcIdleSince.TryAdd(key, now);
         }
-        foreach (string gone in _cleanupState.NpcIdleSince.Keys.Where(k => !live.Contains(k)).ToList()) _cleanupState.NpcIdleSince.Remove(gone);
+        if (_cleanupState.NpcIdleSince.Count > live.Count)
+        {
+            List<string> gone = null;
+            foreach (string key in _cleanupState.NpcIdleSince.Keys)
+                if (!live.Contains(key)) (gone ??= new()).Add(key);
+            if (gone != null)
+                for (int i = 0; i < gone.Count; i++) _cleanupState.NpcIdleSince.Remove(gone[i]);
+        }
         SaveCleanupState();
     }
 
@@ -242,7 +281,17 @@ internal sealed partial class HostWorld
         }
     }
 
-    private static Entity Main(List<Entity> group) => group.OrderByDescending(g => g.Get<CubeGridComponent>().CubeBlockStorage.CubeBlockCount).First();
+    private static Entity Main(List<Entity> group)
+    {
+        Entity best = group[0];
+        int bestBlocks = best.Get<CubeGridComponent>().CubeBlockStorage.CubeBlockCount;
+        for (int i = 1; i < group.Count; i++)
+        {
+            int blocks = group[i].Get<CubeGridComponent>().CubeBlockStorage.CubeBlockCount;
+            if (blocks > bestBlocks) { bestBlocks = blocks; best = group[i]; }
+        }
+        return best;
+    }
 
     private static bool Powered(List<Entity> group)
     {
