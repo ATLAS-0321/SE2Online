@@ -40,6 +40,9 @@ namespace Y51_SE2Online.Dedicated;
 internal static class HeadlessEngine
 {
     private static bool _loggedAppMetadata;
+    private const long HeadlessStatsIntervalMs = 1000;
+    private static long _nextStatsMs;
+
     public static void Install(Harmony harmony)
     {
         if (!DedicatedRuntime.Headless) return;
@@ -49,6 +52,8 @@ internal static class HeadlessEngine
             prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(FatalPrefix)));
         harmony.Patch(AccessTools.Method(typeof(DiagnosticReporter), "ReportIfNeeded"),
             prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(DiagnosticPrefix)));
+        if (AccessTools.Method(typeof(Keen.VRage.Core.VRageStats), "UpdateStats") is { } updateStats)
+            harmony.Patch(updateStats, prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(UpdateStatsPrefix)));
         harmony.Patch(AccessTools.Method(typeof(RuntimeComponentInfo), nameof(RuntimeComponentInfo.For), new[] { typeof(Type) }),
             postfix: new HarmonyMethod(typeof(HeadlessEngine), nameof(ComponentInfoPostfix)));
         harmony.Patch(AccessTools.Method(typeof(GameApp), "CreateEngine"),
@@ -57,6 +62,16 @@ internal static class HeadlessEngine
             prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(AppInitPrefix)));
         harmony.Patch(AccessTools.Method(typeof(GameAppComponent), nameof(GameAppComponent.LoadDedicatedServerAsync)),
             prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(LoadPrefix)));
+    }
+
+    // Headless servers have no F11 stats overlay; polling OS CPU/GC/JIT counters at 60 Hz costs ~1 ms/tick under Wine.
+    private static bool UpdateStatsPrefix()
+    {
+        if (!DedicatedRuntime.Headless) return true;
+        long now = MpClock.NowMs();
+        if (now < _nextStatsMs) return false;
+        _nextStatsMs = now + HeadlessStatsIntervalMs;
+        return true;
     }
 
     private static void FatalPrefix(Exception ex, ref bool userReport)
