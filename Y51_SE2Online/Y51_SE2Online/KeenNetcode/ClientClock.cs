@@ -48,6 +48,19 @@ internal static class ClientClock
 	/// <summary>The player's clock minus the server's at the last sample, in ms (positive: the player runs ahead).</summary>
 	public static double LastErrorMs;
 
+	// Rolling wall-clock window of server game-time samples for true server sim speed (independent of client FPS).
+	private const int SimWindow = 4;
+	private static readonly (double WallMs, double ServerS)[] SimSamples = new (double, double)[SimWindow];
+	private static int _simCount, _simHead;
+	private static long _lastSampleMs;
+	private static double _simSpeed = -1;
+
+	/// <summary>Server simulation speed (1.0 = 60 ticks/s) from wall-clock deltas of server game time; negative until 2 samples arrive.</summary>
+	public static double ServerSimSpeed => System.Threading.Volatile.Read(ref _simSpeed);
+
+	/// <summary>MpClock.NowMs() timestamp of the last server clock sample reply, or 0 if none yet.</summary>
+	public static long LastSampleMs => System.Threading.Volatile.Read(ref _lastSampleMs);
+
 	/// <summary>Main menu: let go of the last world's clock component.</summary>
 	internal static void Reset()
 	{
@@ -56,6 +69,35 @@ internal static class ClientClock
 		_pending = 0;
 		_serverAt = _rawAt = null;
 		_rate = 1;
+		System.Threading.Volatile.Write(ref LastErrorMs, 0);
+		ResetSimSamples();
+	}
+
+	private static void ResetSimSamples()
+	{
+		_simCount = _simHead = 0;
+		System.Threading.Volatile.Write(ref _lastSampleMs, 0);
+		System.Threading.Volatile.Write(ref _simSpeed, -1);
+	}
+
+	private static void RecordSimSample(double midWallMs, double serverS, long now)
+	{
+		System.Threading.Volatile.Write(ref _lastSampleMs, now);
+		if (_simCount > 0)
+		{
+			var prev = SimSamples[(_simHead + SimWindow - 1) % SimWindow];
+			if (serverS < prev.ServerS || midWallMs <= prev.WallMs) _simCount = _simHead = 0;
+		}
+		SimSamples[_simHead] = (midWallMs, serverS);
+		_simHead = (_simHead + 1) % SimWindow;
+		if (_simCount < SimWindow) _simCount++;
+		if (_simCount >= 2)
+		{
+			var oldest = SimSamples[_simCount < SimWindow ? 0 : _simHead];
+			double wallS = (midWallMs - oldest.WallMs) / 1000.0;
+			if (wallS >= 1.0)
+				System.Threading.Volatile.Write(ref _simSpeed, Math.Clamp((serverS - oldest.ServerS) / wallS, 0.0, 2.0));
+		}
 	}
 
 	public static void Install(Harmony harmony) => harmony.Patch(
@@ -76,10 +118,11 @@ internal static class ClientClock
 		TimeSpan mid = _sentRaw + (raw - _sentRaw) / 2;
 		if (_serverAt is { } before && _rawAt is { } beforeRaw && mid - beforeRaw > TimeSpan.FromSeconds(1))
 			_rate = Math.Clamp((ob.ElapsedTime - before) / (mid - beforeRaw), 0.25, 2.0);
-		LastErrorMs = (__instance.FrameTime - (ob.ElapsedTime + (raw - mid) * _rate)).TotalMilliseconds;
+		System.Threading.Volatile.Write(ref LastErrorMs, (__instance.FrameTime - (ob.ElapsedTime + (raw - mid) * _rate)).TotalMilliseconds);
 		_serverAt = ob.ElapsedTime;
 		_rawAt = mid;
 		long now = Core.MpClock.NowMs();
+		RecordSimSample((_askedMs + now) * 0.5, ob.ElapsedTime.TotalSeconds, now);
 		if (Math.Abs(LastErrorMs) > 250 && now - _loggedMs > 60000)
 		{
 			_loggedMs = now;
@@ -101,6 +144,8 @@ internal static class ClientClock
 			_rate = 1;
 			_lastRaw = default;
 			_nextMs = now + SampleMs;
+			System.Threading.Volatile.Write(ref LastErrorMs, 0);
+			ResetSimSamples();
 		}
 		if (clock?._timeProvider == null) return;
 		TimeSpan raw = clock._timeProvider.FrameTime;
@@ -119,10 +164,24 @@ internal static class ClientClock
 		if (_serverAt is not { } server || _rawAt is not { } at || step <= TimeSpan.Zero || step > TimeSpan.FromMilliseconds(250)) return;
 		TimeSpan wanted = server + (raw - at) * _rate - raw;
 		TimeSpan error = wanted - clock._elapsedTimeOffset;
-		TimeSpan max = step * (error < -Far ? FarSlew : MaxSlew);
+		TimeSpan max = step * SlewFor(error, _rate);
 		// Behind (the clock stood still while the world loaded, 40 s on a big one): catch up at once, timers only end
 		// sooner. Ahead: ease back, game time never runs backwards.
 		if (error > TimeSpan.FromSeconds(1)) clock._elapsedTimeOffset = wanted;
 		else clock._elapsedTimeOffset += error > max ? max : error < -max ? -max : error;
+	}
+
+	// Never let easing slow game time below 5% of real time (game time stays strictly monotonic forward).
+	private const double MaxSlowSlew = 0.95;
+
+	// On a 60 ticks/s server (_rate >= 1), easing stays capped at MaxSlew (5%) so character animations do not slide.
+	// On a slow server (_rate < 0.95, or even < 0.50 under heavy load), a fixed 5% or 50% cap cannot match the server's
+	// own lag (1 - _rate), so the clock drifts indefinitely ahead. Allowing (1 - _rate) + MaxSlew (up to MaxSlowSlew)
+	// tracks slow servers smoothly down to ~3 ticks/s without freezing or reversing game time.
+	internal static double SlewFor(TimeSpan error, double rate)
+	{
+		if (error >= TimeSpan.Zero) return MaxSlew;
+		double slowSlew = rate < 1.0 ? Math.Min(MaxSlowSlew, MaxSlew + (1.0 - rate)) : MaxSlew;
+		return error < -Far ? Math.Max(FarSlew, slowSlew) : slowSlew;
 	}
 }

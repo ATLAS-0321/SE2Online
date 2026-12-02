@@ -336,6 +336,7 @@ internal static class MpMenu
         bool chat = Pressed(Settings.ChatKey, ref _chatDown), players = Pressed(Settings.PlayersKey, ref _playersDown), admin = Pressed(Settings.AdminKey, ref _adminDown), broadcast = Pressed(Settings.BroadcastKey, ref _broadcastDown);
         bool inWorld = app.Client() != null && !app.IsTransitioning() && shared != null;
         ChatUi.TickHud(shared, inWorld && AdminAccess.InSession);
+        ServerStatHud.Tick(app, inWorld && AdminAccess.InSession);
         AdminAccess.Tick(shared);
         BrokenMods.Tick(app, shared);
         UpdatePrompt.Tick(shared, _mainMenu != null && app.Client() == null && app.Server() == null && !app.IsTransitioning());
