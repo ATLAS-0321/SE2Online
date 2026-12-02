@@ -7,10 +7,44 @@ namespace Y51_SE2Online.Steam;
 
 internal sealed class SteamDedicatedSession : IDisposable
 {
+    private static readonly object ParkGate = new();
+    private static SteamDedicatedSession _parked;
+
     private bool _initialized;
     public ulong SteamId { get; private set; }
+
+    /// <summary>Keeps an already signed-in session open for the host link to adopt without calling GameServer.Shutdown() in between (which crashes steamclient64.dll under Wine after Workshop UGC init).</summary>
+    public static void Park(SteamDedicatedSession session)
+    {
+        if (session == null || !session._initialized) return;
+        SteamDedicatedSession previous;
+        lock (ParkGate)
+        {
+            previous = _parked;
+            _parked = session;
+        }
+        previous?.Dispose();
+    }
+
     public void Initialize(MpOptions options, string gameVersion, Func<bool> stopping)
     {
+        SteamDedicatedSession parked;
+        lock (ParkGate)
+        {
+            parked = _parked;
+            _parked = null;
+        }
+        if (parked != null && parked._initialized && parked.SteamId != 0)
+        {
+            parked._initialized = false;
+            _initialized = true;
+            SteamId = parked.SteamId;
+            _live = true;
+            SteamGameServer.SetServerName(options.SessionName);
+            SteamGameServer.SetMaxPlayerCount(Math.Min(options.MaxPlayers, byte.MaxValue));
+            SteamGameServer.SetAdvertiseServerActive(true);
+            return;
+        }
         ushort gamePort = (ushort)(options.SteamListenIp?.Port ?? MpOptions.DefaultIpPort);
         ushort queryPort = (ushort)(gamePort == 65535 ? 65534 : gamePort + 1);
         if (!GameServer.Init(0, gamePort, queryPort, EServerMode.eServerModeAuthenticationAndSecure, gameVersion)) throw new InvalidOperationException("Steam game-server initialization failed. Check Steam and the game/query ports.");
