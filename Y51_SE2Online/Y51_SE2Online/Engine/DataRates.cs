@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Y51_SE2Online.Core;
@@ -31,11 +32,14 @@ internal static class DataRates
 		"Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.Wheels.WheelCornerModuleEffectData",
 	};
 
+	private static readonly ConcurrentDictionary<Type, bool> ByDistanceCache = new();
+	private static readonly ConcurrentDictionary<Type, int?> MinIntervalCache = new();
+
 	public const int FarMs = 250;
 
-	public static bool ByDistance(Type type) => !Off && NearOnly.Contains(type.FullName ?? "");
+	public static bool ByDistance(Type type) => !Off && ByDistanceCache.GetOrAdd(type, static t => NearOnly.Contains(t.FullName ?? ""));
 
 	private static readonly bool Off = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "datarates:off");
 
-	public static int? MinIntervalMs(Type type) => !Off && Ms.TryGetValue(type.FullName ?? "", out int ms) ? ms : null;
+	public static int? MinIntervalMs(Type type) => Off ? null : MinIntervalCache.GetOrAdd(type, static t => Ms.TryGetValue(t.FullName ?? "", out int ms) ? ms : null);
 }
