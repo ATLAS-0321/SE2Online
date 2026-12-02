@@ -56,6 +56,8 @@ public static class AccessBypass
 
     public static void Clear() => On.Clear();
 
+    public static bool Any => !On.IsEmpty;
+
     public static long[] All() => On.Keys.ToArray();
 }
 

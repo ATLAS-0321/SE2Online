@@ -91,8 +91,14 @@ internal sealed partial class HostWorld
         _nextSafeZoneScan = now + 2000;
         try { ReconcileCreative(session); }
         catch (Exception ex) { FreeWelders = new(); _log.WarnOnce("creative-reconcile", "admin: checking who has creative tools failed: " + ex.Message); }
-        SafeZones = session.GetEntitiesOfType<SafeZoneComponent>().Where(e => !EngineCodec.IsDead(e))
-            .Select(e => { var zone = e.Get<SafeZoneComponent>(); return new SafeZoneInfo(_ids.GetOrAssign(e), SocialState.Clean(zone.ZoneName, 64), zone.Radius, 0); }).ToArray();
+        List<SafeZoneInfo> zones = null;
+        foreach (var e in session.GetEntitiesOfType<SafeZoneComponent>())
+        {
+            if (EngineCodec.IsDead(e)) continue;
+            var zone = e.Get<SafeZoneComponent>();
+            (zones ??= new()).Add(new SafeZoneInfo(_ids.GetOrAssign(e), SocialState.Clean(zone.ZoneName, 64), zone.Radius, 0));
+        }
+        SafeZones = zones == null ? Array.Empty<SafeZoneInfo>() : zones.ToArray();
     }
 
     private static string CoopCommand(HostSession host, string line)
@@ -110,7 +116,18 @@ internal sealed partial class HostWorld
     private void ReconcileCreative(Session session)
     {
         var mode = session.SessionComponents.TryGet<GameModeSessionComponent>();
-        if (mode == null || mode.CreativeOwners == null) { FreeWelders = new(); return; }
+        if (mode == null || mode.CreativeOwners == null)
+        {
+            if (FreeWelders.Count > 0) FreeWelders = new();
+            return;
+        }
+        if (mode.CreativeOwners.Count == 0 && (mode.InvulnerableOwners == null || mode.InvulnerableOwners.Count == 0) && !AccessBypass.Any)
+        {
+            if (_creativeSet.Count > 0) _creativeSet = new();
+            if (_godSet.Count > 0) _godSet = new();
+            if (FreeWelders.Count > 0) FreeWelders = new();
+            return;
+        }
         long hostIdentity = Y51_SE2Online.Dedicated.DedicatedRuntime.Requested ? 0 : _hostIdentity;
         var players = _host?.Players() ?? Array.Empty<HostSession.PlayerRecord>();
         bool Known(long identity) => players.Any(p => p.IdentityId == identity);
