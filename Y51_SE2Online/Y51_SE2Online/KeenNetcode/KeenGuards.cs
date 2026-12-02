@@ -80,6 +80,8 @@ internal static class KeenGuards
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(DisplayNameFinalizer))));
 		Guard("replay signals", () => harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Multiplayer.Transport.InProcess.InProcessServerPeerTransportSessionComponent), "ReplaySignals"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(ReplaySignalsFinalizer))));
+		Guard("workshop recheck at load", () => harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Steam.UGC.SteamUGCServiceComponent), "DownloadItem", new[] { typeof(Steamworks.PublishedFileId_t), typeof(bool), typeof(System.Threading.CancellationToken) }),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DownloadItemPrefix))));
 		Guard("unawaited exception", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.VRage.Library.Threading.SkipWaitMonitor"), "ProcessException"),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(UnawaitedExceptionPrefix))));
 		Guard("host's own story faults", () => harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Multiplayer.Transport.InProcess.InProcessPeerTransportSessionComponent), "ProcessCompleteStory"),
@@ -439,6 +441,12 @@ internal static class KeenGuards
 		var converted = Keen.VRage.Multiplayer.Transport.StoryFaultDescriptor.FromException(raw).ToException();
 		NoteRemoteFault(converted);
 		completion = new Keen.VRage.Multiplayer.Transport.StoryFault(converted);
+	}
+
+	// The game asks Steam again for every mod while loading, so one Steam hiccup ended joins whose mods SE2 Online had just checked.
+	private static void DownloadItemPrefix(Steamworks.PublishedFileId_t id, ref bool force)
+	{
+		if (force && MpPlugin.Controller?.Current?.Join == true && Y51_SE2Online.SyncEngine.WorkshopMods.Installed(id)) force = false;
 	}
 
 	private static bool UnawaitedExceptionPrefix(System.Runtime.ExceptionServices.ExceptionDispatchInfo? ____exception)
