@@ -9,6 +9,12 @@ namespace Y51_SE2Online.Net;
 
 public sealed class MpTransport : ITransport, IDisposable
 {
+	private readonly struct ControlOut(FrameKind kind, ReadOnlyMemory<byte> payload)
+	{
+		public readonly FrameKind Kind = kind;
+		public readonly ReadOnlyMemory<byte> Payload = payload;
+	}
+
 	private sealed class BulkOut
 	{
 		public uint TransferId;
@@ -48,6 +54,10 @@ public sealed class MpTransport : ITransport, IDisposable
 		public readonly AckTracker StateAcks = new();
 
 		public Reassembler Reassembler;
+
+		public readonly Queue<ControlOut> Control = new();
+
+		public long ControlQueuedBytes;
 
 		public readonly Queue<BulkOut> Bulk = new();
 
@@ -132,6 +142,10 @@ public sealed class MpTransport : ITransport, IDisposable
 	private const int MaxOutboundQueue = 65536;
 
 	private const int MaxBulkQueuedMessages = 4096;
+
+	private const int MaxControlQueuedMessages = 8192;
+
+	private const long MaxControlQueuedBytes = 64L << 20;
 
 	private int _outCount;
 
@@ -356,6 +370,11 @@ public sealed class MpTransport : ITransport, IDisposable
 			}
 			return;
 		}
+		PumpControl(p);
+		if (p.Closed)
+		{
+			return;
+		}
 		if (p.StateAckDirty && now - p.LastStateSentMs >= _o.StateAckDelayMs)
 		{
 			SendStateFrame(p, FrameKind.Ack, default, 0, now);
@@ -371,7 +390,11 @@ public sealed class MpTransport : ITransport, IDisposable
 			}
 			p.LastPingSentMs = now;
 			var ping = new WireWriter(16).U32(p.NextPingId++).I64(_clock());
-			SendFrame(p, Channel.Control, FrameKind.Ping, ping.ToArray(), reliable: true);
+			SendControl(p, FrameKind.Ping, ping.ToArray());
+			if (p.Closed)
+			{
+				return;
+			}
 			p.Stats.PingsSent++;
 		}
 		long lastHeardMs = p.Stats.LastPongMs > 0 ? p.Stats.LastPongMs : p.Stats.ConnectedMs;
@@ -400,7 +423,62 @@ public sealed class MpTransport : ITransport, IDisposable
 		{
 			_log.Warn($"peer {p.Id}: {p.Reassembler.LastError}");
 		}
-		PumpBulk(p);
+		if (p.Control.Count == 0)
+		{
+			PumpBulk(p);
+		}
+	}
+
+	// Retries reliable Control frames that hit LinkSendResult.Busy in strict FIFO order before any Bulk fragments.
+	private void PumpControl(PeerState p)
+	{
+		while (p.Control.Count > 0 && !p.Closed)
+		{
+			var item = p.Control.Peek();
+			uint seq = SendFrame(p, Channel.Control, item.Kind, item.Payload.Span, reliable: true, out _);
+			if (seq == 0)
+			{
+				return;
+			}
+			p.Control.Dequeue();
+			p.ControlQueuedBytes -= item.Payload.Length;
+			_statsDirty = true;
+			if (item.Kind == FrameKind.Data)
+			{
+				p.Stats.Channels[(int)Channel.Control].MessagesSent++;
+				Core.LatencyTrace.Mark(Core.LatencyTrace.Sent, item.Payload.Span, (int)Channel.Control, p.Id.Value);
+			}
+		}
+	}
+
+	private void SendControl(PeerState p, FrameKind kind, ReadOnlyMemory<byte> payload)
+	{
+		if (p.Control.Count == 0)
+		{
+			uint seq = SendFrame(p, Channel.Control, kind, payload.Span, reliable: true, out var result);
+			if (seq != 0)
+			{
+				if (kind == FrameKind.Data)
+				{
+					p.Stats.Channels[(int)Channel.Control].MessagesSent++;
+					Core.LatencyTrace.Mark(Core.LatencyTrace.Sent, payload.Span, (int)Channel.Control, p.Id.Value);
+				}
+				return;
+			}
+			if (result != LinkSendResult.Busy)
+			{
+				return;
+			}
+		}
+		if (p.Control.Count >= MaxControlQueuedMessages || p.ControlQueuedBytes + payload.Length > MaxControlQueuedBytes)
+		{
+			_log.Warn($"peer {p.Id}: control send queue overflow ({p.Control.Count} msgs, {p.ControlQueuedBytes + payload.Length} B); disconnecting stalled peer");
+			Close(p, DisconnectCodes.PingTimeout, "control send queue overflow", byPeer: false, "local", notifyPeer: true);
+			return;
+		}
+		p.Control.Enqueue(new ControlOut(kind, payload));
+		p.ControlQueuedBytes += payload.Length;
+		_statsDirty = true;
 	}
 
 	// Feeds bulk fragments only while the link's reliable backlog is under the high-water mark,
@@ -484,9 +562,7 @@ public sealed class MpTransport : ITransport, IDisposable
 		switch (req.Channel)
 		{
 		case Channel.Control:
-			SendFrame(p, Channel.Control, FrameKind.Data, req.Payload.Span, reliable: true);
-			p.Stats.Channels[(int)Channel.Control].MessagesSent++;
-			Core.LatencyTrace.Mark(Core.LatencyTrace.Sent, req.Payload.Span, (int)Channel.Control, p.Id.Value);
+			SendControl(p, FrameKind.Data, req.Payload);
 			break;
 		case Channel.State:
 			SendStateFrame(p, FrameKind.Data, req.Payload.Span, req.Token, now);
@@ -542,19 +618,24 @@ public sealed class MpTransport : ITransport, IDisposable
 
 	// Returns the frame's sequence number, or 0 if the link refused it.
 	private uint SendFrame(PeerState p, Channel ch, FrameKind kind, ReadOnlySpan<byte> payload, bool reliable)
+		=> SendFrame(p, ch, kind, payload, reliable, out _);
+
+	private uint SendFrame(PeerState p, Channel ch, FrameKind kind, ReadOnlySpan<byte> payload, bool reliable, out LinkSendResult result)
 	{
 		uint seq = p.TxSeq[(uint)ch] + 1;
 		byte[] frame = new byte[Frame.HeaderSize + payload.Length];
 		Frame.Write(frame, new FrameHeader(ch, kind, seq, 0));
 		payload.CopyTo(frame.AsSpan(Frame.HeaderSize));
-		var result = _link.Send(p.Conn, ch, reliable, frame);
+		result = _link.Send(p.Conn, ch, reliable, frame);
 		if (result != LinkSendResult.Ok)
 		{
 			if (result == LinkSendResult.Busy)
 			{
 				p.Stats.SendBusy++;
 			}
-			_log.WarnOnce($"send-{result}-{p.Id}-{ch}", $"peer {p.Id}: link refused {ch}/{kind} frame ({result})");
+			_log.WarnOnce($"send-{result}-{p.Id}-{ch}", ch == Channel.Control && result == LinkSendResult.Busy && kind != FrameKind.Hello && kind != FrameKind.Bye
+				? $"peer {p.Id}: link busy on {ch}/{kind} frame; queued for retry"
+				: $"peer {p.Id}: link refused {ch}/{kind} frame ({result})");
 			return 0;
 		}
 		p.TxSeq[(uint)ch] = seq;
@@ -687,7 +768,7 @@ public sealed class MpTransport : ITransport, IDisposable
 		{
 			var pong = new WireWriter(payload.Length);
 			pong.Bytes(payload);
-			SendFrame(p, Channel.Control, FrameKind.Pong, pong.ToArray(), reliable: true);
+			SendControl(p, FrameKind.Pong, pong.ToArray());
 			break;
 		}
 		case FrameKind.Pong:
@@ -938,6 +1019,8 @@ public sealed class MpTransport : ITransport, IDisposable
 			return;
 		}
 		p.Closed = true;
+		p.Control.Clear();
+		p.ControlQueuedBytes = 0;
 		if (notifyPeer)
 		{
 			var bye = new WireWriter(32 + reason.Length).I32(code).Str(reason);
