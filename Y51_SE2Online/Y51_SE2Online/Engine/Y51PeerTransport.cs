@@ -168,6 +168,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	{
 		_shared = null;
 		_sharedBuffer = null;
+		SharedDispatchCache.Clear();
 	}
 
 	/// <summary>A tick's signals, minus the server-only ones: recorded once, serialized once for every peer that sends them unchanged.</summary>
@@ -243,18 +244,62 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		}
 	}
 
+	private static int _nextDataSlot;
+
+	private static class DataTypeMeta<T> where T : unmanaged
+	{
+		public static readonly int Slot = System.Threading.Interlocked.Increment(ref _nextDataSlot) - 1;
+		public static readonly bool Serializable = ReplicatedDataValidator.IsSerializable(typeof(T));
+		public static readonly bool ByDistance = DataRates.ByDistance(typeof(T));
+	}
+
+	private ushort[] _outKeysBySlot = new ushort[32];
+	private readonly Dictionary<uint, long> _farRateUntil = new();
+
+	private ushort KeyOf<T>() where T : unmanaged
+	{
+		int slot = DataTypeMeta<T>.Slot;
+		if (slot < _outKeysBySlot.Length)
+		{
+			ushort cached = _outKeysBySlot[slot];
+			if (cached != 0) return cached;
+		}
+		ushort key = KeyOf(typeof(T));
+		if (slot >= _outKeysBySlot.Length)
+			Array.Resize(ref _outKeysBySlot, Math.Max(slot + 1, _outKeysBySlot.Length * 2));
+		_outKeysBySlot[slot] = key;
+		return key;
+	}
+
 	public void SendEntityData<T>(Entity entity, in T data) where T : unmanaged
 	{
 		if (_disposed) { Dropped++; return; }
-		if (!ReplicatedDataValidator.IsSerializable(typeof(T)) || IdOf(entity) is not uint id) { Dropped++; return; }
-		ushort key = KeyOf(typeof(T));
+		if (!DataTypeMeta<T>.Serializable || IdOf(entity) is not uint id) { Dropped++; return; }
+		ushort key = KeyOf<T>();
 		int rate = -1;
 		bool own = Host.IsServer && IsOwn(entity);
-		if (Host.IsServer && !own && DataRates.ByDistance(typeof(T)) && entity.Data.TryGet<Keen.VRage.Core.WorldTransform>(out var at))
-			rate = MotionRelevance.IntervalFrames(_observer, in at.Position) > 1 ? DataRates.FarMs : 0;
+		long now = Host.IsServer ? _tickNowMs : MpClock.NowMs();
+		if (Host.IsServer && !own && DataTypeMeta<T>.ByDistance)
+		{
+			if (_farRateUntil.TryGetValue(id, out long until) && now < until)
+				rate = DataRates.FarMs;
+			else if (_observer != null && entity.Data.TryGet<Keen.VRage.Core.WorldTransform>(out var at))
+			{
+				if (MotionRelevance.IntervalFrames(_observer, in at.Position) > 1)
+				{
+					rate = DataRates.FarMs;
+					_farRateUntil[id] = now + DataRates.FarMs;
+				}
+				else
+				{
+					rate = 0;
+					_farRateUntil.Remove(id);
+				}
+			}
+		}
 		// The player's own character and ship are simulated on their game as well, so its copy can drift from what it was
 		// last sent: every value the server has for them goes, as on Keen's transport.
-		_lane.Set(id, key, MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in data)), sampled: false, MpClock.NowMs(), rate, exact: own);
+		_lane.Set(id, key, MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in data)), sampled: false, now, rate, exact: own);
 		DataOut++;
 	}
 
@@ -262,15 +307,15 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	{
 		if (_disposed) { Dropped++; return; }
 		if (IdOf(entity) is not uint id) { Dropped++; return; }
-		ushort key = KeyOf(typeof(T));
+		ushort key = KeyOf<T>();
 		_lane.Remove(id, key, sampled: false);
 	}
 
 	public void SendSampledEntityData<T>(Entity entity, in T data, SendMode mode) where T : unmanaged
 	{
 		if (_disposed) { Dropped++; return; }
-		if (!ReplicatedDataValidator.IsSerializable(typeof(T)) || IdOf(entity) is not uint id) { Dropped++; return; }
-		ushort key = KeyOf(typeof(T));
+		if (!DataTypeMeta<T>.Serializable || IdOf(entity) is not uint id) { Dropped++; return; }
+		ushort key = KeyOf<T>();
 		SampledOut++;
 		if (typeof(T) == typeof(Keen.VRage.Game.Multiplayer.EntityMotionState) && Host.IsServer)
 		{
@@ -316,7 +361,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	{
 		if (_disposed) { Dropped++; return; }
 		if (IdOf(entity) is not uint id) { Dropped++; return; }
-		ushort key = KeyOf(typeof(T));
+		ushort key = KeyOf<T>();
 		_unreliable.Remove((id, key));
 		_lane.Remove(id, key, sampled: true);
 	}
@@ -510,7 +555,20 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	{
 		try
 		{
-			byte[] bytes = SerializeStory(story);
+			byte[] bytes;
+			if (Host.IsServer && story.Move != null)
+			{
+				bytes = SharedDispatchCache.TryGetStory(story.Move, PeerClientId);
+				if (bytes == null)
+				{
+					object recording = SharedBlobs.Begin();
+					List<(Keen.VRage.Multiplayer.Replications.DataOffloading.ReplicatedDataOffloadingServerSessionComponent, Keen.VRage.Core.Game.Data.Blob)> blobs;
+					try { bytes = SerializeStory(story); }
+					finally { blobs = SharedBlobs.End(recording); }
+					SharedDispatchCache.StoreStory(story.Move, bytes, blobs);
+				}
+			}
+			else bytes = SerializeStory(story);
 			w.Story(story.Id.Value, story.Id.IsFromServer, story.Completion != null, bytes);
 			EngineCoverage.Note("archive", "story", Out, bytes.Length + 14);
 			return;
@@ -629,7 +687,20 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	{
 		try
 		{
-			byte[] bytes = SerializeSignals(units);
+			byte[] bytes;
+			if (Host.IsServer && units.Count <= SharedDispatchCache.MaxStateSignals)
+			{
+				bytes = SharedDispatchCache.TryGetState(units, PeerClientId);
+				if (bytes == null)
+				{
+					object recording = SharedBlobs.Begin();
+					List<(Keen.VRage.Multiplayer.Replications.DataOffloading.ReplicatedDataOffloadingServerSessionComponent, Keen.VRage.Core.Game.Data.Blob)> blobs;
+					try { bytes = SerializeSignals(units); }
+					finally { blobs = SharedBlobs.End(recording); }
+					SharedDispatchCache.StoreState(units, bytes, blobs);
+				}
+			}
+			else bytes = SerializeSignals(units);
 			w.Archive(EngineWire.Unit.SequenceArchive, bytes);
 			EngineCoverage.Note("archive", "signals", Out, bytes.Length + 5);
 			// Once in a while each signal alone, for what each kind costs on the wire.
@@ -1207,13 +1278,15 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		if (IdOf(entity) is uint id)
 		{
 			_lane.Forget(id);
+			_farRateUntil.Remove(id);
 			_motionSentAt.Remove(id);
 			_motionHeld.Remove(id);
 		}
 	}
 
-	private readonly HashSet<Entity> _ownCharacters = new(), _ownRoots = new(), _ownWas = new();
-	private long _ownAt = -1;
+	private readonly HashSet<Entity> _ownCharacters = new(ReferenceEqualityComparer.Instance), _ownRoots = new(ReferenceEqualityComparer.Instance), _ownWas = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<DEntity> _ownRootIds = new();
+	private long _ownAt = -1, _tickNowMs;
 	private Keen.VRage.Library.Mathematics.Vector3D? _observer;
 	public long OwnChanges;
 
@@ -1223,10 +1296,13 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 		if (_ownAt != _dispatches)
 		{
 			_ownAt = _dispatches;
+			_tickNowMs = MpClock.NowMs();
 			_ownWas.Clear();
 			_ownWas.UnionWith(_ownCharacters);
 			_ownWas.UnionWith(_ownRoots);
 			Y51Replication.OwnBodies(PeerClientId, _ownCharacters, _ownRoots);
+			_ownRootIds.Clear();
+			foreach (var root in _ownRoots) _ownRootIds.Add(root.DEntity);
 			// Where this player is, for how often far bodies go to them (identity based: a player that rejoined has a new
 			// ClientId but the same character).
 			_observer = _ownCharacters.Count > 0 && _ownCharacters.First().Data.TryGet<Keen.VRage.Core.WorldTransform>(out var seen) ? seen.Position : null;
@@ -1240,7 +1316,18 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 				}
 		}
 		if (_ownCharacters.Count == 0) return false;
-		return _ownCharacters.Contains(entity) || _ownRoots.Count > 0 && _ownRoots.Contains(Keen.VRage.Core.Game.Data.ParentDataFunctions.GetTopLevelParent(entity));
+		if (_ownCharacters.Contains(entity)) return true;
+		if (_ownRootIds.Count == 0) return false;
+		if (_ownRootIds.Contains(entity.DEntity)) return true;
+		var scene = entity.Scene;
+		if (scene == null) return false;
+		var cur = entity.DEntity;
+		while (new Keen.VRage.DCS.Accessors.DEntityContext(scene, cur).TryGet<Keen.VRage.Core.Game.Data.ParentData>(out var parent))
+		{
+			cur = parent.ParentEntity;
+			if (_ownRootIds.Contains(cur)) return true;
+		}
+		return false;
 	}
 
 	public string DescribeLane() => $"shared signal archives {SharedArchives} used {SharedUses} times; wire: frames {System.Threading.Interlocked.Read(ref FrameBytesOut) / 1024} KiB, state {System.Threading.Interlocked.Read(ref StateBytesOut) / 1024} KiB; data coalesced {_lane.Coalesced}, unchanged skipped {_lane.Unchanged}, rate-deferred {_lane.Deferred}, motion thinned {MotionThinned}, repeated signals skipped {_signalDedupe.Skipped}, own-body changes {OwnChanges}, sync properties refreshed {PropertiesRefreshed}, signals held for entities being built {SignalsParked} (applied {ParkedSignalsApplied}), motion restarts {MotionRestarts}";
