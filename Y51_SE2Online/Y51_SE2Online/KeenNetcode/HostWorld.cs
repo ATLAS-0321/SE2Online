@@ -479,6 +479,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 			if ((joiner.Character != null) != (nextChar != null)) membershipChanged = true;
 			joiner.Character = nextChar;
 			joiner.NetId = joiner.Character != null ? _ids!.GetOrAssign(joiner.Character) : 0;
+			if (joiner.Character != null) FillControlled(session, IdentityOf(record.ClientId), joiner.Character, record.Name);
 			// Server status and host stats read the record: Playing once the player has a living character.
 			record.CharacterNetId = joiner.NetId;
 		}
@@ -490,6 +491,17 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		_hostCharacterServer = identities != null && characters.TryGetValue((long)identities.LocalIdentity, out Entity own) ? own : null;
 	}
 
+
+	// NPC sleep, cargo ships and contracts find players only through this record, which only the player's own game fills
+	// (ControlPerPlayerData.StoreControlledEntity). When that never reached the server, NPCs slept and spawned around the host alone.
+	private void FillControlled(Session session, long identity, Entity character, string name)
+	{
+		if (identity == 0) return;
+		var data = session.Get<Keen.Game2.Simulation.GameSystems.Player.IPerPlayerData>().GetPerPlayerData<Keen.Game2.Simulation.GameSystems.Control.ControlPerPlayerData>(new Keen.Game2.Simulation.GameSystems.Ownership.IdentityId(identity));
+		if (data.LastControlledEntity is { } held && !Y51_SE2Online.SyncEngine.EngineCodec.IsDead(held)) return;
+		data.LastControlledEntity = character;
+		_log.Info($"npc presence: {name} had no controlled entity on the server; set to their character");
+	}
 
 	private static void StopInput(Entity entity)
 	{
