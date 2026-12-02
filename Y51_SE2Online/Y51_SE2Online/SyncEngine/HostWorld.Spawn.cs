@@ -84,7 +84,7 @@ internal sealed partial class HostWorld
 #endif
         foreach (var (clientId, r) in _spawnRequests)
         {
-            var j = r.Peer is PeerId peer ? _joiners.GetOrAdd(r.ClientId, id => new Joiner { ClientId = id, Name = "?" }) : LocalJoiner;
+            var j = r.Peer is PeerId peer ? _joiners.GetOrAdd(r.ClientId, id => { _socialMembershipVersion++; return new Joiner { ClientId = id, Name = "?" }; }) : LocalJoiner;
             if (r.Peer is PeerId p) j.Peer = p;
             long identity = SpawnIdentity(j, identities);
             // Keen names the player's identity when its client asks for the world; a request can overtake that by a tick.
