@@ -121,17 +121,21 @@ internal static class OwnArchive
 	// what a length claims before its read fails (caught, garbage afterwards; the game's own netcode had the same). A
 	// bound needs a hook in the game's collection serializers, which are precompiled and inline their length reads.
 
+	// Brotli-packed type tables of large SequenceArchives routinely exceed 16:1 (observed 17.7:1 on 742 KiB tables of
+	// repeated VRage/Game2 type names). Keep a bounded inflation ratio while still enforcing ArchiveCap and unpacked chunks.
+	private const long MaxTableRatio = 64;
+
 	private static void CheckSizes(ArraySegment<byte> bytes, SerializationContext context)
 	{
 		using var probe = new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: false);
 		var header = BinaryArchiveParser.TryReadHeader(probe, out var validation) ?? throw new InvalidDataException("values: " + validation);
-		long limit = Math.Min(ArchiveCap(_fromServer && !_budgeted), bytes.Count * 16L + 4096), total = 0;
-		// Tables may be packed (the game's writer packs its type table) but inflate at most 16:1; chunks are written unpacked.
+		long limit = Math.Min(ArchiveCap(_fromServer && !_budgeted), bytes.Count * MaxTableRatio + 4096), total = 0;
+		// Tables may be packed (the game's writer packs its type table) but inflate at most MaxTableRatio:1; chunks are written unpacked.
 		void Entry(long offset, long size, long inflated, CompressionType compression, bool chunk)
 		{
 			if (offset < 0 || size < 0 || offset + size > bytes.Count) throw new InvalidDataException($"values: an entry at {offset} of {size} bytes in {bytes.Count}");
 			if (chunk && compression != CompressionType.None && inflated != 0) throw new InvalidDataException("values: a packed chunk");
-			long most = compression == CompressionType.None ? size : Math.Min(limit, size * 16 + 4096);
+			long most = compression == CompressionType.None ? size : Math.Min(limit, size * MaxTableRatio + 4096);
 			if (inflated < 0 || inflated > most) throw new InvalidDataException($"values: an entry claims {inflated} bytes from {size}");
 			if ((total += inflated) > limit) throw new InvalidDataException("values: the archive claims more than " + limit + " bytes");
 		}
