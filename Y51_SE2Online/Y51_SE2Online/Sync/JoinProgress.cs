@@ -23,6 +23,7 @@ public sealed class JoinProgress
 	private string? _detail;
 
 	private string? _mods;
+	private double _modsFraction = -1;
 
 	private int _attempt;
 
@@ -119,11 +120,12 @@ public sealed class JoinProgress
 	}
 
 	/// <summary>The Workshop download line shown while loading, or null once the host's mods are in.</summary>
-	public void SetMods(string? line)
+	public void SetMods(string? line, double fraction)
 	{
 		lock (_sync)
 		{
 			_mods = line;
+			_modsFraction = fraction;
 		}
 	}
 
@@ -458,7 +460,9 @@ public sealed class JoinProgress
 			double seconds = Math.Max(0.5, (now - _receivingSinceMs) / 1000.0);
 			double rate = _download.BytesPerSecond > 0 ? _download.BytesPerSecond : _received / seconds;
 			// SE2 4.0 does not say how big the world is: without a size the bar eases towards 40% as data comes in.
-			double got = _expected > 0 ? Math.Min(1.0, (double)_received / _expected) : 1 - Math.Exp(-_received / (16.0 * 1024 * 1024));
+			double got = _expected > 0 ? Math.Min(1.0, (double)_received / _expected)
+				: _download.Total > 0 ? Math.Min(1.0, (double)_download.Received / _download.Total)
+				: 1 - Math.Exp(-Math.Max(_received, _download.Received) / (16.0 * 1024 * 1024));
 			percent = got * 40;
 			string eta = _expected > 0 && rate > 1024 && _received < _expected ? "  /  " + Clock((long)((_expected - _received) / rate * 1000)) + " left" : "";
 			what = _expected > 0
@@ -466,11 +470,13 @@ public sealed class JoinProgress
 				: _download.Started ? $"{_download.Describe()} from {Cut(_host, 32)}"
 				: $"{Mib(_received)} MiB from {Cut(_host, 32)}  /  {Mib((long)rate)} MiB/s";
 			if (_mods != null) what += "\n" + _mods;
+			if (_mods != null && _modsFraction >= 0) percent = _modsFraction * 100;
 			break;
 		}
 		case JoinStage.Loading:
 			percent = 40 + 55 * (1 - Math.Exp(-(now - _loadingSinceMs) / 15000.0));
 			what = _mods ?? (_download.Received > 0 || _received > 0 ? $"Building the world, {(_download.Started ? _download.Describe() : Mib(_received) + " MiB")} received  /  {Clock(now - _loadingSinceMs)}" : $"Terrain, planets and physics  /  {Clock(now - _loadingSinceMs)}");
+			if (_mods != null && _modsFraction >= 0) percent = _modsFraction * 100;
 			break;
 		case JoinStage.Building:
 		{
