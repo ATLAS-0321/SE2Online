@@ -113,44 +113,55 @@ internal static class DedicatedMods
 		MpOptions options = config.Network.HostOptions(false);
 		options.Dedicated = true;
 		long deadline = MpClock.NowMs() + TotalMs;
-		// The network signs the game server in again once the world is up.
-		using var steam = new SteamDedicatedSession();
+		// Keep the Steam game-server session open so the host link adopts it once the world is up
+		// (calling GameServer.Shutdown() after BInitWorkshopForGameServer crashes steamclient64.dll under Wine).
+		var steam = new SteamDedicatedSession();
+		bool parked = false;
 		try
-		{
-			steam.Initialize(options, MpPlugin.CurrentGameVersion, () => MpClock.NowMs() > deadline);
-		}
-		catch (Exception ex)
-		{
-			Problem("Steam game-server sign-in for Workshop downloads failed: " + ex.Message);
-			return;
-		}
-		if (!SteamGameServerUGC.BInitWorkshopForGameServer(new DepotId_t(WorldMods.SteamAppId), root))
-		{
-			Problem("Steam refused the Workshop folder " + root);
-			return;
-		}
-		foreach (ulong id in ids)
 		{
 			try
 			{
-				if (Fetch(new PublishedFileId_t(id), deadline) is { } error)
-				{
-					Problem($"Workshop item {id}: {error}");
-					continue;
-				}
-				if (!SteamGameServerUGC.GetItemInstallInfo(new PublishedFileId_t(id), out _, out string folder, 1024u, out uint stamp) || !Directory.Exists(folder))
-				{
-					Problem($"Workshop item {id}: Steam reports no install folder");
-					continue;
-				}
-				Folders[id] = folder;
-				Stamps[id] = stamp;
-				GameLog.Instance.Info($"dedicated: Workshop item {id} ready in {folder} (version of {WorkshopUpdates.Time(stamp)})");
+				steam.Initialize(options, MpPlugin.CurrentGameVersion, () => MpClock.NowMs() > deadline);
 			}
 			catch (Exception ex)
 			{
-				Problem($"Workshop item {id}: {ex.GetType().Name}: {ex.Message}");
+				Problem("Steam game-server sign-in for Workshop downloads failed: " + ex.Message);
+				return;
 			}
+			if (!SteamGameServerUGC.BInitWorkshopForGameServer(new DepotId_t(WorldMods.SteamAppId), root))
+			{
+				Problem("Steam refused the Workshop folder " + root);
+				return;
+			}
+			foreach (ulong id in ids)
+			{
+				try
+				{
+					if (Fetch(new PublishedFileId_t(id), deadline) is { } error)
+					{
+						Problem($"Workshop item {id}: {error}");
+						continue;
+					}
+					if (!SteamGameServerUGC.GetItemInstallInfo(new PublishedFileId_t(id), out _, out string folder, 1024u, out uint stamp) || !Directory.Exists(folder))
+					{
+						Problem($"Workshop item {id}: Steam reports no install folder");
+						continue;
+					}
+					Folders[id] = folder;
+					Stamps[id] = stamp;
+					GameLog.Instance.Info($"dedicated: Workshop item {id} ready in {folder} (version of {WorkshopUpdates.Time(stamp)})");
+				}
+				catch (Exception ex)
+				{
+					Problem($"Workshop item {id}: {ex.GetType().Name}: {ex.Message}");
+				}
+			}
+			SteamDedicatedSession.Park(steam);
+			parked = true;
+		}
+		finally
+		{
+			if (!parked) steam.Dispose();
 		}
 	}
 
