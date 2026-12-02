@@ -193,18 +193,12 @@ internal static class Y51Replication
 
 	[ThreadStatic] private static Session _passSession;
 	[ThreadStatic] private static bool _passPopulated;
+	[ThreadStatic] private static int _passGen;
 	[ThreadStatic] private static Dictionary<long, List<Entity>> _passCharacters;
 	[ThreadStatic] private static List<List<Entity>> _passListPool;
 
-	private static void BeginCharacterPass(Session session)
+	private static void ClearCharacterPass()
 	{
-		_passSession = session;
-		_passPopulated = false;
-	}
-
-	private static void EndCharacterPass()
-	{
-		_passSession = null;
 		if (!_passPopulated) return;
 		_passPopulated = false;
 		if (_passCharacters == null) return;
@@ -217,9 +211,25 @@ internal static class Y51Replication
 		_passCharacters.Clear();
 	}
 
+	private static void BeginCharacterPass(Session session)
+	{
+		ClearCharacterPass();
+		_passSession = session;
+		_passGen = Y51PeerTransport.CommitGeneration;
+	}
+
+	private static void EndCharacterPass()
+	{
+		ClearCharacterPass();
+		_passSession = null;
+	}
+
 	private static void PopulateCharacterPass(Session session)
 	{
+		ClearCharacterPass();
 		_passPopulated = true;
+		_passSession = session;
+		_passGen = Y51PeerTransport.CommitGeneration;
 		var map = _passCharacters ??= new Dictionary<long, List<Entity>>();
 		var pool = _passListPool ??= new List<List<Entity>>();
 		foreach (Entity character in session.GetEntitiesOfType<CharacterLifeComponent>())
@@ -249,26 +259,16 @@ internal static class Y51Replication
 		long identity = (long)ServerAccess.IdentityOf(client);
 		if (identity == 0) return;
 		if (MpPlugin.App?.ServerSession is not { } session) return;
-		if (ReferenceEquals(_passSession, session))
+		int gen = Y51PeerTransport.CommitGeneration;
+		if (!_passPopulated || !ReferenceEquals(_passSession, session) || _passGen != gen)
+			PopulateCharacterPass(session);
+		if (_passCharacters != null && _passCharacters.TryGetValue(identity, out var list))
 		{
-			if (!_passPopulated) PopulateCharacterPass(session);
-			if (_passCharacters != null && _passCharacters.TryGetValue(identity, out var list))
+			for (int i = 0; i < list.Count; i++)
 			{
-				for (int i = 0; i < list.Count; i++)
-				{
-					Entity character = list[i];
-					if (character.Scene is not { } s || !s.IsEntityAlive(character.DEntity)) continue;
-					if (character.TryGet<CharacterLifeComponent>() is not { IsAlive: true }) continue;
-					characters.Add(character);
-					if (character.FirstOrDefault<ISeatable>()?.CurrentSeat?.Entity.GetTopLevelParent() is { } root) roots.Add(root);
-				}
-			}
-			return;
-		}
-		foreach (Entity character in session.GetEntitiesOfType<CharacterLifeComponent>())
-		{
-			if (character.TryGet<CharacterLifeComponent>() is { IsAlive: true } && TeamPermissions.OwnerOf(character) == identity)
-			{
+				Entity character = list[i];
+				if (character.Scene is not { } s || !s.IsEntityAlive(character.DEntity)) continue;
+				if (character.TryGet<CharacterLifeComponent>() is not { IsAlive: true }) continue;
 				characters.Add(character);
 				if (character.FirstOrDefault<ISeatable>()?.CurrentSeat?.Entity.GetTopLevelParent() is { } root) roots.Add(root);
 			}
