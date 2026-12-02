@@ -301,6 +301,14 @@ internal static class Y51Replication
 		catch (Exception) { }
 	}
 
+	/// <summary>Living owned characters cached for the current replication pass, or null outside a pass.</summary>
+	internal static Dictionary<long, List<Entity>> TryGetPassCharacters(Session session)
+	{
+		if (!ReferenceEquals(_passSession, session)) return null;
+		if (!_passPopulated) PopulateCharacterPass(session);
+		return _passCharacters;
+	}
+
 	// --- client ---
 
 	/// <summary>A joined player's game: its session's transport to the server (KeenOff calls this where the game would

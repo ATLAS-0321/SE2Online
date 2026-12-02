@@ -3,14 +3,17 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.Movement;
 using Keen.VRage.Core.Game.Data;
 using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS.Accessors;
 using Keen.VRage.DCS.Components;
 using Y51_SE2Online.Core;
+using Y51_SE2Online.Engine;
 using Y51_SE2Online.SyncEngine;
 
 namespace Y51_SE2Online.KeenNetcode;
@@ -54,32 +57,31 @@ internal static class OnePilot
 		long now = MpClock.NowMs(), best = long.MaxValue, owner = 0;
 		if (root.Scene?.UserObject is Session session)
 		{
-			// Query only CockpitComponent entities (archetype-indexed, typically dozens world-wide) instead of
-			// VisitAllBlocksWithComponent, which scans every block in the grid + subgrids (tens of thousands on large ships).
+			// Check seated living player characters (only ~player count, already cached during Inbound in Y51Replication)
+			// instead of scanning every CockpitComponent in the world and calling GetAllGridsInShip() for other ships.
 			HashSet<Entity> shipGrids = null;
+			CubeGridComponent rootGrid = null;
+			bool checkedSubgrids = false, hasSubgrids = false;
 			try
 			{
-				foreach (Entity block in session.GetEntitiesOfType<CockpitComponent>())
+				if (Y51Replication.TryGetPassCharacters(session) is { } byOwner)
 				{
-					var seat = block.TryGet<SeatComponent>();
-					var pilot = seat?.Pilot;
-					if (pilot == null || PassengerSeats.IsPassengerSeat(block)) continue;
-					Entity grid = block.TryGet<CubeBlockComponent>()?.Grid?.Entity;
-					if (grid == null) continue;
-					if (!ReferenceEquals(grid, root))
+					foreach (var entry in byOwner)
 					{
-						if (shipGrids == null)
-						{
-							if (root.TryGet<CubeGridComponent>() is not { } rootGrid) return 0;
-							shipGrids = _shipGrids ??= new HashSet<Entity>(ReferenceEqualityComparer.Instance);
-							shipGrids.Clear();
-							foreach (Entity g in rootGrid.GetAllGridsInShip()) shipGrids.Add(g);
-						}
-						if (!shipGrids.Contains(grid)) continue;
+						var list = entry.Value;
+						for (int i = 0; i < list.Count; i++)
+							ConsiderCharacter(list[i], entry.Key, root, now, ref best, ref owner, ref rootGrid, ref checkedSubgrids, ref hasSubgrids, ref shipGrids);
 					}
-					var box = Seated.GetValue(seat, static _ => new StrongBox<(Entity, long)>((null, 0)));
-					if (box.Value.Pilot != pilot) box.Value = (pilot, now);
-					if (box.Value.Since < best) { best = box.Value.Since; owner = TeamPermissions.OwnerOf(pilot); }
+				}
+				else
+				{
+					foreach (Entity character in session.GetEntitiesOfType<CharacterLifeComponent>())
+					{
+						if (character.TryGet<CharacterLifeComponent>() is not { IsAlive: true }) continue;
+						long charOwner = TeamPermissions.OwnerOf(character);
+						if (charOwner == 0) continue;
+						ConsiderCharacter(character, charOwner, root, now, ref best, ref owner, ref rootGrid, ref checkedSubgrids, ref hasSubgrids, ref shipGrids);
+					}
 				}
 			}
 			finally
@@ -97,5 +99,39 @@ internal static class OnePilot
 			if (box.Value.Since < best) { best = box.Value.Since; owner = TeamPermissions.OwnerOf(pilot); }
 		});
 		return owner;
+	}
+
+	private static void ConsiderCharacter(Entity pilot, long pilotOwner, Entity root, long now,
+		ref long best, ref long owner, ref CubeGridComponent rootGrid, ref bool checkedSubgrids, ref bool hasSubgrids, ref HashSet<Entity> shipGrids)
+	{
+		if (pilot.Scene is not { } s || !s.IsEntityAlive(pilot.DEntity)) return;
+		if (pilot.TryGet<CharacterLifeComponent>() is not { IsAlive: true }) return;
+		if (pilot.AsInterface<ISeatable>()?.CurrentSeat is not SeatComponent seat) return;
+		if (!ReferenceEquals(seat.Pilot, pilot)) return;
+		Entity block = seat.Entity;
+		if (block == null || block.TryGet<CockpitComponent>() == null || PassengerSeats.IsPassengerSeat(block)) return;
+		Entity grid = block.TryGet<CubeBlockComponent>()?.Grid?.Entity;
+		if (grid == null) return;
+		if (!ReferenceEquals(grid, root))
+		{
+			if (!checkedSubgrids)
+			{
+				checkedSubgrids = true;
+				rootGrid = root.TryGet<CubeGridComponent>();
+				hasSubgrids = rootGrid?.GridGraphHandler?.HasAnyConnection(root) == true;
+			}
+			if (!hasSubgrids) return;
+			if (grid.TryGet<CubeGridComponent>()?.GridGraphHandler?.HasAnyConnection(grid) != true) return;
+			if (shipGrids == null)
+			{
+				shipGrids = _shipGrids ??= new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+				shipGrids.Clear();
+				foreach (Entity g in rootGrid.GetAllGridsInShip()) shipGrids.Add(g);
+			}
+			if (!shipGrids.Contains(grid)) return;
+		}
+		var box = Seated.GetValue(seat, static _ => new StrongBox<(Entity, long)>((null, 0)));
+		if (box.Value.Pilot != pilot) box.Value = (pilot, now);
+		if (box.Value.Since < best) { best = box.Value.Since; owner = pilotOwner; }
 	}
 }
