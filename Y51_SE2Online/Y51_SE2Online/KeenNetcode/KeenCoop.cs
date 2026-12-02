@@ -19,6 +19,12 @@ namespace Y51_SE2Online.KeenNetcode;
 internal static class KeenCoop
 {
 	private static IMpLog _log = GameLog.Instance;
+	/// <summary>The hosted co-op world's game join code (main thread writes, the sessions list reads); null until the game made one.</summary>
+	internal static volatile string? HostJoinCode;
+
+	internal static void ReadJoinCode(Keen.Game2.GameAppComponent app)
+		=> HostJoinCode = app.Server()?.Entity.Get<Keen.Game2.Game.RuntimeSystems.GameSessions.GameSessionHostComponent>() is Keen.VRage.Core.Services.GameSessions.IHostedGameSessionProvider provider
+			&& provider.HostedGameSession.TryGetResult(out var hosted) ? hosted.JoinCode?.ToString() : null;
 
 	private static GameServerNetworkingComponent? _server;
 

@@ -67,6 +67,7 @@ internal sealed partial class NetSession
 			}
 			catch (Exception ex) { _log.Warn("net: error while disconnecting: " + ex.Message); }
 			link.Dispose();
+			try { _directory?.StopAsync().GetAwaiter().GetResult(); } catch (Exception) { }
 			if (_o.Host) { ResourceMultipliers.Current = ResourceMultipliers.Default; InventoryMultipliers.Current = InventoryMultipliers.Default; }
 			_log.Info("net: stopped (" + _stopReason + ")");
 		}
@@ -101,6 +102,7 @@ internal sealed partial class NetSession
 			}
 			transport.Poll();
 			host?.Tick();
+			if (host != null) UpdateDirectory(now);
 			client?.Tick();
 			_names?.Tick();
 			if (now - lastStatusMs >= LogFormat.StatusIntervalMs)

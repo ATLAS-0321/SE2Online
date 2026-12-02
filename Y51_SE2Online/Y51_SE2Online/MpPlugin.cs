@@ -340,6 +340,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	{
 		if (NetMode.Own || Controller is not { State: OnlineSessionState.Offline } controller || MpMenu.Settings == null) return;
 		if (app.ServerSession() is not { } server || app.ClientSession() == null || HostWorld.Current?.WorldLoaded != true || app.IsTransitioning()) return;
+		KeenCoop.ReadJoinCode(app);
 		if (ReferenceEquals(_coopHosted, server)) return;
 		_coopHosted = server;
 		GameLog.Instance.Info("session: hosting this co-op world with SE2 Online on the game's own connection");
@@ -475,7 +476,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	private static Keen.VRage.Core.Services.GameSessions.GameSessionID? _parkedJoin;
 
 
-	private static void RequestKeenJoin(Keen.VRage.Core.Services.GameSessions.GameSessionID sessionID)
+	internal static void RequestKeenJoin(Keen.VRage.Core.Services.GameSessions.GameSessionID sessionID)
 	{
 		if (sessionID is not Keen.VRage.Core.Services.GameSessions.GameSessionIPEndpoint { IPEndpoint: { } address })
 		{

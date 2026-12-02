@@ -29,6 +29,9 @@ public sealed class DirectoryListing
     public string PingLocation { get; set; } = "";
     public ListingMod[] Mods { get; set; } = Array.Empty<ListingMod>();
     public string[] Tags { get; set; } = Array.Empty<string>();
+    /// <summary>A co-op world (SE2 4.2) lists its game join code as a tag: the directory keeps only the fields it knows.</summary>
+    public const string JoinCodeTag = "Join code ";
+    public string? JoinCode() => Tags?.FirstOrDefault(t => t.StartsWith(JoinCodeTag, StringComparison.Ordinal))?.Substring(JoinCodeTag.Length);
     public DateTimeOffset UpdatedAt { get; set; }
     public string FavoriteKey => Kind + ":" + (Kind == "dedicated" && !string.IsNullOrEmpty(Address) ? Address : SteamId != "0" ? SteamId : Address);
     /// <summary>"PvP" or "PvE" for a mode tag (0.15.3 and older published "PvP on" / "PvP off"); null for any other tag.</summary>

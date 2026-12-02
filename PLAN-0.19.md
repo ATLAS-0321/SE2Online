@@ -342,6 +342,6 @@ The hook-target checker (`hookcheck`, session scratchpad) lists them. Everything
   This is the first thing to check in a playtest.
 - The protocol now carries a co-op player's identity through Keen (`SteamUsers.UserOf`), not through our own
   `UserFor`/`OwnNet` path.
-- No SE2 Online server browser listing for co-op worlds. A listed co-op world could not be joined over our netcode.
+- Co-op worlds are listed in the sessions list with their game join code as a tag; joining one goes through the game's join code (Keen netcode).
 - `TurretControl`: 4.2 moved turret control to the server, so the old client guard is skipped. The listen-host panel
   case needs a check.

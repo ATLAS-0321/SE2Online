@@ -514,7 +514,8 @@ internal sealed partial class NetSession
 		_nextDirectoryMs = now + 1000;
 		var world = HostWorld.Current;
 		DirectoryListing listing = null;
-		if (world?.WorldLoaded == true)
+		string? joinCode = NetMode.Own ? null : KeenCoop.HostJoinCode;
+		if (world?.WorldLoaded == true && (NetMode.Own || joinCode != null))
 		{
 			listing = new DirectoryListing
 			{
@@ -525,6 +526,7 @@ internal sealed partial class NetSession
 				PingLocation = SteamPing.Local(_o.Dedicated), Mods = world.ListingMods(),
 				Tags = _host != null ? ServerInfoUi.ListingTags(_host) : new[] { string.IsNullOrEmpty(_o.Password) ? null : "Password" }.Where(t => t != null).ToArray()
 			};
+			if (joinCode != null) listing.Tags = listing.Tags.Take(7).Append(DirectoryListing.JoinCodeTag + joinCode).ToArray();
 		}
 		_directory.Tick(listing, now);
 		if (_o.Dedicated && _directory.ObservedAddress is { Length: > 0 } seen && seen != _observedLogged)

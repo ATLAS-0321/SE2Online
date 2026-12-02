@@ -173,7 +173,9 @@ internal static class MpMenu
         listing.Validate();
         if (!listing.MatchesBuild(MpPlugin.Version, GameVersion)) { Report(listing.PluginVersion != MpPlugin.Version ? VersionMismatch.Explain(listing.PluginVersion, MpPlugin.Version) : "This host runs SE2 " + listing.GameVersion + "; you have " + GameVersion + "."); return; }
         if (listing.Players >= listing.MaxPlayers) { Report("The session is full."); return; }
-        if (listing.Kind == "dedicated")
+        if (listing.JoinCode() is { } code && Keen.VRage.Core.Services.GameSessions.SessionJoinCode.TryParse(code, out var parsed))
+            MpPlugin.RequestKeenJoin(new Keen.VRage.Core.Services.GameSessions.GameSessionJoinCode(parsed));
+        else if (listing.Kind == "dedicated")
         {
             if (string.IsNullOrWhiteSpace(listing.Address)) { Report("This dedicated server has not published its IP address and port."); return; }
             JoinAddress(listing.Address);
