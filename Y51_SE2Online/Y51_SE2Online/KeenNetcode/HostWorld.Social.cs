@@ -150,12 +150,43 @@ internal sealed partial class HostWorld
 	}
 
 	private long _socialTableVersion = -1;
+	private long _lastSocialRevision = -1;
+	private long _lastMembershipVersion = -1;
+	private long _lastSocialHostIdentity = long.MinValue;
+	private long _lastAntennasRevision = -1;
 
 	private void UpdateSocial(Session session)
 	{
 		long socialStarted = Stopwatch.GetTimestamp();
 		try { UpdateSocialCore(session); }
 		finally { _socialMs += Stopwatch.GetElapsedTime(socialStarted).TotalMilliseconds; }
+	}
+
+	private void SyncSocialRules(Session session, WorldSocial social)
+	{
+		OfflineStats.Enabled = HackSettings.PauseOfflineStats;
+		bool rulesChanged = false;
+		if (social.State.Revision != _lastSocialRevision
+			|| _socialMembershipVersion != _lastMembershipVersion
+			|| _hostIdentity != _lastSocialHostIdentity)
+		{
+			_lastSocialRevision = social.State.Revision;
+			_lastMembershipVersion = _socialMembershipVersion;
+			_lastSocialHostIdentity = _hostIdentity;
+			var tags = new Dictionary<long, string>();
+			foreach (var faction in social.State.Factions)
+				foreach (long member in faction.Members)
+					tags.TryAdd(member, faction.Tag);
+			_factionTags = tags;
+			PvpRules.SetPlayers(social.State.Players.Select(p => p.Identity),
+				_joiners.Values.Select(j => IdentityOf(j.ClientId)).Append(_hostIdentity),
+				social.State.Factions.Select(f => (IReadOnlyCollection<long>)f.Members));
+			OfflineStats.SetPlayers(social.State.Players.Select(p => p.Identity),
+				_joiners.Values.Where(j => j.Character != null).Select(j => IdentityOf(j.ClientId)).Append(_hostIdentity));
+			rulesChanged = TurretRelations.SetRelations(social.State.Factions, social.State.Pacts);
+		}
+		if (rulesChanged | TurretRelations.TakeRefresh())
+			_log.Info($"turrets: factions or PvP changed; {TurretRelations.Refresh(session)} turret grid(s) re-evaluated their targets; {PvpRules.Describe()}");
 	}
 
 	private void UpdateSocialCore(Session session)
@@ -170,54 +201,63 @@ internal sealed partial class HostWorld
 		if (social == null || _host == null) return;
 		lock (social.Sync)
 		{
-			_factionTags = social.State.Factions.SelectMany(f => f.Members.Select(m => (m, f.Tag))).GroupBy(x => x.m).ToDictionary(g => g.Key, g => g.First().Tag);
-			PvpRules.SetPlayers(social.State.Players.Select(p => p.Identity),
-				_joiners.Values.Select(j => IdentityOf(j.ClientId)).Append(_hostIdentity),
-				social.State.Factions.Select(f => (IReadOnlyCollection<long>)f.Members));
-			OfflineStats.Enabled = HackSettings.PauseOfflineStats;
-			OfflineStats.SetPlayers(social.State.Players.Select(p => p.Identity), _joiners.Values.Where(j => j.Character != null).Select(j => IdentityOf(j.ClientId)).Append(_hostIdentity));
-			if (TurretRelations.SetRelations(social.State.Factions, social.State.Pacts) | TurretRelations.TakeRefresh())
-				_log.Info($"turrets: factions or PvP changed; {TurretRelations.Refresh(session)} turret grid(s) re-evaluated their targets; {PvpRules.Describe()}");
 			social.InitializeGrids(_worldSession);
-			var roster = _host.PlayerTable();
 			long now = MpClock.NowMs();
 			// Registering is O(players^2); the roster only changes with the player table, and once a second catches the rest.
 			long tableVersion = Interlocked.Read(ref _host.PlayerTableVersion);
-			if (tableVersion != _socialTableVersion || now >= _socialNextPublish)
+			bool needRegister = tableVersion != _socialTableVersion || now >= _socialNextPublish;
+			bool hasRequests = !_socialRequests.IsEmpty;
+			List<PlayerInfo> roster = null;
+			if (needRegister)
 			{
 				_socialTableVersion = tableVersion;
+				roster = _host.PlayerTable();
 				foreach (var player in roster) social.State.Register(player.Identity, player.Name, player.Identity == _hostIdentity && _hostIdentity != 0 ? _host.HostKey : null);
 			}
 			bool changed = false;
-			while (_socialRequests.TryDequeue(out var command))
+			if (hasRequests)
 			{
-				long actor = command.Peer.HasValue ? IdentityOf(command.ClientId) : _hostIdentity;
-				if (command.Peer.HasValue && !_host.Players().Any(p => p.ClientId == command.ClientId && p.Peer == command.Peer)) continue;
-				if (command.Peer.HasValue && SocialKey(command.Request.Action) is { } socialKey && !_host.AllowedClient(command.ClientId, socialKey))
+				roster ??= _host.PlayerTable();
+				while (_socialRequests.TryDequeue(out var command))
 				{
-					_host.SendAdminMessage(command.Peer, $"Your group may not do that ({socialKey}).");
-					continue;
+					long actor = command.Peer.HasValue ? IdentityOf(command.ClientId) : _hostIdentity;
+					if (command.Peer.HasValue && !_host.Players().Any(p => p.ClientId == command.ClientId && p.Peer == command.Peer)) continue;
+					if (command.Peer.HasValue && SocialKey(command.Request.Action) is { } socialKey && !_host.AllowedClient(command.ClientId, socialKey))
+					{
+						_host.SendAdminMessage(command.Peer, $"Your group may not do that ({socialKey}).");
+						continue;
+					}
+					if (command.Request.Action == SocialAction.Broadcast)
+					{
+						// Kept per identity in the world's side file, so a parked character's tag follows its owner's last choice.
+						if (PlayerIdentities.IsHuman(actor) && (command.Request.Offset == 0 ? social.State.Silent.Add(actor) : social.State.Silent.Remove(actor))) _rosterSilentChanged = true;
+						continue;
+					}
+					if (!roster.Any(p => p.Identity == actor)) continue;
+					if (command.Request.Action is SocialAction.Hack or SocialAction.Lockdown) { HackCommand(session, actor, command.ClientId, command.Request); continue; }
+					var request = WithSecureTarget(session, actor, command.Request);
+					if (request.Action == SocialAction.Refresh) _socialViews[actor] = request;
+					else _socialMessages[actor] = social.Apply(actor, request, id => _ids.TryGet(id, out Entity entity) && !EngineCodec.IsDead(entity) ? entity : null);
+					changed = true;
 				}
-				if (command.Request.Action == SocialAction.Broadcast)
-				{
-					// Kept per identity in the world's side file, so a parked character's tag follows its owner's last choice.
-					if (PlayerIdentities.IsHuman(actor) && (command.Request.Offset == 0 ? social.State.Silent.Add(actor) : social.State.Silent.Remove(actor))) _rosterSilentChanged = true;
-					continue;
-				}
-				if (!roster.Any(p => p.Identity == actor)) continue;
-				if (command.Request.Action is SocialAction.Hack or SocialAction.Lockdown) { HackCommand(session, actor, command.ClientId, command.Request); continue; }
-				var request = WithSecureTarget(session, actor, command.Request);
-				if (request.Action == SocialAction.Refresh) _socialViews[actor] = request;
-				else _socialMessages[actor] = social.Apply(actor, request, id => _ids.TryGet(id, out Entity entity) && !EngineCodec.IsDead(entity) ? entity : null);
-				changed = true;
 			}
+			SyncSocialRules(session, social);
 			// Requests publish within a quarter second, not once each: every publish walks all grids for every player.
 			_socialDirty |= changed;
 			if (!(_socialDirty && now - _socialPublishedMs >= 250) && now < _socialNextPublish) return;
 			_socialDirty = false;
 			_socialPublishedMs = now;
 			_socialNextPublish = now + 1000;
-			social.TagAntennas(session, FactionTagOf);
+			var peers = new Dictionary<ushort, PeerId>();
+			foreach (var p in _host.Players()) if (p.Peer is PeerId id) peers.TryAdd(p.ClientId, id);
+			bool anyoneActive = peers.Count > 0 || _hostIdentity != 0;
+			if (anyoneActive || social.State.Revision != _lastAntennasRevision)
+			{
+				_lastAntennasRevision = social.State.Revision;
+				social.TagAntennas(session, FactionTagOf);
+			}
+			if (!anyoneActive) return;
+			roster ??= _host.PlayerTable();
 			foreach (var (clientId, text) in social.DueFactionMotds(roster)) _host.GpsNotice(clientId, text);
 			var grids = session.GetEntitiesOfType<CubeGridComponent>().Where(e => e.TryGet<OwnershipComponent>() != null && !EngineCodec.IsDead(e))
 				.Select(e => new SocialGrid(_ids.GetOrAssign(e), CleanGridName(e.TryGet<CubeGridComponent>().DisplayName.ToString()), TeamPermissions.OwnerOf(e), WorldSocial.SharingOf(e)))
@@ -227,8 +267,6 @@ internal sealed partial class HostWorld
 			var common = social.Common(open);
 			var commonDoc = JsonDoc.Of(common);
 			var pages = new Dictionary<(string, int), JsonDoc>();
-			var peers = new Dictionary<ushort, PeerId>();
-			foreach (var p in _host.Players()) if (p.Peer is PeerId id) peers.TryAdd(p.ClientId, id);
 			var docs = new List<(PeerId, JsonDoc)>(peers.Count);
 			foreach (var player in roster)
 			{
