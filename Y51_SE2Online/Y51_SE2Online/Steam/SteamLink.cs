@@ -394,8 +394,22 @@ internal sealed class SteamLink : IPacketLink, IDisposable
 			int before = c.Rate.Current;
 			if (c.Rate.Look(status.m_flConnectionQualityRemote, status.m_nPing))
 			{
-				bool ok = SetConnInt(c.Handle, ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_SendRateMin, c.Rate.Current);
-				_log.Info($"steam: conn {PopId(pair.Key)} send rate floor {before / 1024} -> {c.Rate.Current / 1024} KiB/s (quality {status.m_flConnectionQualityRemote:0.00}, ping {status.m_nPing} ms){(ok ? "" : "; Steam refused the setting")}");
+				int current = c.Rate.Current;
+				int cap = c.Rate.IsCapped ? current : _sendRateMax;
+				bool minOk, maxOk;
+				if (current < before)
+				{
+					// Stepping down: lower SendRateMin before SendRateMax so Steam keeps Min <= Max and actually throttles.
+					minOk = SetConnInt(c.Handle, ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_SendRateMin, current);
+					maxOk = SetConnInt(c.Handle, ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_SendRateMax, cap);
+				}
+				else
+				{
+					// Stepping up: raise SendRateMax before SendRateMin so Steam accepts the higher floor.
+					maxOk = SetConnInt(c.Handle, ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_SendRateMax, cap);
+					minOk = SetConnInt(c.Handle, ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_SendRateMin, current);
+				}
+				_log.Info($"steam: conn {PopId(pair.Key)} send rate {before / 1024} -> {current / 1024} KiB/s (cap {cap / 1024} KiB/s, quality {status.m_flConnectionQualityRemote:0.00}, ping {status.m_nPing} ms){(minOk && maxOk ? "" : $"; Steam refused the setting (min ok={minOk}, max ok={maxOk})")}");
 			}
 		}
 	}
