@@ -24,6 +24,8 @@ internal sealed class DataLane
 
 	private readonly List<Op> _ops = new();
 	private readonly Dictionary<(uint, ushort), int> _pendingSet = new();
+	private readonly HashSet<(uint, ushort)> _pendingRemoved = new();
+	private readonly List<(uint, ushort)> _dueDeferred = new();
 	private readonly Dictionary<(uint, ushort), byte[]> _lastSent = new();
 	private readonly Dictionary<(uint, ushort), (byte[] Bytes, bool Sampled, long DueMs)> _deferred = new();
 	private readonly Dictionary<(uint, ushort), long> _nextAllowed = new();
@@ -41,23 +43,43 @@ internal sealed class DataLane
 
 	/// <param name="rateMs">Minimum milliseconds since this entity's last value of this type, overriding <see cref="Rates"/>
 	/// (0: every dispatch); -1 uses <see cref="Rates"/>.</param>
-	public void Set(uint netId, ushort key, byte[] bytes, bool sampled, long now, int rateMs = -1, bool exact = false)
+	public void Set(uint netId, ushort key, ReadOnlySpan<byte> bytes, bool sampled, long now, int rateMs = -1, bool exact = false)
 	{
 		var id = (netId, key);
 		if (Raw || exact)
 		{
-			_ops.Add(new Op { Kind = sampled ? Kind.SampledSet : Kind.Set, NetId = netId, Key = key, Bytes = bytes });
+			_ops.Add(new Op { Kind = sampled ? Kind.SampledSet : Kind.Set, NetId = netId, Key = key, Bytes = bytes.ToArray() });
+			return;
+		}
+		int rate = rateMs >= 0 ? rateMs : Rates.GetValueOrDefault(key);
+		if (rate > 0) _rateOf[id] = rate;
+		else _rateOf.Remove(id);
+		// Fast path: unchanged values that have no pending set, removal or deferred update skip heap allocation entirely.
+		if (!_pendingSet.ContainsKey(id) && !_deferred.ContainsKey(id) && !_pendingRemoved.Contains(id)
+			&& _lastSent.TryGetValue(id, out var last) && last.AsSpan().SequenceEqual(bytes))
+		{
+			Unchanged++;
 			return;
 		}
 		if (!_keysOf.TryGetValue(netId, out var keys)) _keysOf[netId] = keys = new HashSet<ushort>();
 		keys.Add(key);
-		int rate = rateMs >= 0 ? rateMs : Rates.GetValueOrDefault(key);
-		if (rate > 0) _rateOf[id] = rate;
-		else _rateOf.Remove(id);
 		if (rate > 0 && _nextAllowed.TryGetValue(id, out long allowed) && now < allowed)
 		{
-			if (_deferred.ContainsKey(id)) Coalesced++; else Deferred++;
-			_deferred[id] = (bytes, sampled, allowed);
+			if (_deferred.TryGetValue(id, out var existing))
+			{
+				Coalesced++;
+				if (existing.Bytes.Length == bytes.Length)
+				{
+					bytes.CopyTo(existing.Bytes);
+					_deferred[id] = (existing.Bytes, sampled, allowed);
+				}
+				else _deferred[id] = (bytes.ToArray(), sampled, allowed);
+			}
+			else
+			{
+				Deferred++;
+				_deferred[id] = (bytes.ToArray(), sampled, allowed);
+			}
 			return;
 		}
 		// An older value still waiting must not follow this one.
@@ -65,7 +87,22 @@ internal sealed class DataLane
 		Enqueue(id, bytes, sampled);
 	}
 
-	private void Enqueue((uint NetId, ushort Key) id, byte[] bytes, bool sampled)
+	private void Enqueue((uint NetId, ushort Key) id, ReadOnlySpan<byte> bytes, bool sampled)
+	{
+		if (_pendingSet.TryGetValue(id, out int at) && _ops[at].Kind == (sampled ? Kind.SampledSet : Kind.Set))
+		{
+			var op = _ops[at];
+			if (op.Bytes != null && op.Bytes.Length == bytes.Length) bytes.CopyTo(op.Bytes);
+			else op.Bytes = bytes.ToArray();
+			_ops[at] = op;
+			Coalesced++;
+			return;
+		}
+		_pendingSet[id] = _ops.Count;
+		_ops.Add(new Op { Kind = sampled ? Kind.SampledSet : Kind.Set, NetId = id.NetId, Key = id.Key, Bytes = bytes.ToArray() });
+	}
+
+	private void EnqueueOwned((uint NetId, ushort Key) id, byte[] bytes, bool sampled)
 	{
 		if (_pendingSet.TryGetValue(id, out int at) && _ops[at].Kind == (sampled ? Kind.SampledSet : Kind.Set))
 		{
@@ -90,6 +127,7 @@ internal sealed class DataLane
 			_ops[at] = dropped;
 		}
 		_deferred.Remove(id);
+		_pendingRemoved.Add(id);
 		_ops.Add(new Op { Kind = sampled ? Kind.SampledRemove : Kind.Remove, NetId = netId, Key = key });
 	}
 
@@ -98,16 +136,15 @@ internal sealed class DataLane
 	{
 		if (_deferred.Count > 0)
 		{
-			List<(uint, ushort)>? due = null;
+			_dueDeferred.Clear();
 			foreach (var (id, value) in _deferred)
-				if (now >= value.DueMs) (due ??= new()).Add(id);
-			if (due != null)
-				foreach (var id in due)
-				{
-					var value = _deferred[id];
-					_deferred.Remove(id);
-					Enqueue(id, value.Bytes, value.Sampled);
-				}
+				if (now >= value.DueMs) _dueDeferred.Add(id);
+			foreach (var id in _dueDeferred)
+			{
+				var value = _deferred[id];
+				_deferred.Remove(id);
+				EnqueueOwned(id, value.Bytes, value.Sampled);
+			}
 		}
 		foreach (var op in _ops)
 		{
@@ -130,6 +167,7 @@ internal sealed class DataLane
 		}
 		_ops.Clear();
 		_pendingSet.Clear();
+		_pendingRemoved.Clear();
 	}
 
 	/// <summary>An entity this peer no longer has: forget what it was sent.</summary>
