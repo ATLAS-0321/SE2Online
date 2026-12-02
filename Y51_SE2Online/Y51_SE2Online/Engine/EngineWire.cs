@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
@@ -48,15 +49,25 @@ internal static class EngineWire
 		public StreamDeflater() => _z = new System.IO.Compression.DeflateStream(_out, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true);
 
 		/// <summary>A frame from <see cref="Writer.Finish"/> without per-frame compression; frames outside the range stay as they are.</summary>
-		public byte[] Pack(byte[] frame)
+		public byte[] Pack(byte[] frame) => Pack(frame, frame.Length, SeqOf(frame));
+
+		/// <summary>Packs a frame directly from a reusable writer buffer without an intermediate ToArray copy.</summary>
+		public byte[] Pack(byte[] frame, int length, uint seq)
 		{
-			int body = frame.Length - HeaderBytes;
-			if (body < StreamFrom || body > StreamTo || frame[5] != 0) return frame;
+			int body = length - HeaderBytes;
+			if (body < StreamFrom || body > StreamTo || frame[5] != 0)
+			{
+				var copy = new byte[length];
+				Buffer.BlockCopy(frame, 0, copy, 0, length);
+				BinaryPrimitives.WriteUInt32LittleEndian(copy.AsSpan(1), seq);
+				return copy;
+			}
 			_out.SetLength(0);
 			_z.Write(frame, HeaderBytes, body);
 			_z.Flush();
 			var packed = new byte[HeaderBytes + 4 + _out.Length];
 			Buffer.BlockCopy(frame, 0, packed, 0, HeaderBytes);
+			BinaryPrimitives.WriteUInt32LittleEndian(packed.AsSpan(1), seq);
 			packed[5] = 2;
 			BinaryPrimitives.WriteInt32LittleEndian(packed.AsSpan(HeaderBytes), body);
 			_out.Position = 0;
@@ -134,11 +145,46 @@ internal static class EngineWire
 
 	private const int DeflateFrom = 384, DeflateTo = 1 << 20, MaxInflated = 8 << 20;
 
+	/// <summary>Decompresses either a stream-deflated frame (flag 2) or a standalone deflated frame (flag 1) so the caller receives plain units.</summary>
+	public static byte[] InflateFrame(byte[] frame, StreamInflater stream)
+	{
+		if (frame.Length < HeaderBytes) throw new InvalidDataException("an engine frame is shorter than its header");
+		if ((frame[5] & 2) != 0) return stream.Unpack(frame);
+		if ((frame[5] & 1) != 0) return InflateSingle(frame);
+		return frame;
+	}
+
+	private static byte[] InflateSingle(byte[] frame)
+	{
+		using var src = new MemoryStream(frame, HeaderBytes, frame.Length - HeaderBytes);
+		using var inflated = new MemoryStream();
+		inflated.Write(frame, 0, HeaderBytes);
+		byte[] buffer = ArrayPool<byte>.Shared.Rent(16384);
+		try
+		{
+			using var deflate = new System.IO.Compression.DeflateStream(src, System.IO.Compression.CompressionMode.Decompress);
+			int n;
+			while ((n = deflate.Read(buffer, 0, buffer.Length)) > 0)
+			{
+				if (inflated.Length - HeaderBytes + n > MaxInflated) throw new InvalidDataException("an engine frame inflates past " + MaxInflated + " bytes");
+				inflated.Write(buffer, 0, n);
+			}
+		}
+		finally
+		{
+			ArrayPool<byte>.Shared.Return(buffer);
+		}
+		byte[] plain = inflated.ToArray();
+		plain[5] = 0;
+		return plain;
+	}
+
 	public sealed class Writer
 	{
 		private readonly MemoryStream _ms = new();
 		private readonly BinaryWriter _w;
 		public int Units { get; private set; }
+		public int Capacity => _ms.Capacity;
 
 		public Writer(SyncMsg kind)
 		{
@@ -146,6 +192,25 @@ internal static class EngineWire
 			_w.Write((byte)kind);
 			_w.Write(0u);
 			_w.Write((byte)0);
+		}
+
+		public void Reset(SyncMsg kind)
+		{
+			_w.Flush();
+			_ms.SetLength(0);
+			_ms.Position = 0;
+			Units = 0;
+			_w.Write((byte)kind);
+			_w.Write(0u);
+			_w.Write((byte)0);
+		}
+
+		public void FinishBuffer(uint seq, out byte[] buffer, out int length)
+		{
+			_w.Flush();
+			buffer = _ms.GetBuffer();
+			length = (int)_ms.Length;
+			BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(1), seq);
 		}
 
 		public bool IsEmpty => Units == 0;
@@ -247,63 +312,67 @@ internal static class EngineWire
 
 	public static void Read(byte[] frame, IUnitSink sink)
 	{
-		Stream body = new MemoryStream(frame, HeaderBytes, frame.Length - HeaderBytes);
-		if ((frame[5] & 1) != 0)
+		if ((frame[5] & 1) != 0) frame = InflateSingle(frame);
+		ReadOnlySpan<byte> span = frame.AsSpan(HeaderBytes);
+		int pos = 0;
+		while (!sink.Stopped && pos < span.Length)
 		{
-			var inflated = new MemoryStream();
-			using (var deflate = new System.IO.Compression.DeflateStream(body, System.IO.Compression.CompressionMode.Decompress))
-			{
-				var buffer = new byte[16384];
-				int n;
-				while ((n = deflate.Read(buffer, 0, buffer.Length)) > 0)
-				{
-					if (inflated.Length + n > MaxInflated) throw new InvalidDataException("an engine frame inflates past " + MaxInflated + " bytes");
-					inflated.Write(buffer, 0, n);
-				}
-			}
-			inflated.Position = 0;
-			body = inflated;
-		}
-		using var r = new BinaryReader(body, Encoding.UTF8);
-		while (!sink.Stopped && r.BaseStream.Position < r.BaseStream.Length)
-		{
-			var unit = (Unit)r.ReadByte();
+			var unit = (Unit)span[pos++];
 			switch (unit)
 			{
 			case Unit.ReplicationArchive:
 			case Unit.SequenceArchive:
 			case Unit.Desync:
-				sink.OnArchive(unit, Bytes(r, r.ReadInt32()));
+			{
+				int len = ReadInt32(span, ref pos);
+				sink.OnArchive(unit, SliceBytes(span, ref pos, len).ToArray());
 				break;
+			}
 			case Unit.TypeDef:
-				sink.OnTypeDef(r.ReadUInt16(), r.ReadString());
+			{
+				ushort key = ReadUInt16(span, ref pos);
+				string name = ReadString(span, ref pos);
+				sink.OnTypeDef(key, name);
 				break;
+			}
 			case Unit.Data:
 			{
-				uint id = r.ReadUInt32();
-				ushort key = r.ReadUInt16();
-				sink.OnData(id, key, Bytes(r, r.ReadUInt16()));
+				uint id = ReadUInt32(span, ref pos);
+				ushort key = ReadUInt16(span, ref pos);
+				int len = ReadUInt16(span, ref pos);
+				sink.OnData(id, key, SliceBytes(span, ref pos, len));
 				break;
 			}
 			case Unit.DataRemove:
-				sink.OnDataRemove(r.ReadUInt32(), r.ReadUInt16());
+			{
+				uint id = ReadUInt32(span, ref pos);
+				ushort key = ReadUInt16(span, ref pos);
+				sink.OnDataRemove(id, key);
 				break;
+			}
 			case Unit.Sampled:
 			{
-				long stamp = r.ReadInt64();
-				uint id = r.ReadUInt32();
-				ushort key = r.ReadUInt16();
-				sink.OnSampled(stamp, true, id, key, Bytes(r, r.ReadUInt16()));
+				long stamp = ReadInt64(span, ref pos);
+				uint id = ReadUInt32(span, ref pos);
+				ushort key = ReadUInt16(span, ref pos);
+				int len = ReadUInt16(span, ref pos);
+				sink.OnSampled(stamp, true, id, key, SliceBytes(span, ref pos, len));
 				break;
 			}
 			case Unit.SampledRemove:
-				sink.OnSampledRemove(r.ReadInt64(), r.ReadUInt32(), r.ReadUInt16());
+			{
+				long stamp = ReadInt64(span, ref pos);
+				uint id = ReadUInt32(span, ref pos);
+				ushort key = ReadUInt16(span, ref pos);
+				sink.OnSampledRemove(stamp, id, key);
 				break;
+			}
 			case Unit.StoryArchive:
 			{
-				long id = r.ReadInt64();
-				byte flags = r.ReadByte();
-				sink.OnStory(id, (flags & 1) != 0, (flags & 2) != 0, Bytes(r, r.ReadInt32()));
+				long id = ReadInt64(span, ref pos);
+				byte flags = ReadByte(span, ref pos);
+				int len = ReadInt32(span, ref pos);
+				sink.OnStory(id, (flags & 1) != 0, (flags & 2) != 0, SliceBytes(span, ref pos, len).ToArray());
 				break;
 			}
 			default:
@@ -312,11 +381,65 @@ internal static class EngineWire
 		}
 	}
 
-	// A declared length is checked against what the frame still holds before anything that size is allocated.
-	private static byte[] Bytes(BinaryReader r, int length)
+	private static byte ReadByte(ReadOnlySpan<byte> span, ref int pos)
 	{
-		if (length < 0 || length > r.BaseStream.Length - r.BaseStream.Position) throw new InvalidDataException($"an engine unit claims {length} bytes, the frame has {r.BaseStream.Length - r.BaseStream.Position} left");
-		return r.ReadBytes(length);
+		if (pos >= span.Length) throw new EndOfStreamException("truncated engine unit");
+		return span[pos++];
+	}
+
+	private static ushort ReadUInt16(ReadOnlySpan<byte> span, ref int pos)
+	{
+		if (pos + 2 > span.Length) throw new EndOfStreamException("truncated engine unit");
+		ushort v = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(pos, 2));
+		pos += 2;
+		return v;
+	}
+
+	private static uint ReadUInt32(ReadOnlySpan<byte> span, ref int pos)
+	{
+		if (pos + 4 > span.Length) throw new EndOfStreamException("truncated engine unit");
+		uint v = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4));
+		pos += 4;
+		return v;
+	}
+
+	private static int ReadInt32(ReadOnlySpan<byte> span, ref int pos)
+	{
+		if (pos + 4 > span.Length) throw new EndOfStreamException("truncated engine unit");
+		int v = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(pos, 4));
+		pos += 4;
+		return v;
+	}
+
+	private static long ReadInt64(ReadOnlySpan<byte> span, ref int pos)
+	{
+		if (pos + 8 > span.Length) throw new EndOfStreamException("truncated engine unit");
+		long v = BinaryPrimitives.ReadInt64LittleEndian(span.Slice(pos, 8));
+		pos += 8;
+		return v;
+	}
+
+	private static string ReadString(ReadOnlySpan<byte> span, ref int pos)
+	{
+		int len = 0, shift = 0;
+		while (true)
+		{
+			if (shift >= 35) throw new FormatException("invalid 7-bit string length in engine frame");
+			byte b = ReadByte(span, ref pos);
+			len |= (b & 0x7F) << shift;
+			if ((b & 0x80) == 0) break;
+			shift += 7;
+		}
+		return Encoding.UTF8.GetString(SliceBytes(span, ref pos, len));
+	}
+
+	// A declared length is checked against what the frame still holds before anything that size is read or allocated.
+	private static ReadOnlySpan<byte> SliceBytes(ReadOnlySpan<byte> span, ref int pos, int length)
+	{
+		if (length < 0 || length > span.Length - pos) throw new InvalidDataException($"an engine unit claims {length} bytes, the frame has {span.Length - pos} left");
+		var slice = span.Slice(pos, length);
+		pos += length;
+		return slice;
 	}
 
 	/// <summary>Unreliable sampled state: [kind][i64 stamp][u16 n]{u32 id, u16 key, u16 len, bytes}, split to fit one state packet each.</summary>
@@ -371,17 +494,22 @@ internal static class EngineWire
 		if ((n & StateDeflated) != 0)
 		{
 			n &= ~StateDeflated;
-			var plain = new MemoryStream();
+			using var plain = new MemoryStream();
 			plain.Write(message, 0, 11);
-			using (var inflate = new System.IO.Compression.DeflateStream(new MemoryStream(message, 11, message.Length - 11), System.IO.Compression.CompressionMode.Decompress))
+			byte[] buffer = ArrayPool<byte>.Shared.Rent(4096);
+			try
 			{
-				var buffer = new byte[4096];
+				using var inflate = new System.IO.Compression.DeflateStream(new MemoryStream(message, 11, message.Length - 11), System.IO.Compression.CompressionMode.Decompress);
 				int read;
 				while ((read = inflate.Read(buffer, 0, buffer.Length)) > 0)
 				{
 					if (plain.Length + read > 1 << 16) throw new InvalidDataException("an engine state message inflates past 64 KiB");
 					plain.Write(buffer, 0, read);
 				}
+			}
+			finally
+			{
+				ArrayPool<byte>.Shared.Return(buffer);
 			}
 			message = plain.ToArray();
 		}
