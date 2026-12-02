@@ -83,6 +83,8 @@ internal static class MotionSmoothing
 	private static volatile MotionInterpolationSessionComponent? _playInterpolation;
 	private static long _nextClock, _nextStep, _playoutLogMs, _playoutRetryMs;
 	private static volatile bool _haveNext;
+	private static volatile float _serverRate = 1f;
+	internal static float ServerRate => _serverRate;
 	internal static long PlayoutHolds, PlayoutBlends, PlayoutFailures, BodyFailures;
 
 	// Bodies whose playback failed: left to the game's own playback while this world lasts (under Gate).
@@ -111,6 +113,7 @@ internal static class MotionSmoothing
 			Refused.Clear();
 			Clock.Reset();
 			_haveNext = false;
+			_serverRate = 1f;
 			_playInterpolation = null;
 			_playoutRetryMs = 0;
 			_linksSession = null;
@@ -492,6 +495,7 @@ internal static class MotionSmoothing
 			long step = Math.Max(1, (long)Clock.Rate);
 			double moved = primed ? play - was : Clock.Rate;
 			// k: server time per client time; a body's velocity moves it that much faster or slower here.
+			_serverRate = (float)Math.Clamp(Clock.Rate / Sync.PlayoutClock.Frame, 0.25, 2.0);
 			float k = PlayoutRateOff ? 1f : (float)Math.Clamp(Clock.Rate / Sync.PlayoutClock.Frame, 0.5, 2.0);
 			List<Entity>? gone = null, dropped = null;
 			var deck = Deck;

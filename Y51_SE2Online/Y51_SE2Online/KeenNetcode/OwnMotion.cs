@@ -78,6 +78,40 @@ internal static class OwnMotion
 	}
 
 	private static readonly bool JetSkipOff = System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "jetskip:off");
+	private static readonly bool RatePaceOff = System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "ratepace:off");
+	private static uint _lastAckSeq;
+	private static double _rateSkipBudget;
+	private static long _rateSkipsTaken;
+
+	private static bool RatePacingEnabled => SyncEngine.MpMenu.Settings.SlowServerPacing && !RatePaceOff && !TickPaceOff && !OwnStatePrediction.Off;
+
+	private static bool TryTakeRateSkip(Entity own, bool standing, bool walking, bool blocked)
+	{
+		if (!RatePacingEnabled || !_answered)
+		{
+			_rateSkipBudget = 0;
+			return false;
+		}
+		double rate = MotionSmoothing.ServerRate;
+		int inFlight = (int)unchecked(_seq - _lastAckSeq);
+		if (rate >= 0.97 || inFlight <= 3)
+		{
+			_rateSkipBudget = 0;
+			return false;
+		}
+		double surplus = 1.0 - rate;
+		if (inFlight > 8) surplus += Math.Min(0.15, (inFlight - 8) * 0.02);
+		surplus = Math.Min(0.5, surplus);
+		_rateSkipBudget = Math.Min(1.5, _rateSkipBudget + surplus);
+		if (_rateSkipBudget < 1.0 || blocked) return false;
+		var state = own.TryGet<CharacterMovementComponent>()?.CurrentMovementState;
+		bool ok = standing || walking || state == CharacterMovementState.Ground
+			|| (!JetSkipOff && state == CharacterMovementState.Jetpack && own.Data.TryGet<RigidBodyData>(out var body) && RelativeSpeed(own, body) < 15f);
+		if (!ok) return false;
+		_rateSkipBudget -= 1.0;
+		_rateSkipsTaken++;
+		return true;
+	}
 
 	// A stall of this game (0.2-1.3 s a few times a minute: an autosave, a GC) is followed by the missed ticks back to
 	// back. Each of them predicted the character and sent an input: about 36 inputs in 100 ms after a 0.6 s stall, over the
@@ -329,6 +363,7 @@ internal static class OwnMotion
 			_answered = false;
 			_serverStates = false;
 			Pace.Reset();
+			_rateSkipBudget = 0;
 			_skipFrozen = null;
 			Recent.Clear();
 			Correction.Reset();
@@ -429,6 +464,7 @@ internal static class OwnMotion
 			if (cut.Distance(standsAt) < VoxelCutReach) Correction.Blind(_seq);
 		if (ack is { } a)
 		{
+			_lastAckSeq = a.Seq;
 			own.Data.TryGet<ControlData>(out var ownControl);
 			own.Data.TryGet<RigidBodyData>(out var ownBody);
 			bool atRest = ownControl.Movement == Vector3.Zero && !_jumpPending && RelativeSpeed(own, ownBody) < 0.3f;
@@ -504,7 +540,10 @@ internal static class OwnMotion
 			_skipFrozen = null;
 			Thaw(own, held);
 		}
-		else if (Pace.Wanted > 0 && SkipConditions(own) is var (standing, walking, blocked) && Pace.TryTake(standing, walking, blocked, _seq + 1, now))
+		else if ((Pace.Wanted > 0 || (RatePacingEnabled && _answered && MotionSmoothing.ServerRate < 0.97f))
+			&& SkipConditions(own) is var (standing, walking, blocked)
+			&& ((Pace.Wanted > 0 && Pace.TryTake(standing, walking, blocked, _seq + 1, now))
+				|| TryTakeRateSkip(own, standing, walking, blocked)))
 		{
 			// The server ticks slower than this game: one of its ticks is left out here (the character holds still, no
 			// input is made) instead of the server merging two inputs into one tick, which costs a tick of travel.
@@ -561,7 +600,7 @@ internal static class OwnMotion
 		if (now - _statsLogMs >= 30000)
 		{
 			_statsLogMs = now;
-			GameLog.Instance.Info($"own motion: {DescribeCorrection()}; {OwnStatePrediction.Stats}{(_serverStates ? "" : " (the server does not take toggles from inputs)")}; {Pace.Taken} ticks skipped for the server ({Pace.Asked} asked); carried with the deck {DeckCarried} ticks (largest speed change {DeckCarryMax:0.0} m/s), {Correction.DeckVelocityKept} deck velocity corrections left out");
+			GameLog.Instance.Info($"own motion: {DescribeCorrection()}; {OwnStatePrediction.Stats}{(_serverStates ? "" : " (the server does not take toggles from inputs)")}; {Pace.Taken} ticks skipped for the server ({Pace.Asked} asked, {_rateSkipsTaken} rate-paced); carried with the deck {DeckCarried} ticks (largest speed change {DeckCarryMax:0.0} m/s), {Correction.DeckVelocityKept} deck velocity corrections left out");
 		}
 	}
 
