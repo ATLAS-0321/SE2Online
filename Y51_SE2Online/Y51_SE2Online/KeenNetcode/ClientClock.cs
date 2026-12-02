@@ -119,10 +119,24 @@ internal static class ClientClock
 		if (_serverAt is not { } server || _rawAt is not { } at || step <= TimeSpan.Zero || step > TimeSpan.FromMilliseconds(250)) return;
 		TimeSpan wanted = server + (raw - at) * _rate - raw;
 		TimeSpan error = wanted - clock._elapsedTimeOffset;
-		TimeSpan max = step * (error < -Far ? FarSlew : MaxSlew);
+		TimeSpan max = step * SlewFor(error, _rate);
 		// Behind (the clock stood still while the world loaded, 40 s on a big one): catch up at once, timers only end
 		// sooner. Ahead: ease back, game time never runs backwards.
 		if (error > TimeSpan.FromSeconds(1)) clock._elapsedTimeOffset = wanted;
 		else clock._elapsedTimeOffset += error > max ? max : error < -max ? -max : error;
+	}
+
+	// Never let easing slow game time below 5% of real time (game time stays strictly monotonic forward).
+	private const double MaxSlowSlew = 0.95;
+
+	// On a 60 ticks/s server (_rate >= 1), easing stays capped at MaxSlew (5%) so character animations do not slide.
+	// On a slow server (_rate < 0.95, or even < 0.50 under heavy load), a fixed 5% or 50% cap cannot match the server's
+	// own lag (1 - _rate), so the clock drifts indefinitely ahead. Allowing (1 - _rate) + MaxSlew (up to MaxSlowSlew)
+	// tracks slow servers smoothly down to ~3 ticks/s without freezing or reversing game time.
+	internal static double SlewFor(TimeSpan error, double rate)
+	{
+		if (error >= TimeSpan.Zero) return MaxSlew;
+		double slowSlew = rate < 1.0 ? Math.Min(MaxSlowSlew, MaxSlew + (1.0 - rate)) : MaxSlew;
+		return error < -Far ? Math.Max(FarSlew, slowSlew) : slowSlew;
 	}
 }
