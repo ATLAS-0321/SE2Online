@@ -18,6 +18,8 @@ public sealed class SendRatePolicy
 {
 	public const int StartBytes = 4 << 20;
 
+	public const int MinBackoffBytes = 256 << 10;
+
 	public const float MinQuality = 0.98f;
 
 	public const int QueuePingMs = 100, HealthyLooks = 5, BaselineLooks = 30, RetryLooks = 10, MaxRetryLooks = 60, ForgetLooks = 120;
@@ -30,10 +32,13 @@ public sealed class SendRatePolicy
 
 	public int Current { get; private set; }
 
+	/// <summary>True while backed off below the initial rate (the link's SendRateMax should be capped to Current).</summary>
+	public bool IsCapped => Current < _start;
+
 	public SendRatePolicy(int floor, int max)
 	{
-		_floor = Math.Min(floor, max);
-		_start = Math.Clamp(StartBytes, _floor, max);
+		_floor = Math.Min(Math.Min(floor, max), MinBackoffBytes);
+		_start = Math.Clamp(StartBytes, Math.Min(floor, max), max);
 		Current = _start;
 	}
 
