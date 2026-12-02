@@ -61,14 +61,23 @@ internal static class PermissionHooks
 		return true;
 	}
 
-	// A hand tool's owner is its character; a ship tool's is its grid's owner (the pilot is not known to the tool).
+	// A ship tool answers to the player flying the ship, else to the grid's owner. Checking only the owner stopped faction
+	// members from using a shared ship's drill or welder whenever the owner was offline (no Steam id to look up).
+	private static long Actor(Keen.VRage.DCS.Components.Entity tool, long owner)
+	{
+		var root = tool;
+		while (root.TryGet<Keen.VRage.Core.Game.Components.HierarchyComponent>()?.Parent is { } parent) root = parent;
+		return root.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() != null && OnePilot.PilotOf(root) is var pilot and not 0 ? pilot : owner;
+	}
+
+	// A hand tool's owner is its character; a ship tool's is its grid's owner.
 	private static void IntegrityPrefix(IntegrityToolComponent __instance, ref bool enabled)
 	{
 		if (!enabled || !Server) return;
 		try
 		{
 			string key = __instance.Definition.IntegrityChange >= 0 ? "build.weld" : "build.grind";
-			if (Denied((long)__instance._owner.Owner, key)) enabled = false;
+			if (Denied(Actor(__instance.Entity, (long)__instance._owner.Owner), key)) enabled = false;
 		}
 		catch (Exception) { }
 	}
@@ -85,7 +94,7 @@ internal static class PermissionHooks
 		try
 		{
 			var owner = MpPlugin.App?.ServerSession?.SessionComponents.TryGet<OwnershipSessionComponent>()?.TryGetOwnerOf(__instance.Entity);
-			if (owner is { } id && Denied((long)id, "voxel.drill")) enabled = false;
+			if (owner is { } id && Denied(Actor(__instance.Entity, (long)id), "voxel.drill")) enabled = false;
 		}
 		catch (Exception) { }
 	}
