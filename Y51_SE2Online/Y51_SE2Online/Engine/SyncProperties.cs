@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
+using System.Threading;
 using HarmonyLib;
+using Keen.Game2.Simulation.WorldObjects.Characters.Stats;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS.Annotations.Signals;
 using Keen.VRage.DCS.Components;
@@ -11,6 +15,7 @@ using Keen.VRage.Library.Utils;
 using Keen.VRage.Multiplayer.Annotations;
 using Keen.VRage.Multiplayer.Replications;
 using Keen.VRage.Multiplayer.Replications.InProcess;
+using Keen.VRage.Multiplayer.Replications.SceneSubset;
 using Keen.VRage.Multiplayer.Sessions;
 using Keen.VRage.Multiplayer.Transport;
 using Y51_SE2Online.Core;
@@ -46,8 +51,8 @@ internal static class SyncProperties
 	public static long Relayed;
 	private static readonly HashSet<Type> Kept = new();
 
-	// When the server last changed any sync property of an entity (server scene thread).
-	private static readonly Dictionary<Entity, long> ChangedMs = new();
+	// When the server last changed any sync property of an entity (written by patched property writers, possibly from worker jobs).
+	private static readonly ConcurrentDictionary<Entity, long> ChangedMs = new(ReferenceEqualityComparer.Instance);
 	private static bool _tracking;
 	private static long _pruneMs;
 
@@ -69,26 +74,24 @@ internal static class SyncProperties
 
 	private static void WritePostfix(Entity __0)
 	{
+		if (__0 == null) return;
 		long now = MpClock.NowMs();
-		lock (ChangedMs)
-		{
-			ChangedMs[__0] = now;
-			if (now < _pruneMs) return;
-			_pruneMs = now + 60_000;
-			foreach (var stale in ChangedMs.Where(kv => now - kv.Value > 300_000 || kv.Key.Scene == null).Select(kv => kv.Key).ToList()) ChangedMs.Remove(stale);
-		}
+		ChangedMs[__0] = now;
+		long pruneAt = Volatile.Read(ref _pruneMs);
+		if (now < pruneAt || Interlocked.CompareExchange(ref _pruneMs, now + 60_000, pruneAt) != pruneAt) return;
+		foreach (var kv in ChangedMs)
+			if (now - kv.Value > 300_000 || kv.Key.Scene == null)
+				ChangedMs.TryRemove(kv);
 	}
 
 	/// <summary>The entity's values go to players at the next refresh as if they had just changed.</summary>
 	internal static void Touch(Entity entity)
 	{
-		lock (ChangedMs) ChangedMs[entity] = MpClock.NowMs();
+		if (entity != null) ChangedMs[entity] = MpClock.NowMs();
 	}
 
 	private static bool ChangedSince(Entity entity, long sinceMs)
-	{
-		lock (ChangedMs) return ChangedMs.TryGetValue(entity, out long at) && at >= sinceMs;
-	}
+		=> !ChangedMs.IsEmpty && ChangedMs.TryGetValue(entity, out long at) && at >= sinceMs;
 
 	private static Harmony? _harmony;
 
@@ -146,30 +149,34 @@ internal static class SyncProperties
 	public static int WriteValues(ReplicationCoreComponent core, IEnumerable<Entity> roots, long sinceMs, bool notSavedOnly = false)
 	{
 		int written = 0;
-		List<string>? failed = null;
+		List<string> failed = null;
 		{
 			using var subtree = new Buffer<Entity>(Allocator.Pool, "Y51 sync property refresh");
-			var args = new object?[2];
 			foreach (var root in roots)
 			{
-				if (root.Scene == null) continue;
+				if (root.Scene is not { } rootScene || !rootScene.IsEntityAlive(root.DEntity)) continue;
 				subtree.Clear();
 				ReplicationServerSessionComponent.CollectSubtree(root, subtree);
 				foreach (var entity in subtree.Data)
 				{
+					// Skip dead/unmaterialized entities (avoiding null archetype dereferences inside Keen's trampolines)
+					// and exclusive/unobserved entities (which the trampolines drop anyway) before reading any properties.
+					if (entity.Scene is not { } scene || !scene.IsEntityAlive(entity.DEntity)) continue;
+					if (entity.Data.Has<ExclusiveTag>() || entity.Data.Has<UnobservedTag>()) continue;
 					bool unchangedBlock = notSavedOnly || entity.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>() != null && !ChangedSince(entity, sinceMs);
-					if (!unchangedBlock) written += WriteState(core, entity, args);
-					var properties = entity.CompositionData.Properties.Properties;
+					if (!unchangedBlock) written += WriteState(core, entity);
+					var properties = entity.CompositionData?.Properties.Properties;
 					if (properties == null) continue;
 					foreach (var property in properties)
 					{
-						if (unchangedBlock && !NotSaved(property.PropertyType)) continue;
-						if (ClientComputed.Contains(property.PropertyType.FullName ?? "") || !core.WriterTable.TryGetValue(property.PropertyType, out var writer)) continue;
-						args[0] = entity;
-						args[1] = property.Storage.GetValue(entity.Components[property.ComponentIndex]);
+						var meta = GetMeta(property.PropertyType);
+						if (meta.ClientComputed) continue;
+						if (unchangedBlock && !meta.NotSaved) continue;
+						if (!core.WriterTable.TryGetValue(property.PropertyType, out var writer)) continue;
+						object value = property.Storage.GetValue(entity.Components[property.ComponentIndex]);
 						// A block's unsaved value still at its type's default is what the player's game starts from too.
-						if (unchangedBlock && IsDefault(args[1])) continue;
-						try { writer.Info.Invoke(null, args); written++; }
+						if (unchangedBlock && IsDefault(value)) continue;
+						try { GetWriter(writer.Info)(entity, value); written++; }
 						catch (Exception ex)
 						{
 							lock (RefreshFailed)
@@ -184,22 +191,98 @@ internal static class SyncProperties
 		return written;
 	}
 
+	private readonly record struct PropertyMeta(bool NotSaved, bool ClientComputed);
+
 	private static readonly HashSet<Type> RefreshFailed = new();
+	private static readonly ConcurrentDictionary<Type, object> Defaults = new();
+	private static readonly ConcurrentDictionary<Type, bool> NotSavedCache = new();
+	private static readonly object NotSavedGate = new();
+	private static readonly ConcurrentDictionary<Type, PropertyMeta> MetaCache = new();
+	private static readonly ConcurrentDictionary<MethodInfo, Action<Entity, object>> Writers = new();
+	private static readonly ConcurrentDictionary<MethodInfo, Action<Entity, StatDefinition, float>> StatWriters = new();
 
-	private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, object?> Defaults = new();
+	private static PropertyMeta GetMeta(Type property) => MetaCache.GetOrAdd(property, static t =>
+		new PropertyMeta(NotSaved(t), ClientComputed.Contains(t.FullName ?? "")));
 
-	private static bool IsDefault(object? value) => value == null
-		|| value.GetType().IsValueType && value.Equals(Defaults.GetOrAdd(value.GetType(), t => Activator.CreateInstance(t)));
+	private static Action<Entity, object> GetWriter(MethodInfo info) => Writers.GetOrAdd(info, CompileWriter);
 
-	private static readonly Dictionary<Type, bool> NotSavedCache = new();
+	private static Action<Entity, object> CompileWriter(MethodInfo info)
+	{
+		try
+		{
+			var parameters = info.GetParameters();
+			if (parameters.Length != 2 || parameters[0].ParameterType != typeof(Entity))
+				return (e, v) => info.Invoke(null, new object[] { e, v });
+			Type p1Type = parameters[1].ParameterType;
+			bool isByRef = p1Type.IsByRef;
+			Type valType = isByRef ? p1Type.GetElementType() : p1Type;
+			if (valType == null || valType.IsByRefLike || valType.IsPointer)
+				return (e, v) => info.Invoke(null, new object[] { e, v });
+
+			var entityParam = Expression.Parameter(typeof(Entity), "entity");
+			var valueParam = Expression.Parameter(typeof(object), "value");
+			Expression converted = valType.IsValueType && Nullable.GetUnderlyingType(valType) == null
+				? Expression.Condition(
+					Expression.ReferenceEqual(valueParam, Expression.Constant(null, typeof(object))),
+					Expression.Default(valType),
+					Expression.Unbox(valueParam, valType))
+				: Expression.Convert(valueParam, valType);
+
+			Expression body;
+			if (isByRef)
+			{
+				var local = Expression.Variable(valType, "val");
+				body = Expression.Block(new[] { local }, Expression.Assign(local, converted), Expression.Call(info, entityParam, local));
+			}
+			else
+			{
+				body = Expression.Call(info, entityParam, converted);
+			}
+			return Expression.Lambda<Action<Entity, object>>(body, entityParam, valueParam).Compile();
+		}
+		catch (Exception)
+		{
+			return (e, v) => info.Invoke(null, new object[] { e, v });
+		}
+	}
+
+	private static Action<Entity, StatDefinition, float> GetStatWriter(MethodInfo info) => StatWriters.GetOrAdd(info, CompileStatWriter);
+
+	private static Action<Entity, StatDefinition, float> CompileStatWriter(MethodInfo info)
+	{
+		try
+		{
+			var parameters = info.GetParameters();
+			if (parameters.Length == 3
+				&& parameters[0].ParameterType == typeof(Entity)
+				&& parameters[1].ParameterType == typeof(StatDefinition))
+			{
+				Type p2 = parameters[2].ParameterType;
+				if (p2 == typeof(float)) return info.CreateDelegate<Action<Entity, StatDefinition, float>>();
+				if (p2.IsByRef && p2.GetElementType() == typeof(float))
+				{
+					var eParam = Expression.Parameter(typeof(Entity), "entity");
+					var sParam = Expression.Parameter(typeof(StatDefinition), "stat");
+					var vParam = Expression.Parameter(typeof(float), "value");
+					return Expression.Lambda<Action<Entity, StatDefinition, float>>(Expression.Call(info, eParam, sParam, vParam), eParam, sParam, vParam).Compile();
+				}
+			}
+		}
+		catch (Exception) { }
+		return (e, s, v) => info.Invoke(null, new object[] { e, s, v });
+	}
+
+	private static bool IsDefault(object value) => value == null
+		|| value.GetType().IsValueType && value.Equals(Defaults.GetOrAdd(value.GetType(), static t => Activator.CreateInstance(t)));
 
 	/// <summary>A sync property whose server component has no object builder member of its name (the BitMask of
 	/// ResourceContainerInventorySyncServerComponent, set in OnAddedToScene): a player only ever gets it as a change.</summary>
 	internal static bool NotSaved(Type property)
 	{
-		lock (NotSavedCache)
+		if (NotSavedCache.TryGetValue(property, out bool known)) return known;
+		lock (NotSavedGate)
 		{
-			if (NotSavedCache.TryGetValue(property, out bool known)) return known;
+			if (NotSavedCache.TryGetValue(property, out known)) return known;
 			bool notSaved = false;
 			if (property.DeclaringType is { } component && property.Name.EndsWith("Property", StringComparison.Ordinal))
 			{
@@ -224,19 +307,16 @@ internal static class SyncProperties
 	// State the game keeps outside sync properties and sends only as a change signal, with no (or a stale) copy in what a
 	// player builds the entity from: the same signal at the current value. Character stats (health, oxygen, energy,
 	// hydrogen, food): a player that joined after a character was hurt saw it at full health.
-	private static int WriteState(ReplicationCoreComponent core, Entity entity, object?[] args)
+	private static int WriteState(ReplicationCoreComponent core, Entity entity)
 	{
 		int written = 0;
-		if (entity.TryGet<Keen.Game2.Simulation.WorldObjects.Characters.Stats.StatCollectionComponent>() is { } stats
-			&& core.WriterTable.TryGetValue(typeof(Keen.Game2.Simulation.WorldObjects.Characters.Stats.StatCollectionComponent.UpdateStatSignal), out var update))
+		if (entity.TryGet<StatCollectionComponent>() is { } stats
+			&& core.WriterTable.TryGetValue(typeof(StatCollectionComponent.UpdateStatSignal), out var update))
 		{
-			var three = new object?[3];
-			foreach (var (stat, value) in stats._values.ToList())
+			var write = GetStatWriter(update.Info);
+			foreach (var (stat, value) in stats._values)
 			{
-				three[0] = entity;
-				three[1] = stat;
-				three[2] = value;
-				try { update.Info.Invoke(null, three); written++; }
+				try { write(entity, stat, value); written++; }
 				catch (Exception ex) { GameLog.Instance.WarnOnce("syncprop-stats", $"sync properties: stats could not be refreshed ({ex.GetType().Name}: {ex.InnerException?.Message ?? ex.Message})"); }
 			}
 		}

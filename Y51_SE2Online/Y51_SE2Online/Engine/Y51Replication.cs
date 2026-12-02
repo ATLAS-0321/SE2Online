@@ -115,14 +115,22 @@ internal static class Y51Replication
 
 	private static bool OnUpstream(PeerId peer, byte[] data) => !Servers.TryGetValue(peer, out var transport) || transport.Offer(data);
 
+	private static readonly ConcurrentDictionary<int, (Type Type, bool SyncFromClients)> ClientDataTypes = new();
+
+	private static (Type Type, bool SyncFromClients) ResolveDataType(int typeId) => ClientDataTypes.GetOrAdd(typeId, static id =>
+	{
+		Type t = RuntimeDataInfo.Of(id).RuntimeType;
+		return (t, t.IsDefined(typeof(SyncFromClients), inherit: false));
+	});
+
 	/// <summary>
 	/// What a player may write on the server: SE2 4.0 only checks [SyncFromClients] on the sending side. A client keeps an
 	/// entry when its type is [SyncFromClients] and it lands on that player's own character or the ship it sits in.
 	/// </summary>
 	internal static bool ClientMayWrite(ClientId client, int typeId, Entity target, WriteCache cache, long frame)
 	{
-		Type type = RuntimeDataInfo.Of(typeId).RuntimeType;
-		if (!type.IsDefined(typeof(SyncFromClients), inherit: false)) return Refuse(client, type, target, "not a client input type");
+		var (type, syncFromClients) = ResolveDataType(typeId);
+		if (!syncFromClients) return Refuse(client, type, target, "not a client input type");
 		// A character the server moves from its player's own inputs (OwnMotion) takes the game's copy of them from nobody.
 		if (KeenNetcode.OwnMotion.ReplacesClientData(type, target)) return false;
 		long now = MpClock.NowMs();
@@ -183,6 +191,56 @@ internal static class Y51Replication
 		public readonly Dictionary<Entity, long> Pilots = new(ReferenceEqualityComparer.Instance);
 	}
 
+	[ThreadStatic] private static Session _passSession;
+	[ThreadStatic] private static bool _passPopulated;
+	[ThreadStatic] private static Dictionary<long, List<Entity>> _passCharacters;
+	[ThreadStatic] private static List<List<Entity>> _passListPool;
+
+	private static void BeginCharacterPass(Session session)
+	{
+		_passSession = session;
+		_passPopulated = false;
+	}
+
+	private static void EndCharacterPass()
+	{
+		_passSession = null;
+		if (!_passPopulated) return;
+		_passPopulated = false;
+		if (_passCharacters == null) return;
+		var pool = _passListPool ??= new List<List<Entity>>();
+		foreach (var list in _passCharacters.Values)
+		{
+			list.Clear();
+			if (pool.Count < 64) pool.Add(list);
+		}
+		_passCharacters.Clear();
+	}
+
+	private static void PopulateCharacterPass(Session session)
+	{
+		_passPopulated = true;
+		var map = _passCharacters ??= new Dictionary<long, List<Entity>>();
+		var pool = _passListPool ??= new List<List<Entity>>();
+		foreach (Entity character in session.GetEntitiesOfType<CharacterLifeComponent>())
+		{
+			if (character.TryGet<CharacterLifeComponent>() is not { IsAlive: true }) continue;
+			long owner = TeamPermissions.OwnerOf(character);
+			if (owner == 0) continue;
+			if (!map.TryGetValue(owner, out var list))
+			{
+				if (pool.Count > 0)
+				{
+					list = pool[^1];
+					pool.RemoveAt(pool.Count - 1);
+				}
+				else list = new List<Entity>(2);
+				map[owner] = list;
+			}
+			list.Add(character);
+		}
+	}
+
 	/// <summary>A player's living characters and the top-level ships they sit in: what that player's game simulates itself.</summary>
 	internal static void OwnBodies(ClientId client, HashSet<Entity> characters, HashSet<Entity> roots)
 	{
@@ -190,18 +248,31 @@ internal static class Y51Replication
 		roots.Clear();
 		long identity = (long)ServerAccess.IdentityOf(client);
 		if (identity == 0) return;
-		foreach (Entity character in CharactersOf(identity))
+		if (MpPlugin.App?.ServerSession is not { } session) return;
+		if (ReferenceEquals(_passSession, session))
 		{
-			characters.Add(character);
-			if (character.FirstOrDefault<ISeatable>()?.CurrentSeat?.Entity.GetTopLevelParent() is { } root) roots.Add(root);
+			if (!_passPopulated) PopulateCharacterPass(session);
+			if (_passCharacters != null && _passCharacters.TryGetValue(identity, out var list))
+			{
+				for (int i = 0; i < list.Count; i++)
+				{
+					Entity character = list[i];
+					if (character.Scene is not { } s || !s.IsEntityAlive(character.DEntity)) continue;
+					if (character.TryGet<CharacterLifeComponent>() is not { IsAlive: true }) continue;
+					characters.Add(character);
+					if (character.FirstOrDefault<ISeatable>()?.CurrentSeat?.Entity.GetTopLevelParent() is { } root) roots.Add(root);
+				}
+			}
+			return;
 		}
-	}
-
-	private static IEnumerable<Entity> CharactersOf(long identity)
-	{
-		if (MpPlugin.App?.ServerSession is not { } session) yield break;
 		foreach (Entity character in session.GetEntitiesOfType<CharacterLifeComponent>())
-			if (character.TryGet<CharacterLifeComponent>() is { IsAlive: true } && TeamPermissions.OwnerOf(character) == identity) yield return character;
+		{
+			if (character.TryGet<CharacterLifeComponent>() is { IsAlive: true } && TeamPermissions.OwnerOf(character) == identity)
+			{
+				characters.Add(character);
+				if (character.FirstOrDefault<ISeatable>()?.CurrentSeat?.Entity.GetTopLevelParent() is { } root) roots.Add(root);
+			}
+		}
 	}
 
 	private static readonly Y51_SE2Online.Sync.UnitFailures Refused = new();
@@ -330,12 +401,17 @@ internal static class Y51Replication
 				host.PrepareInbound();
 				// What all players' frames of this job may make the game's reader allocate (OwnArchive).
 				OwnArchive.BeginBudget(64L << 20);
+				BeginCharacterPass(session);
 				try
 				{
 					foreach (var transport in ServersByClient.Values)
 						if (ReferenceEquals(transport.Owner, host)) transport.ProcessInbound();
 				}
-				finally { OwnArchive.EndBudget(); }
+				finally
+				{
+					EndCharacterPass();
+					OwnArchive.EndBudget();
+				}
 			}
 			else if (_client is { } client && ReferenceEquals(client.Owner.Session, session))
 			{
@@ -358,6 +434,7 @@ internal static class Y51Replication
 			{
 				var host = OwnHost.Existing(session);
 				if (host == null) return;
+				BeginCharacterPass(session);
 				try
 				{
 					foreach (var transport in ServersByClient.Values)
@@ -365,6 +442,7 @@ internal static class Y51Replication
 				}
 				finally
 				{
+					EndCharacterPass();
 					Y51PeerTransport.EndSharedFrame();
 					host.RetireRemoved();
 				}
