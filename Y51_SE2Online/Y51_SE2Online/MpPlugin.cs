@@ -173,6 +173,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("turrets look past targets their own grid blocks", () => TurretRelations.InstallRetarget(_harmony));
 		Optional("missions and contracts for players", () => ClientWorld.InstallMissions(_harmony));
 		Optional("4.0 crash guards", () => KeenGuards.Install(_harmony));
+		Optional("Havok multithreading", () => KeenNetcode.HavokMultithreading.Install(_harmony));
 		Optional("refused joins go back to the menu", () => ClientWorld.InstallJoinGuard(_harmony));
 		Optional("projection block references", () => ProjectionRefs.Install(_harmony));
 		Optional("ghost block delete ownership", () => GhostBlocks.Install(_harmony));
