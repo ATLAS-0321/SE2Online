@@ -59,6 +59,10 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     public bool AutoReconnect { get; set; } = true;
     /// <summary>Joining: pace local character inputs to a slow server (&lt; 58 ticks/s) to reduce input queue lag and pullback; opt-in.</summary>
     public bool SlowServerPacing { get; set; }
+    /// <summary>Runs Havok physics across multiple CPU cores when VRage.Physics.Native.dll matches the verified layout; applies when a world loads.</summary>
+    public bool HavokMultithreading { get; set; } = true;
+    /// <summary>Total threads for Havok multithreading (main thread + workers); 0 picks half of logical processors (2 to 12).</summary>
+    public int HavokThreads { get; set; }
     public int InterpolationMs { get; set; } = 60;
     public int StateBudgetKiB { get; set; } = 1024;
     public string Password { get; set; } = "";
@@ -235,6 +239,7 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
         if (MutedVoices == null|| MutedVoices.Count > MaxMutedVoices) return "Too many muted players.";
         if (HackRules.Validate(this) is string hacking) return hacking;
         if (InterpolationMs < 0 || InterpolationMs > 250) return "Motion smoothing must be between 0 and 250 milliseconds.";
+        if (HavokThreads is < 0 or > 32) return "HavokThreads must be 0 (auto) or between 1 and 32.";
         if (StateBudgetKiB < 32 || StateBudgetKiB > 4096) return "Update bandwidth must be between 32 and 4096 KiB/s.";
         if (PlayerName == null || PlayerName.Trim().Length > 32 || PlayerName.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0) return "Player name must be at most 32 characters on one line.";
         if (Countries.Normalize(Country) == null) return "Country must be auto or a 2-letter country code such as US, GB or DE.";
@@ -313,6 +318,8 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
         options.OwnReplication = OwnReplication;
         options.OnePilot = OnePilot;
         options.DesyncChecks = DesyncChecks;
+        options.HavokMultithreading = HavokMultithreading;
+        options.HavokThreads = HavokThreads;
         options.VoiceRadiusMeters = VoiceRadiusMeters;
         options.Pings = PingSettingsOf();
         options.MarkerDefaults = MarkerDefaults ?? new();

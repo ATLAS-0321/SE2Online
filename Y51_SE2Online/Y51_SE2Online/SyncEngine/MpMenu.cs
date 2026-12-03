@@ -523,6 +523,7 @@ internal static class MpMenu
             var before = Settings;
             Settings = settings;
             Message = "Settings saved.";
+            KeenNetcode.HavokMultithreading.ApplySettings(settings.HavokMultithreading, settings.HavokThreads);
             if (NametagRange.Set(settings.NametagRange)) GameLog.Instance.Info($"nametags: range now {settings.NametagRange:0} m");
             if (current?.Host != true || current.Dedicated || Busy) return;
             // Restarting hosting drops every player (0.14.4 restarted on every save, which players saw as the world dying);
