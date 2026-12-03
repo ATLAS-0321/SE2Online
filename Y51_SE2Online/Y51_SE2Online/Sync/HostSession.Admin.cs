@@ -506,7 +506,7 @@ public sealed partial class HostSession
 
 	public AdminQuery LocalAdminQuery { get; set; }
 
-	// ponytail: every client gets every ping, O(players^2) bytes; refreshed only on a real move, and every 5 s per 64 players
+	// ponytail: every client gets every ping, O(players^2) bytes; refreshed every 5 s per 64 players
 	// so the total stays linear in players. Send pings only to clients with the player list open if that gets too stale.
 	private AccessPlayer[] SteadyPings(AccessPlayer[] players, long now)
 	{
@@ -518,7 +518,7 @@ public sealed partial class HostSession
 			var p = players[i];
 			if (i >= shown.Length || shown[i].SteamId != p.SteamId || shown[i].Name != p.Name || shown[i].PingMs < 0 || p.PingMs < 0 || !p.Connected) continue;
 			int was = shown[i].PingMs;
-			if (!refresh || Math.Abs(p.PingMs - was) <= Math.Max(20, was / 5)) players[i] = p with { PingMs = was };
+			if (!refresh) players[i] = p with { PingMs = was };
 		}
 		_shownPings = players;
 		return players;
