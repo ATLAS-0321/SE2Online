@@ -450,6 +450,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		PublishPcu(session);
 		if (NetHost.NetSession.Current?.Options is { } streamingOptions) KeenNetcode.Streaming.Tick(session, streamingOptions.StreamingRadiusMeters, _identityOf.Count, _log);
 		UpdateGps(session);
+		UpdateFactionMarkers(session, now);
 		UpdatePings();
 		UpdateHacks(session);
 		UpdateTrades(session);
@@ -457,6 +458,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		UpdatePunches();
 		UpdateVoicePositions();
 		UpdateNametagRoster(session);
+		UpdateConnectedUsers(session, host, now);
 		// Seated characters stay free physics characters the seat only pins: in gravity their speed climbs unless held.
 		if (!_seatHoldFailed)
 		{
