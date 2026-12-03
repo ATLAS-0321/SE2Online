@@ -186,6 +186,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("log noise: repeated not-serializable notes", () => KeenNetcode.LogNoise.Install(_harmony));
 		Optional("SE2 Online replication engine", () => Engine.Y51Replication.Install(_harmony));
 		Optional("co-op on the game's own connection", () => KeenCoop.Install(_harmony, GameLog.Instance));
+		Optional("antenna marker sync throttle", () => KeenNetcode.AntennaMarkerThrottle.Install(_harmony));
 		Optional("death ragdolls on joined games", () => Engine.ClientRagdolls.Install(_harmony));
 		Optional("corpses follow the server", () => Engine.CorpseMotion.Install(_harmony));
 		Optional("server sync properties reach players", () => Engine.SyncProperties.Install(_harmony));
@@ -195,6 +196,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("leaving a joined world", () => LeaveDetect.Install(_harmony));
 		Optional("server-side access checks", () => ServerAccess.Install(_harmony));
 		Optional("admin creative tools weld without components", () => CreativeWeld.Install(_harmony));
+		Optional("integrity tool fast paths", () => KeenNetcode.IntegrityToolPerf.Install(_harmony));
 		Optional("permission checks on tools, drills, fast travel and PCU", () => PermissionHooks.Install(_harmony));
 		Optional("player grids kept from the game's own removals", () => KeenNetcode.PlayerGridGuard.Install(_harmony));
 		Optional("tool reach for remote players", () => ToolReach.Install(_harmony));
@@ -203,6 +205,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("seat guard (sitting while seated)", () => SeatGuard.Install(_harmony));
 		Optional("control panel group names", () => NameSync.Install(_harmony));
 		Optional("join status", () => JoinStatusUi.Install(_harmony));
+		Optional("other plugins' hotkeys wait while typing", () => TypingGuard.Install(_harmony));
 		Optional("SE2 Online loading screen", () => LoadScreenOverlay.Install(_harmony));
 		Optional("client clock", () => KeenNetcode.ClientClock.Install(_harmony));
 		Optional("own character movement", () => KeenNetcode.OwnMotion.Install(_harmony));
