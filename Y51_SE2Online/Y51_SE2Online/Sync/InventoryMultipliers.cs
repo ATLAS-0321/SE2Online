@@ -27,8 +27,9 @@ public readonly record struct InventoryMultipliers(double Player, double Cargo)
 		return null;
 	}
 
-	// The character's main inventory (not its consumable or datapad slots).
-	public static readonly HashSet<Guid> PlayerInventories = new() { new("7f3d115d-b1bf-4eaa-b9f6-f146a29bdda4") };
+	// The character's main inventory (not its consumable or datapad slots). SE2 4.0 builds the player from
+	// CompositeCharacterServer, whose inventory is CharacterInventory (fe9df47f); 7f3d115d is the client prefab's copy.
+	public static readonly HashSet<Guid> PlayerInventories = new() { new("fe9df47f-5673-4253-b797-54635d4f3f42"), new("7f3d115d-b1bf-4eaa-b9f6-f146a29bdda4") };
 
 	// Storage blocks: cargo containers 150/250/750, crate, locker, barrel.
 	public static readonly HashSet<Guid> CargoInventories = new()
