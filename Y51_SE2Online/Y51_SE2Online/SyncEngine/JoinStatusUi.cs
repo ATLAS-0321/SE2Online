@@ -254,19 +254,40 @@ internal sealed class JoinStatusUi
 				native = (string.IsNullOrEmpty(waiting.World) ? waiting.Server : waiting.World,
 					$"{waiting.Stage}\n[{new string('|', filled)}{new string('.', 20 - filled)}]   {(int)waiting.Percent}%\n{waiting.Detail}\n\nTip: {waiting.TipKey} {waiting.TipText}", $"{(int)waiting.Percent}%");
 			}
+			// When our chamfered [WORLD SYNC] card is attached to the loading screen, keep Keen's title and spinner %
+			// updated while leaving the center FrontText blank so it never doubles up behind our card.
+			if (native is { } n && LoadScreenOverlay.Active)
+			{
+				native = (n.Title, "", n.Status);
+			}
 			bool loading = UpdateLoading(shared, native);
 			// Cancelling leaves the join; never reopen a dialog for a session that is going away.
 			bool joining = MpPlugin.Controller?.Current?.Join == true;
 			if (joining && WorkshopMods.Pending is { Answer.Task.IsCompleted: false } ask)
 			{
+				JoinMenuScreen.Close();
 				ShowModPrompt(shared, ask);
 				return;
 			}
-			UpdateDialog(shared, loading || !joining ? default : progress.Dialog(now), progress.ModsActive);
+			// Unified SE2 menu modal for Stage 1 (Workshop mods) and Stage 2 (join queue) while still at the menu.
+			// Brief 250 ms grace when unqueued so fast joins go straight to the loading screen with no modal flash.
+			if (!loading && joining && progress.MenuView(now) is { } menuView
+				&& (menuView.HasModProgress || menuView.QueuePosition > 0 || menuView.StageElapsedMs >= 250))
+			{
+				var boundView = menuView with { TipKey = BoundKey(menuView.TipKey) };
+				if (JoinMenuScreen.ShowOrUpdate(shared, boundView))
+				{
+					CloseDialog();
+					return;
+				}
+			}
+			JoinMenuScreen.Close();
+			UpdateDialog(shared, loading || !joining ? default : progress.Dialog(now), progress.ModsActive || progress.Stage == JoinStage.Queued);
 		}
 		catch (Exception ex)
 		{
 			_failed = true;
+			JoinMenuScreen.Close();
 			CloseDialog();
 			_log.Warn($"client: showing the join progress on screen failed and is switched off ({ex.GetType().Name}: {ex.Message}); the log still has every step");
 		}
@@ -307,11 +328,12 @@ internal sealed class JoinStatusUi
 			return screen != null;
 		}
 		var (title, detail, status) = view.Value;
-		if (detail == _lastDetail)
+		string key = detail + "\0" + status;
+		if (key == _lastDetail)
 		{
 			return true;
 		}
-		_lastDetail = detail;
+		_lastDetail = key;
 		screen.Name = new LocalizableText(JoinProgress.Sanitize(title, 60));
 		screen.FrontText = OnlineUi.Raw(JoinProgress.Sanitize(detail, 400));
 		screen.LoadingText = OnlineUi.Raw(JoinProgress.Sanitize(status, 20));

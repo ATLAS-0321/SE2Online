@@ -275,6 +275,21 @@ public sealed class ClientSession
 	public Guid SnapshotUser { get; private set; }
 
 	private int _snapshotRequested;
+	private int _joinSlotRequested;
+
+	/// <summary>True once the server granted this join's world transfer slot (SyncMsg.JoinQueue position 0).</summary>
+	public bool JoinSlotGranted { get; private set; }
+
+	/// <summary>True once the server answered our SyncMsg.JoinQueue request (distinguishes new vs older servers).</summary>
+	public bool JoinQueueReplied { get; private set; }
+
+	/// <summary>Asks the server for a world transfer slot while still at the menu (before opening the loading screen).</summary>
+	public bool RequestJoinSlot()
+	{
+		if (!Host.HasValue || CurrentPhase != Phase.Accepted || Interlocked.Exchange(ref _joinSlotRequested, 1) != 0) return false;
+		_t.Send(Host.Value, Channel.Control, JoinQueueMessage.Request());
+		return true;
+	}
 
 	/// <summary>Asks the server for its world's session snapshot, once per session (it admits this player's game then).</summary>
 	public bool RequestSnapshot()
@@ -476,6 +491,16 @@ public sealed class ClientSession
 			_phase = Phase.WaitingForHostWorld;
 			_o.Progress?.Set(JoinStage.WaitingForHostWorld, now, text);
 			_log.Info("sync(client): host says wait: " + text);
+			break;
+		}
+		case SyncMsg.JoinQueue:
+		{
+			var (pos, total) = JoinQueueMessage.Decode(data);
+			JoinQueueReplied = true;
+			if (pos == 0) JoinSlotGranted = true;
+			_o.Progress?.SetQueue(pos, total, now);
+			if (pos > 0) _log.Info($"sync(client): waiting in join queue (#{pos} of {total})");
+			else _log.Info("sync(client): join queue slot opened");
 			break;
 		}
 		case SyncMsg.TypeKeys:

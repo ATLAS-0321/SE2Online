@@ -1,45 +1,43 @@
 using System;
-using System.IO;
-using System.Linq;
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Documents;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 using Avalonia.Threading;
 using Keen.Game2.Client.UI.Library;
+using Keen.Game2.Client.UI.Overlays;
 using Keen.VRage.UI.Screens;
 using Y51_SE2Online.Core;
 using Y51_SE2Online.Sync;
 using L = Y51_SE2Online.Sync.LoadScreenLayout;
+using S = Y51_SE2Online.SyncEngine.JoinUiStyle;
 
 namespace Y51_SE2Online.SyncEngine;
 
 /// <summary>
-/// SE2 Online's own look on the game's loading screen while a join holds it: the gameplay screenshot, a dark band with the
-/// SE2 ONLINE wordmark, the server, the step being waited on with a progress bar, and a rotating tip. It is a child of
-/// the game's LoadingTransitionScreen (that screen is exclusive on the Top layer: a screen of the plugin's own would be
-/// suspended under it), so it closes with it. If it cannot be made, the game's own screen shows the same progress as text.
+/// Stage 3 of SE2 Online's unified join UI on the game's native loading screen: keeps Keen's own 16:9
+/// artwork, world title and orbital spinner intact while replacing the center ASCII progress text with a
+/// chamfered SE2 [WORLD SYNC] card docked bottom-center inside the 16:9 safe zone.
 /// </summary>
 internal static class LoadScreenOverlay
 {
-	private const string Folder = "Textures/GUI/Loading";
+	private const double CardLeft = 644, CardTop = 840, CardW = 938, CardH = 200, CardBevel = 26;
 
-	// Bisect switch: -y51online:loadscreen:off keeps the game's own loading screen (with SE2 Online's progress text).
-	private static readonly bool Off = MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "loadscreen:off");
+	// Bisect switch: -y51online:loadscreen:off keeps the game's native ASCII progress text and dialogs.
+	private static readonly bool Off = Array.Exists(MpPlugin.LaunchArgs, a => a == MpOptions.Prefix + "loadscreen:off");
 
-	private static Grid? _root;
-	private static TextBlock? _server, _stage, _percent, _detail, _tip;
-	private static Border? _fill;
-	private static Image? _background;
+	internal static bool Disabled => Off;
+	internal static bool Active => _root != null && !_failed && !Off;
+
+	private static Grid _root;
+	private static Control _hiddenQuote;
+	private static TextBlock _stage, _percent, _subLabel, _detail, _worldLabel;
+	private static S.SheenBar _bar;
+	private static DispatcherTimer _animTimer;
+	private static double _animTime;
 	private static L.View? _pending;
 	private static volatile bool _posted;
 	private static bool _failed;
-	private static WriteableBitmap? _backgroundBitmap, _logoBitmap;
-	private static System.Threading.Tasks.Task<(int Width, int Height, byte[] Rgba)>? _decoding;
 
 	public static void Install(HarmonyLib.Harmony harmony)
 	{
@@ -52,50 +50,84 @@ internal static class LoadScreenOverlay
 
 	// Main thread, right after the game opened its loading screen (OnTransitionToGameBegin): only a screen this call made,
 	// only for loading into an SE2 Online join (not the unloading screen when leaving).
-	private static void OpenPostfix(SharedUIComponent __instance, Keen.Game2.Client.UI.Overlays.TransitionKind transitionKind, bool __state)
+	private static void OpenPostfix(SharedUIComponent __instance, TransitionKind transitionKind, bool __state)
 	{
 		try
 		{
-			if (_failed || __state || transitionKind != Keen.Game2.Client.UI.Overlays.TransitionKind.Loading || MpPlugin.Controller?.Current?.Join != true
+			if (_failed || __state || transitionKind != TransitionKind.Loading || MpPlugin.Controller?.Current?.Join != true
 				|| __instance._loadingTransitionScreen is not ScreenHandle handle) return;
-			_decoding ??= System.Threading.Tasks.Task.Run(DecodeBackground);
 			_pending = null;
 			var view = handle.ScreenView;
-			Dispatcher.UIThread.Post(() => Attach(view, 0));
+			// New ScreenView instances start with State == Closed until Avalonia opens them; track actual disposal instead.
+			var token = new AttachToken();
+			handle.OnDisposed += _ => token.Disposed = true;
+			Dispatcher.UIThread.Post(() => Attach(view, token, 0));
 		}
 		catch (Exception ex) { Fail(ex); }
 	}
 
-	private static void Attach(ScreenView view, int tries)
+	private sealed class AttachToken
+	{
+		public volatile bool Disposed;
+	}
+
+	private static void Attach(ScreenView view, AttachToken token, int tries)
 	{
 		try
 		{
-			if (view.State == ScreenLifetimeState.Closed) return;
+			if (token.Disposed) return;
 			if (view.Content is not Grid grid)
 			{
 				// Its content is made with the screen; retried for 2 s on a timer (posts can all run in one dispatcher pass).
-				if (tries < 40) DispatcherTimer.RunOnce(() => Attach(view, tries + 1), TimeSpan.FromMilliseconds(50));
+				if (tries < 40) DispatcherTimer.RunOnce(() => Attach(view, token, tries + 1), TimeSpan.FromMilliseconds(50));
 				else GameLog.Instance.WarnOnce("loading-attach", "loading screen: the game's loading screen had no layout to draw into; it shows the join itself this time");
 				return;
 			}
 			var root = Build();
+			if (grid.RowDefinitions.Count > 1) Grid.SetRowSpan(root, grid.RowDefinitions.Count);
+			if (grid.ColumnDefinitions.Count > 1) Grid.SetColumnSpan(root, grid.ColumnDefinitions.Count);
 			grid.Children.Add(root);
 			_root = root;
+			if (view is LoadingTransitionScreen loadingScreen && loadingScreen.PART_Quote is Control quote)
+			{
+				_hiddenQuote = quote;
+				quote.IsVisible = false;
+			}
+			StartAnim();
 			view.OnDisposed += _ => Dispatcher.UIThread.Post(() => { if (ReferenceEquals(_root, root)) Detach(); });
-			GameLog.Instance.Info("loading screen: SE2 Online's look is up");
+			GameLog.Instance.Info("loading screen: SE2 Online's world sync card is up");
 			if (_pending is { } first) Apply(first);
-			SetBackground();
 		}
 		catch (Exception ex) { Fail(ex); }
 	}
 
+	private static void StartAnim()
+	{
+		_animTime = 0;
+		if (_animTimer == null)
+		{
+			_animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+			_animTimer.Tick += (_, _) =>
+			{
+				_animTime += 0.050;
+				_bar?.StepSheen(_animTime / 1.35);
+			};
+		}
+		_animTimer.Start();
+	}
+
 	private static void Detach()
 	{
+		_animTimer?.Stop();
+		if (_hiddenQuote != null)
+		{
+			try { _hiddenQuote.IsVisible = true; } catch (Exception) { }
+			_hiddenQuote = null;
+		}
 		_root = null;
 		_pending = null;
-		_server = _stage = _percent = _detail = _tip = null;
-		_fill = null;
-		_background = null;
+		_stage = _percent = _subLabel = _detail = _worldLabel = null;
+		_bar = null;
 	}
 
 	private static void Fail(Exception ex)
@@ -127,137 +159,114 @@ internal static class LoadScreenOverlay
 	private static void Apply(L.View v)
 	{
 		if (_root == null) return;
-		_server!.Text = "Joining " + v.Server + (string.IsNullOrEmpty(v.World) || v.World == v.Server ? "" : "  /  " + v.World);
-		_stage!.Text = v.Stage;
-		_percent!.Text = $"{(int)Math.Clamp(v.Percent, 0, 100)}%";
-		_detail!.Text = v.Detail;
-		_fill!.Width = (L.Right - L.Column) * Math.Clamp(v.Percent, 0, 100) / 100;
-		_tip!.Inlines!.Clear();
-		_tip.Inlines.Add(new Run(v.TipKey) { Foreground = Brush(L.Amber), FontWeight = FontWeight.Bold });
-		_tip.Inlines.Add(new Run("   " + v.TipText) { Foreground = Brush(L.Muted) });
+		double pct = Math.Clamp(v.Percent, 0, 100);
+		_stage.Text = v.Stage;
+		_percent.Text = $"{(int)pct}%";
+		_bar.SetFraction(pct / 100.0);
+		_subLabel.Text = v.Stage.StartsWith("Receiving", StringComparison.OrdinalIgnoreCase) ? "TRANSFER ACTIVE"
+			: v.Stage.StartsWith("Spawning", StringComparison.OrdinalIgnoreCase) ? "SPAWNING ENGINEER"
+			: "SYNCING WORLD";
+		string oneLine = string.IsNullOrWhiteSpace(v.Detail) ? "Synchronizing session state..." : StripEta(v.Detail.Replace("\n", "  ·  "));
+		_detail.Text = oneLine;
+		_worldLabel.Text = !string.IsNullOrEmpty(v.World) ? v.World : v.Server;
 	}
 
-	private static IBrush Brush(uint argb) => new SolidColorBrush(Color.FromUInt32(argb));
-
-	private static TextBlock Text(double size, uint color, FontWeight weight = FontWeight.Normal)
-		=> new() { FontSize = size, Foreground = Brush(color), FontWeight = weight, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
-
-	private static T At<T>(T control, double left, double top) where T : Control
+	// Keeps MiB and transfer rate clean on the [WORLD SYNC] card without a fluctuating ETA countdown.
+	private static string StripEta(string text)
 	{
-		Canvas.SetLeft(control, left);
-		Canvas.SetTop(control, top);
-		return control;
+		int leftIdx = text.IndexOf(" left", StringComparison.OrdinalIgnoreCase);
+		while (leftIdx >= 0)
+		{
+			int cutStart = text.LastIndexOf("·", leftIdx, StringComparison.Ordinal);
+			int slashStart = text.LastIndexOf("  /  ", leftIdx, StringComparison.Ordinal);
+			int start = Math.Max(cutStart, slashStart);
+			if (start < 0) break;
+			int end = leftIdx + " left".Length;
+			text = (text.Substring(0, start).TrimEnd() + " " + text.Substring(end).TrimStart()).Trim();
+			leftIdx = text.IndexOf(" left", StringComparison.OrdinalIgnoreCase);
+		}
+		return text;
 	}
 
 	private static Grid Build()
 	{
-		var root = new Grid { IsHitTestVisible = false, Background = Brushes.Black };
-		_background = new Image { Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-		root.Children.Add(_background);
-		root.Children.Add(new Border { Background = Brush(L.ScreenDim) });
+		// Transparent overlay so Keen's 16:9 station artwork, logos, world name and orbital spinner stay untouched.
+		var root = new Grid { IsHitTestVisible = false, Background = Brushes.Transparent };
+		var canvas = new Canvas { Width = S.DesignW, Height = S.DesignH };
 
-		// The band reaches both screen edges (ultrawide too); its height follows the screen like the content does.
-		var band = new Grid { RowDefinitions = new RowDefinitions($"{L.BandTop - 120}*,120*,{L.Height - L.BandTop}*") };
-		var fade = new Border
+		var card = new Grid { Width = CardW, Height = CardH };
+		Canvas.SetLeft(card, CardLeft);
+		Canvas.SetTop(card, CardTop);
+
+		card.Children.Add(S.BuildChamferChrome(CardW, CardH, CardBevel));
+
+		double padX = 40;
+		double innerW = CardW - padX * 2;
+		var content = new Grid
 		{
-			Background = new LinearGradientBrush
-			{
-				StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-				GradientStops = { new GradientStop(Color.FromArgb(0, 8, 12, 18), 0), new GradientStop(Color.FromUInt32(L.Band), 1) }
-			}
+			Width = CardW,
+			Height = CardH,
+			RowDefinitions = new RowDefinitions("64,54,26,*")
 		};
-		Grid.SetRow(fade, 1);
-		band.Children.Add(fade);
-		var bottom = new Border { Background = Brush(L.Band), BorderBrush = Brush(L.BandEdge), BorderThickness = new Thickness(0, 2, 0, 0) };
-		Grid.SetRow(bottom, 2);
-		band.Children.Add(bottom);
-		root.Children.Add(band);
 
-		var canvas = new Canvas { Width = L.Width, Height = L.Height };
-		if (Logo() is { } logo) canvas.Children.Add(At(new Image { Source = logo, Width = L.LogoSize, Height = L.LogoSize, Stretch = Stretch.Uniform }, L.Left, L.LogoTop));
-		var wordmark = Text(L.WordmarkSize, L.White, FontWeight.Bold);
-		wordmark.Inlines!.Add(new Run("SE2") { Foreground = Brush(L.Amber) });
-		wordmark.Inlines.Add(new Run(" ONLINE"));
-		canvas.Children.Add(At(wordmark, L.WordmarkLeft, L.WordmarkTop));
-		canvas.Children.Add(At(_server = Text(L.ServerSize, L.Muted), L.WordmarkLeft, L.ServerTop));
-		_server.Width = L.Column - 40 - L.WordmarkLeft;
-		_server.TextWrapping = TextWrapping.Wrap; _server.TextTrimming = TextTrimming.None;
-		canvas.Children.Add(At(_stage = Text(L.StageSize, L.White, FontWeight.Bold), L.Column, L.StageTop));
-		_stage.Width = L.Right - L.Column - 120;
-		canvas.Children.Add(At(_percent = Text(L.StageSize, L.Amber, FontWeight.Bold), L.Column, L.StageTop));
-		_percent.Width = L.Right - L.Column;
-		_percent.TextAlignment = TextAlignment.Right;
-		canvas.Children.Add(At(new Border { Width = L.Right - L.Column, Height = L.BarHeight, Background = Brush(L.Track) }, L.Column, L.BarTop));
-		canvas.Children.Add(At(_fill = new Border { Width = 0, Height = L.BarHeight, Background = Brush(L.Amber) }, L.Column, L.BarTop));
-		canvas.Children.Add(At(_detail = Text(L.DetailSize, L.Dim), L.Column, L.DetailTop));
-		_detail.Width = L.Right - L.Column;
-		canvas.Children.Add(At(_tip = Text(L.TipSize, L.Muted), L.Left, L.TipTop));
-		_tip.Width = L.Right - L.Left;
-		_tip.TextWrapping = TextWrapping.Wrap;
-		_tip.MaxHeight = L.Height - L.TipTop - 8;
-		// Uniform: 1080p to 4K alike; on a wider screen the content keeps its size and sits over the band, bottom aligned.
-		root.Children.Add(new Viewbox { Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Bottom, Child = canvas });
+		// Header row: [WORLD SYNC]  Receiving world...          55%
+		var head = new Grid
+		{
+			Margin = new Thickness(padX, 16, padX, 0),
+			ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto")
+		};
+		var tag = S.Text("[WORLD SYNC]", 22, S.Amber, FontWeight.Bold);
+		tag.VerticalAlignment = VerticalAlignment.Center;
+		tag.Margin = new Thickness(0, 0, 18, 0);
+		_stage = S.Text("Receiving world...", 28, S.TextMain, FontWeight.SemiBold);
+		_stage.VerticalAlignment = VerticalAlignment.Center;
+		_percent = S.Text("0%", 32, S.Amber, FontWeight.Bold);
+		_percent.VerticalAlignment = VerticalAlignment.Center;
+		Grid.SetColumn(tag, 0);
+		Grid.SetColumn(_stage, 1);
+		Grid.SetColumn(_percent, 2);
+		head.Children.Add(tag);
+		head.Children.Add(_stage);
+		head.Children.Add(_percent);
+		Grid.SetRow(head, 0);
+		content.Children.Add(head);
+
+		// Amber sheen progress bar + status micro-label
+		var barWrap = new StackPanel { Margin = new Thickness(padX, 8, padX, 0), Spacing = 10 };
+		_bar = new S.SheenBar(innerW, 16);
+		_subLabel = S.Text("TRANSFER ACTIVE", 18, S.AmberDim, FontWeight.Bold);
+		barWrap.Children.Add(_bar.Root);
+		barWrap.Children.Add(_subLabel);
+		Grid.SetRow(barWrap, 1);
+		Grid.SetRowSpan(barWrap, 2);
+		content.Children.Add(barWrap);
+
+		// Bottom divider + detail left + world name right
+		var div = new Border { Height = 1.5, Background = S.Brush(S.Divider), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(padX, 0, padX, 0) };
+		var foot = new Grid
+		{
+			Margin = new Thickness(padX, 6, padX, 8),
+			ColumnDefinitions = new ColumnDefinitions("*,Auto")
+		};
+		_detail = S.Text("", 22, S.Muted);
+		_detail.VerticalAlignment = VerticalAlignment.Center;
+		_detail.Margin = new Thickness(0, 0, 20, 0);
+		_worldLabel = S.Text("", 22, S.TextSub);
+		_worldLabel.VerticalAlignment = VerticalAlignment.Center;
+		Grid.SetColumn(_detail, 0);
+		Grid.SetColumn(_worldLabel, 1);
+		foot.Children.Add(_detail);
+		foot.Children.Add(_worldLabel);
+		Grid.SetRow(div, 3);
+		Grid.SetRow(foot, 3);
+		content.Children.Add(div);
+		content.Children.Add(foot);
+
+		card.Children.Add(content);
+		canvas.Children.Add(card);
+
+		// Strict 16:9 safe barrier on 1080p, 1440p, 4K and 21:9 ultrawide alike.
+		root.Children.Add(new Viewbox { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = canvas });
 		return root;
-	}
-
-	// The screenshot is a JPEG decoded off the UI thread with the game's own ImageSharp; the game's Avalonia backend only
-	// shows bitmaps written at runtime (as CountryFlags does).
-	private static (int, int, byte[]) DecodeBackground()
-	{
-		string file = Path.Combine(PluginPaths.ContentDir ?? throw new FileNotFoundException("no Content folder"), Folder, "Background.jpg");
-		using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgba32>(File.ReadAllBytes(file));
-		var rgba = new byte[image.Width * image.Height * 4];
-		image.CopyPixelDataTo(rgba);
-		return (image.Width, image.Height, rgba);
-	}
-
-	private static void SetBackground()
-	{
-		if (_background == null) return;
-		if (_backgroundBitmap != null) { _background.Source = _backgroundBitmap; return; }
-		var decoding = _decoding;
-		if (decoding == null) return;
-		if (!decoding.IsCompleted)
-		{
-			decoding.ContinueWith(_ => Dispatcher.UIThread.Post(SetBackground), System.Threading.Tasks.TaskScheduler.Default);
-			return;
-		}
-		if (!decoding.IsCompletedSuccessfully)
-		{
-			GameLog.Instance.WarnOnce("loading-background", $"loading screen: the background picture could not be read ({decoding.Exception?.GetBaseException().Message}); a plain background instead");
-			return;
-		}
-		try
-		{
-			var (width, height, rgba) = decoding.Result;
-			_backgroundBitmap = Bitmap(width, height, rgba);
-			_decoding = null;
-			_background.Source = _backgroundBitmap;
-		}
-		catch (Exception ex) { GameLog.Instance.WarnOnce("loading-background", $"loading screen: the background picture could not be shown ({ex.GetType().Name}: {ex.Message})"); }
-	}
-
-	private static WriteableBitmap? Logo()
-	{
-		if (_logoBitmap != null) return _logoBitmap;
-		try
-		{
-			var (width, height, rgba) = Countries.DecodePng(File.ReadAllBytes(Path.Combine(PluginPaths.ContentDir ?? "", Folder, "Logo.png")));
-			return _logoBitmap = Bitmap(width, height, rgba);
-		}
-		catch (Exception ex)
-		{
-			GameLog.Instance.WarnOnce("loading-logo", $"loading screen: the logo could not be shown ({ex.GetType().Name}: {ex.Message})");
-			return null;
-		}
-	}
-
-	// SE2's RuntimeBitmapsImpl reads the locked buffer back tightly packed as straight-alpha RGBA (see CountryFlags).
-	private static WriteableBitmap Bitmap(int width, int height, byte[] rgba)
-	{
-		var bitmap = new WriteableBitmap(new PixelSize(width, height), new Vector(96, 96), PixelFormat.Rgba8888, AlphaFormat.Unpremul);
-		using var frame = bitmap.Lock();
-		Marshal.Copy(rgba, 0, frame.Address, rgba.Length);
-		return bitmap;
 	}
 }
