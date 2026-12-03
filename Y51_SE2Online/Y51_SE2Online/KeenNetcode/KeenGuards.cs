@@ -611,12 +611,37 @@ internal static class KeenGuards
 
 	// --- NaN Transform / Velocity Recovery & Mechanical Constraint Fallback ---
 
-	private static readonly System.Collections.Generic.HashSet<Keen.VRage.DCS.Components.Entity> HealedNanEntities = new();
+	private const long HealedNanTtlMs = 30_000;
+	private static readonly System.Collections.Generic.Dictionary<Keen.VRage.DCS.Components.Entity, long> HealedNanEntities = new();
 	private static int _healedNanCount;
 	private static Func<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.ToppedMechanicalBlockComponent, RelativeTransform> _getExpectedTopPivot;
 
 	[ThreadStatic]
 	private static Keen.VRage.Physics.Constraints.IPhysicsConstraint _lastAllocatedConstraint;
+
+	private static void PruneHealedNanLocked(long nowMs)
+	{
+		if (HealedNanEntities.Count == 0)
+		{
+			System.Threading.Volatile.Write(ref _healedNanCount, 0);
+			return;
+		}
+		System.Collections.Generic.List<Keen.VRage.DCS.Components.Entity> expired = null;
+		foreach (var kv in HealedNanEntities)
+		{
+			var e = kv.Key;
+			if (e == null || e.Scene == null || !e.Scene.IsEntityAlive(e.DEntity) || nowMs - kv.Value > HealedNanTtlMs)
+			{
+				expired ??= new();
+				expired.Add(e);
+			}
+		}
+		if (expired != null)
+		{
+			foreach (var e in expired) HealedNanEntities.Remove(e);
+		}
+		System.Threading.Volatile.Write(ref _healedNanCount, HealedNanEntities.Count);
+	}
 
 	private static WorldTransform SanitizeWorldTransform(in WorldTransform raw)
 	{
@@ -641,15 +666,13 @@ internal static class KeenGuards
 		ob.Transform = SanitizeWorldTransform(in ob.Transform);
 		if (__instance?.Entity is { } entity)
 		{
+			long now = MpClock.NowMs();
 			lock (HealedNanEntities)
 			{
-				if (HealedNanEntities.Count > 128)
-				{
-					HealedNanEntities.Clear();
-					System.Threading.Interlocked.Exchange(ref _healedNanCount, 0);
-				}
-				if (HealedNanEntities.Add(entity))
-					System.Threading.Interlocked.Increment(ref _healedNanCount);
+				PruneHealedNanLocked(now);
+				if (HealedNanEntities.Count > 128) HealedNanEntities.Clear();
+				HealedNanEntities[entity] = now;
+				System.Threading.Volatile.Write(ref _healedNanCount, HealedNanEntities.Count);
 			}
 			GameLog.Instance.Warn($"keen guards: sanitized invalid saved WorldTransform ({rawPos}) on entity {entity.DEntity}");
 		}
@@ -703,10 +726,16 @@ internal static class KeenGuards
 		if (root == null) return;
 
 		bool isHealed;
-		lock (HealedNanEntities) isHealed = HealedNanEntities.Contains(root);
+		long now = MpClock.NowMs();
+		lock (HealedNanEntities)
+		{
+			PruneHealedNanLocked(now);
+			isHealed = HealedNanEntities.ContainsKey(root);
+		}
 		if (!isHealed) return;
 
-		if ( root.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() is { } grid
+		bool hasAnyMechanicalBlock = false;
+		if (root.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() is { } grid
 			&& grid.CubeBlockStorage != null)
 		{
 			var blocks = grid.CubeBlockStorage.GetAllCubeBlocks();
@@ -714,9 +743,12 @@ internal static class KeenGuards
 			for (int i = 0; i < blocks.Length; i++)
 			{
 				var block = blocks[i];
-				if (block?.Entity?.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent>() is { } mech
-					&& TrySnapMechanicalPairIfHealed(mech, reallocateBodyIfInScene: false))
-					return;
+				if (block?.Entity?.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent>() is { } mech)
+				{
+					hasAnyMechanicalBlock = true;
+					if (TrySnapMechanicalPairIfHealed(mech, reallocateBodyIfInScene: false))
+						return;
+				}
 			}
 		}
 
@@ -725,9 +757,22 @@ internal static class KeenGuards
 		{
 			foreach (var child in children)
 			{
-				if (child?.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent>() is { } mech
-					&& TrySnapMechanicalPairIfHealed(mech, reallocateBodyIfInScene: false))
-					return;
+				if (child?.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent>() is { } mech)
+				{
+					hasAnyMechanicalBlock = true;
+					if (TrySnapMechanicalPairIfHealed(mech, reallocateBodyIfInScene: false))
+						return;
+				}
+			}
+		}
+
+		// Standalone debris/entities with no mechanical blocks at all will never enter InitializeConstraint, so drop them now.
+		if (!hasAnyMechanicalBlock)
+		{
+			lock (HealedNanEntities)
+			{
+				if (HealedNanEntities.Remove(root))
+					System.Threading.Volatile.Write(ref _healedNanCount, HealedNanEntities.Count);
 			}
 		}
 	}
@@ -753,10 +798,12 @@ internal static class KeenGuards
 
 		Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent moving = null;
 		Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent anchor = null;
+		long now = MpClock.NowMs();
 		lock (HealedNanEntities)
 		{
-			bool aHealed = HealedNanEntities.Contains(rootA);
-			bool bHealed = HealedNanEntities.Contains(rootB);
+			PruneHealedNanLocked(now);
+			bool aHealed = HealedNanEntities.ContainsKey(rootA);
+			bool bHealed = HealedNanEntities.ContainsKey(rootB);
 			if (aHealed && !bHealed) { moving = mech; anchor = otherMech; }
 			else if (bHealed && !aHealed) { moving = otherMech; anchor = mech; }
 		}
@@ -774,7 +821,7 @@ internal static class KeenGuards
 			lock (HealedNanEntities)
 			{
 				if (HealedNanEntities.Remove(movingRoot))
-					System.Threading.Interlocked.Decrement(ref _healedNanCount);
+					System.Threading.Volatile.Write(ref _healedNanCount, HealedNanEntities.Count);
 			}
 		}
 
