@@ -173,6 +173,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("turrets look past targets their own grid blocks", () => TurretRelations.InstallRetarget(_harmony));
 		Optional("missions and contracts for players", () => ClientWorld.InstallMissions(_harmony));
 		Optional("4.0 crash guards", () => KeenGuards.Install(_harmony));
+		Optional("Havok multithreading", () => KeenNetcode.HavokMultithreading.Install(_harmony));
 		Optional("refused joins go back to the menu", () => ClientWorld.InstallJoinGuard(_harmony));
 		Optional("projection block references", () => ProjectionRefs.Install(_harmony));
 		Optional("ghost block delete ownership", () => GhostBlocks.Install(_harmony));
@@ -187,6 +188,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("SE2 Online replication engine", () => Engine.Y51Replication.Install(_harmony));
 		Optional("co-op on the game's own connection", () => KeenCoop.Install(_harmony, GameLog.Instance));
 		Optional("antenna marker sync throttle", () => KeenNetcode.AntennaMarkerThrottle.Install(_harmony));
+		Optional("cockpit grid status HUD throttle", () => KeenNetcode.GridStatusHudThrottle.Install(_harmony));
 		Optional("death ragdolls on joined games", () => Engine.ClientRagdolls.Install(_harmony));
 		Optional("corpses follow the server", () => Engine.CorpseMotion.Install(_harmony));
 		Optional("server sync properties reach players", () => Engine.SyncProperties.Install(_harmony));

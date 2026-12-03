@@ -68,5 +68,7 @@ public enum SyncMsg : byte
 	DesyncReport = 94,
 	DesyncCheck = 95,
 	// Roster patches (RosterDocs.cs); a free slot, clear of the values other changes count up and down from.
-	RosterSync = 47
+	RosterSync = 47,
+	// Server-side join queue position updates sent while a player waits for a world transfer slot.
+	JoinQueue = 61
 }

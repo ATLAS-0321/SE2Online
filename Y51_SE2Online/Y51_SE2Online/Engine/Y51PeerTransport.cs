@@ -66,6 +66,11 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 	// Inbound: the network thread offers, a single per-peer worker inflates in order, the scene thread applies.
 	private readonly LifecycleSequencer<byte[]> _frames = new();
 	private readonly ConcurrentQueue<ReadyFrame> _readyFrames = new();
+	// Inflated bytes waiting in _readyFrames. The worker pauses past the cap, because a frame can inflate about 1000:1 and
+	// MaxPendingBytesFromClient only counts wire bytes; TakeFrames restarts it.
+	private long _readyBytes;
+	private const long MaxReadyBytes = 16L << 20;
+	private bool ReadyFull => System.Threading.Interlocked.Read(ref _readyBytes) >= MaxReadyBytes;
 	private int _inboundActive;
 	private readonly ConcurrentQueue<byte[]> _state = new();
 	private readonly Dictionary<ushort, (Type Type, int TypeId, int Size)?> _inKeys = new();
@@ -967,7 +972,7 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 
 	private void ScheduleInboundInflate()
 	{
-		if (_disposed || _frames.Ready == 0) return;
+		if (_disposed || _frames.Ready == 0 || ReadyFull) return;
 		if (System.Threading.Interlocked.CompareExchange(ref _inboundActive, 1, 0) == 0)
 			System.Threading.ThreadPool.UnsafeQueueUserWorkItem(static state => ((Y51PeerTransport)state!).DrainInboundInflate(), this);
 	}
@@ -986,19 +991,20 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 				return;
 			}
 			System.Threading.Interlocked.Exchange(ref _inboundActive, 0);
-			if (_frames.Ready == 0 || (Host.IsServer && _overflowed) || System.Threading.Interlocked.CompareExchange(ref _inboundActive, 1, 0) != 0)
+			if (_frames.Ready == 0 || ReadyFull || (Host.IsServer && _overflowed) || System.Threading.Interlocked.CompareExchange(ref _inboundActive, 1, 0) != 0)
 				return;
 		}
 	}
 
 	private void InflateOrderedFrames()
 	{
-		while (!_disposed && !(Host.IsServer && _overflowed) && _frames.TryTake(out _, out byte[] frame))
+		while (!_disposed && !(Host.IsServer && _overflowed) && !ReadyFull && _frames.TryTake(out _, out byte[] frame))
 		{
 			int wireBytes = frame.Length;
 			try
 			{
 				byte[] plain = EngineWire.InflateFrame(frame, _inflater);
+				System.Threading.Interlocked.Add(ref _readyBytes, plain.Length);
 				_readyFrames.Enqueue(new ReadyFrame(plain, wireBytes, null));
 			}
 			catch (Exception ex)
@@ -1025,6 +1031,8 @@ internal abstract class Y51PeerTransport : IPeerTransport, IDisposable, EngineWi
 			FramesIn++;
 			_lostThisFrame = 0;
 			System.Threading.Interlocked.Add(ref _pendingBytes, -ready.WireBytes);
+			System.Threading.Interlocked.Add(ref _readyBytes, -(ready.Plain?.Length ?? 0));
+			ScheduleInboundInflate();
 			try
 			{
 				if (ready.Error != null) throw ready.Error;
