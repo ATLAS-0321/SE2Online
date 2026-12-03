@@ -230,7 +230,14 @@ public sealed class MpTransport : ITransport, IDisposable
 		if (Interlocked.Increment(ref _outCount) > MaxOutboundQueue)
 		{
 			Interlocked.Decrement(ref _outCount);
-			_log.WarnOnce("out-queue-full", $"outbound queue full ({MaxOutboundQueue} pending); dropping {channel} message for {peer}");
+			if (channel == Channel.State)
+			{
+				_log.WarnOnce("out-queue-full", $"outbound queue full ({MaxOutboundQueue} pending); dropping a state message for {peer}");
+				return 0;
+			}
+			// A lost reliable message leaves the peer out of step for good, so it reconnects instead.
+			_log.WarnOnce($"out-queue-full-{peer}", $"outbound queue full ({MaxOutboundQueue} pending); disconnecting {peer} instead of dropping a {channel} message");
+			Disconnect(peer, DisconnectCodes.PingTimeout, "send queue overflow");
 			return 0;
 		}
 		if (length > 0) Sent.Add(type, length);
