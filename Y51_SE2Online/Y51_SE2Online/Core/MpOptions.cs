@@ -143,6 +143,10 @@ public sealed class MpOptions
 
 	public bool DesyncChecks { get; internal set; } = true;
 
+	public bool HavokMultithreading { get; internal set; } = true;
+
+	public int HavokThreads { get; internal set; }
+
 	public bool ControlFix { get; private set; } = true;
 
 	public bool FastSmooth { get; private set; }
@@ -414,6 +418,15 @@ public sealed class MpOptions
 			return true;
 		case "desync":
 			DesyncChecks = OnOff(value, "desync");
+			return true;
+		case "havokmt":
+			HavokMultithreading = value is null ? true : OnOff(value, "havokmt");
+			return true;
+		case "nohavokmt":
+			HavokMultithreading = false;
+			return true;
+		case "havokthreads":
+			HavokThreads = ParseInt(value, 0, 32);
 			return true;
 		case "controlfix":
 			ControlFix = OnOff(value, "controlfix");

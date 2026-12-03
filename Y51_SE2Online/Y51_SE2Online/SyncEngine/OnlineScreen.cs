@@ -83,6 +83,7 @@ public sealed partial class OnlineScreen : ScreenView
     private readonly OnlineToggle _updates = new OnlineToggle("Check se2-online.yellow51.dev for plugin updates when the game starts");
     private readonly OnlineToggle _autoUpdate = new OnlineToggle("Install updates automatically (signed downloads, restart to apply; not for Pulsar installs)");
     private readonly OnlineToggle _slowServerPacing = new OnlineToggle("Pace movement to slow servers (opt-in): matches a server below 58 ticks/s to reduce input lag and pullback; walking may feel slightly steppier");
+    private readonly OnlineToggle _havokMultithreading = new OnlineToggle("Havok physics multithreading", "Runs Havok collision and solver steps across multiple CPU cores when hosting or in singleplayer (joined multiplayer clients stay single-threaded for maximum FPS); applies live.");
     private readonly (Slider S, Control Row) _smoothing = OnlineUi.Slider(0, 250, 5, v => v + " ms");
     private readonly (Slider S, Control Row) _bandwidth = OnlineUi.Slider(32, 4096, 32, v => v + " KiB/s");
     private readonly TextBox _password = new() { Watermark = "No password", MaxLength = 64, FontSize = 24, MinHeight = 50, PasswordChar = '*' };
@@ -199,6 +200,7 @@ public sealed partial class OnlineScreen : ScreenView
             OnlineUi.Section("VOICE", _voice, _openMic, OnlineUi.Field("Voice volume", _voiceVolume.Row, "0-200 percent"),
                 OnlineUi.Field("Voice range when hosting", _voiceRadius.Row, "0 turns voice off for your session"),
                 OnlineUi.Text("Your microphone is Steam's (Steam > Settings > Voice). Type /mute <player> in chat to stop hearing someone.", "SubtleNotice", 21)),
+            OnlineUi.Section("PERFORMANCE", _havokMultithreading),
             OnlineUi.Section("CONNECTION", _reconnect, _updates, _autoUpdate, _slowServerPacing, OnlineUi.Field("Motion smoothing", _smoothing.Row, "0-250 milliseconds"), OnlineUi.Field("Bandwidth per player", _bandwidth.Row, "32-4096 KiB/s"),
                 OnlineUi.Field("Streaming radius when hosting", _streaming, $"Metres: players only receive grids and objects this close. 0 sends the whole world, otherwise {StreamingRules.MinRadius:0}-{StreamingRules.MaxRadius:0}")),
             OnlineUi.Text("Settings apply live while hosting. Only a new listen address, port or direct IP choice restarts hosting, and you are asked first.", "SubtleNotice", 22), _save));
@@ -293,7 +295,7 @@ public sealed partial class OnlineScreen : ScreenView
         _pingRange.S.Value = Math.Clamp(s.PingRangeMeters, 500, 20000); _pingLifetime.S.Value = Math.Clamp(s.PingLifetimeSeconds, PingRules.MinLifetimeS, PingRules.MaxLifetimeS);
         _hacking.IsChecked = s.Hacking; _hackPlayers.IsChecked = s.AllowHackingPlayerGrids; _hackTime.S.Value = Math.Clamp(s.HackTimeMultiplier * 10, 1, 100);
         _voice.IsChecked = s.VoiceEnabled; _openMic.IsChecked = s.VoiceOpenMic; _voiceVolume.S.Value = Math.Clamp(s.VoiceVolume, 0, 200); _voiceRadius.S.Value = Math.Clamp(s.VoiceRadiusMeters, 0, 500);
-        _reconnect.IsChecked = s.AutoReconnect; _updates.IsChecked = s.CheckForUpdates; _autoUpdate.IsChecked = s.AutoUpdate; _slowServerPacing.IsChecked = s.SlowServerPacing; _smoothing.S.Value = Math.Clamp(s.InterpolationMs, 0, 250); _bandwidth.S.Value = Math.Clamp(s.StateBudgetKiB, 32, 4096);
+        _reconnect.IsChecked = s.AutoReconnect; _updates.IsChecked = s.CheckForUpdates; _autoUpdate.IsChecked = s.AutoUpdate; _slowServerPacing.IsChecked = s.SlowServerPacing; _havokMultithreading.IsChecked = s.HavokMultithreading; _smoothing.S.Value = Math.Clamp(s.InterpolationMs, 0, 250); _bandwidth.S.Value = Math.Clamp(s.StateBudgetKiB, 32, 4096);
         _raid.IsChecked = s.OfflineRaidProtection; _offlineStats.IsChecked = s.PauseOfflineStats; _pcu.Text = s.PcuLimit?.ToString(CultureInfo.InvariantCulture) ?? "";
         _sun.SelectedIndex = s.SunRotation switch { null => 0, true => 1, false => 2 }; _dayLength.Text = s.SunPeriodMinutes?.ToString(CultureInfo.InvariantCulture) ?? "";
         _streaming.Text = s.StreamingRadiusMeters.ToString(CultureInfo.InvariantCulture);
@@ -321,7 +323,7 @@ public sealed partial class OnlineScreen : ScreenView
             FriendsOnly = _visibility == FriendsOnly, Advertise = _visibility == Public, AdvertiseChosen = true, AllowDirectIp = _directIp.IsChecked == true, WaterSync = _waterSync.IsChecked == true, BuildGhosts = _buildGhosts.IsChecked == true, ClientMovement = _clientMovement.IsChecked == true, OwnReplication = _ownReplication.IsChecked == true, OnePilot = _onePilot.IsChecked == true,
             BindAddress = _bind.Text ?? "", ListenPort = port, PublicAddress = _publicAddress.Text ?? "",
             TeamGrids = _team.IsChecked == true, ResearchSharing = SharingKeys[Math.Max(0, _research.SelectedIndex)], ContractSharing = SharingKeys[Math.Max(0, _contracts.SelectedIndex)], Progression = _progression.IsChecked == true, Pvp = _turrets.IsChecked == true, Nametags = _nametags.IsChecked == true, NametagRange = range,
-            SpawnNearHost = _spawn.IsChecked == true, AutoReconnect = _reconnect.IsChecked == true, CheckForUpdates = _updates.IsChecked == true, AutoUpdate = _autoUpdate.IsChecked == true, SlowServerPacing = _slowServerPacing.IsChecked == true, InterpolationMs = smoothing, StateBudgetKiB = bandwidth,
+            SpawnNearHost = _spawn.IsChecked == true, AutoReconnect = _reconnect.IsChecked == true, CheckForUpdates = _updates.IsChecked == true, AutoUpdate = _autoUpdate.IsChecked == true, SlowServerPacing = _slowServerPacing.IsChecked == true, HavokMultithreading = _havokMultithreading.IsChecked == true, HavokThreads = MpMenu.Settings.HavokThreads, InterpolationMs = smoothing, StateBudgetKiB = bandwidth,
             Password = _password.Text ?? "", ChatKey = _chatKey.Binding, PlayersKey = _playersKey.Binding, AdminKey = _adminKey.Binding, BroadcastKey = _broadcastKey.Binding, SuitBroadcast = MpMenu.Settings.SuitBroadcast, SkippedUpdate = MpMenu.Settings.SkippedUpdate,
             StreamingRadiusMeters = streaming ?? 0, OfflineRaidProtection = _raid.IsChecked, PauseOfflineStats = _offlineStats.IsChecked, PcuLimit = (int?)pcu,
             SunRotation = _sun.SelectedIndex switch { 1 => true, 2 => false, _ => null }, SunPeriodMinutes = day,
