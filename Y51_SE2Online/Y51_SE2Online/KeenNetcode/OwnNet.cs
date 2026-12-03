@@ -105,11 +105,12 @@ internal static class OwnNet
 	private static readonly List<Work> Waiting = new();
 
 	// Join queue: admit one player's initial world transfer at a time so simultaneous rejoins do not saturate upload.
-	private sealed class ActiveJoinSlot(GameServiceUser user, PeerId peer, long startedMs)
+	private sealed class ActiveJoinSlot(GameServiceUser user, PeerId peer, long startedMs, bool admittedToWorld = true)
 	{
 		public readonly GameServiceUser User = user;
 		public readonly PeerId Peer = peer;
-		public readonly long StartedMs = startedMs;
+		public long StartedMs = startedMs;
+		public bool AdmittedToWorld = admittedToWorld;
 		public long SnapshotSentMs;
 	}
 
@@ -120,6 +121,7 @@ internal static class OwnNet
 	private static ActiveJoinSlot _activeJoin;
 
 	private const long IdentityWaitMs = 10000;
+	private const long JoinSlotReserveMaxMs = 20000;
 	private const long JoinSlotMinAfterSnapshotMs = 2000;
 	private const long JoinSlotMaxMs = 25000;
 	private const int JoinSlotDrainBytes = 256 * 1024;
@@ -129,6 +131,54 @@ internal static class OwnNet
 
 	/// <summary>A world is loaded and its networking component runs: players can be admitted.</summary>
 	public static bool ServerReady => _server != null;
+
+	/// <summary>Network thread: a client finished mod prep at the menu and asks for a transfer slot before opening its loading screen.</summary>
+	public static void RequestJoinSlot(GameServiceUser user)
+	{
+		if (PeerOf(user) is not ulong peerVal) return;
+		var peerId = new PeerId(peerVal);
+		var host = NetHost.NetSession.Current?.Host;
+		if (host == null) return;
+		if (JoinQueueDisabled || _server == null)
+		{
+			host.SendJoinQueue(peerId, 0, 0);
+			return;
+		}
+		bool grantedNow;
+		int queuedPos = 0;
+		GameServiceUser ahead = GameServiceUser.Invalid;
+		long now = MpClock.NowMs();
+		lock (PendingJoins)
+		{
+			PendingJoins.RemoveAll(w => w.User == user);
+			if (_activeJoin != null && _activeJoin.User == user)
+			{
+				grantedNow = true;
+				_activeJoin.StartedMs = now;
+			}
+			else if (_activeJoin == null && PendingJoins.Count == 0)
+			{
+				grantedNow = true;
+				_activeJoin = new ActiveJoinSlot(user, peerId, now, admittedToWorld: false);
+			}
+			else
+			{
+				grantedNow = false;
+				PendingJoins.Add(new Work(true, user, null, null, now));
+				queuedPos = PendingJoins.Count;
+				ahead = _activeJoin != null ? _activeJoin.User : PendingJoins[0].User;
+			}
+		}
+		if (grantedNow)
+		{
+			host.SendJoinQueue(peerId, 0, 0);
+		}
+		else
+		{
+			_log.Info($"own join: {Describe(user)} queued at menu (#{queuedPos} in join queue, waiting for {Describe(ahead)})");
+			NotifyJoinQueue();
+		}
+	}
 
 	/// <summary>Network thread: an accepted player's game asked for the world. It is admitted to the game's replication
 	/// (identity, SE2 Online's replication transport), then gets the session snapshot.</summary>
@@ -178,13 +228,26 @@ internal static class OwnNet
 				continue;
 			}
 			bool admitNow;
+			bool hadReservation = false;
 			int queuedPos = 0;
 			GameServiceUser ahead = GameServiceUser.Invalid;
 			lock (PendingJoins)
 			{
 				PendingJoins.RemoveAll(w => w.User == work.User);
-				if (_activeJoin != null && _activeJoin.User == work.User) _activeJoin = null;
-				admitNow = _activeJoin == null && PendingJoins.Count == 0;
+				if (_activeJoin != null && _activeJoin.User == work.User)
+				{
+					if (!_activeJoin.AdmittedToWorld)
+					{
+						_activeJoin.AdmittedToWorld = true;
+						_activeJoin.StartedMs = MpClock.NowMs();
+						hadReservation = true;
+					}
+					else
+					{
+						_activeJoin = null;
+					}
+				}
+				admitNow = hadReservation || (_activeJoin == null && PendingJoins.Count == 0);
 				if (!admitNow)
 				{
 					PendingJoins.Add(work);
@@ -192,8 +255,16 @@ internal static class OwnNet
 					ahead = _activeJoin != null ? _activeJoin.User : PendingJoins[0].User;
 				}
 			}
-			if (admitNow) AdmitIntoSlot(session, work, 0);
-			else _log.Info($"own join: {Describe(work.User)} queued (#{queuedPos} in join queue, waiting for {Describe(ahead)})");
+			if (hadReservation)
+			{
+				if (!TryAdmit(session, work, 0)) RemoveFromJoinQueue(work.User);
+			}
+			else if (admitNow) AdmitIntoSlot(session, work, 0);
+			else
+			{
+				_log.Info($"own join: {Describe(work.User)} queued (#{queuedPos} in join queue, waiting for {Describe(ahead)})");
+				NotifyJoinQueue();
+			}
 		}
 		if (session != null && !JoinQueueDisabled) PumpJoinQueue(session);
 		try { if (session != null) SendSnapshots(session, spawnOnStart); }
@@ -202,6 +273,7 @@ internal static class OwnNet
 
 	private static void RemoveFromJoinQueue(GameServiceUser user)
 	{
+		bool changed;
 		lock (PendingJoins)
 		{
 			if (user == GameServiceUser.Invalid)
@@ -210,8 +282,31 @@ internal static class OwnNet
 				_activeJoin = null;
 				return;
 			}
-			PendingJoins.RemoveAll(w => w.User == user);
+			int removed = PendingJoins.RemoveAll(w => w.User == user);
+			changed = removed > 0;
 			if (_activeJoin != null && _activeJoin.User == user) _activeJoin = null;
+		}
+		if (changed) NotifyJoinQueue();
+	}
+
+	private static void NotifyJoinQueue(GameServiceUser admitted = default)
+	{
+		var host = NetHost.NetSession.Current?.Host;
+		if (host == null) return;
+		if (admitted != GameServiceUser.Invalid && PeerOf(admitted) is ulong admittedPeer)
+			host.SendJoinQueue(new PeerId(admittedPeer), 0, 0);
+		GameServiceUser[] snapshot;
+		lock (PendingJoins)
+		{
+			if (PendingJoins.Count == 0) return;
+			snapshot = new GameServiceUser[PendingJoins.Count];
+			for (int i = 0; i < PendingJoins.Count; i++) snapshot[i] = PendingJoins[i].User;
+		}
+		int total = snapshot.Length;
+		for (int i = 0; i < total; i++)
+		{
+			if (PeerOf(snapshot[i]) is ulong peerVal)
+				host.SendJoinQueue(new PeerId(peerVal), i + 1, total);
 		}
 	}
 
@@ -251,21 +346,40 @@ internal static class OwnNet
 			if (PeerOf(next.User) is not ulong peerVal || NetHost.NetSession.Current?.TryGetPeerStats(new PeerId(peerVal), out _) != true)
 			{
 				_log.Info($"own join: {Describe(next.User)} disconnected while waiting in join queue; skipped");
+				NotifyJoinQueue();
 				continue;
 			}
 			long now = MpClock.NowMs();
 			long waitedMs = Math.Max(0L, now - next.AtMs);
+			if (next.SendSnapshot == null)
+			{
+				// Menu-queued client: reserve its transfer slot and notify it to start loading its world now.
+				lock (PendingJoins) _activeJoin = new ActiveJoinSlot(next.User, new PeerId(peerVal), now, admittedToWorld: false);
+				_log.Info($"own join: {Describe(next.User)} transfer slot opened (waited {waitedMs / 1000.0:F1} s in join queue)");
+				NotifyJoinQueue(next.User);
+				return;
+			}
+			NotifyJoinQueue(next.User);
 			AdmitIntoSlot(session, next with { AtMs = now }, waitedMs);
 		}
 	}
 
 	private static bool IsActiveJoinFinished(ActiveJoinSlot active)
 	{
+		if (NetHost.NetSession.Current is not { } net || !net.TryGetPeerStats(active.Peer, out var stats)) return true;
+		long now = MpClock.NowMs();
+		if (!active.AdmittedToWorld)
+		{
+			if (now - active.StartedMs >= JoinSlotReserveMaxMs)
+			{
+				_log.Info($"own join: reserved join slot for {Describe(active.User)} expired after {(now - active.StartedMs) / 1000.0:F1} s before world request");
+				return true;
+			}
+			return false;
+		}
 		if (!Admitted.TryGetValue(active.User, out var clientId)) return true;
 		var transport = Engine.Y51Replication.ServerOf(clientId);
 		if (transport == null) return true;
-		if (NetHost.NetSession.Current is not { } net || !net.TryGetPeerStats(active.Peer, out var stats)) return true;
-		long now = MpClock.NowMs();
 		if (active.SnapshotSentMs != 0 && now - active.SnapshotSentMs >= JoinSlotMinAfterSnapshotMs
 			&& transport.BatchesAcked > 0 && stats.BulkQueuedBytes == 0 && stats.LinkPendingBytes < JoinSlotDrainBytes)
 			return true;

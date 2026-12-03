@@ -268,6 +268,15 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		OwnNet.Join(user, bytes => host.SendSnapshot(peer, bytes, user.Id), why => host.DropPeer(peer, why));
 	}
 
+	public void QueueRequested(PeerId peer, ushort clientId)
+	{
+		var host = _host;
+		if (host == null || host.Players().FirstOrDefault(p => p.ClientId == clientId && p.Peer == peer) is not { } record) return;
+		var user = UserOf(peer, record.Key);
+		_userOf[peer] = user;
+		OwnNet.RequestJoinSlot(user);
+	}
+
 	/// <summary>The hosted world unloaded (a co-op host loads another one): every player's game had that world, so each
 	/// connection closes as a loss and the player's game joins again by itself, into whatever world is hosted then.</summary>
 	public void WorldGone()
