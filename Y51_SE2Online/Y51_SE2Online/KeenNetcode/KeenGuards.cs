@@ -115,6 +115,46 @@ internal static class KeenGuards
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(ImpactEffectPrefix))));
 		Guard("tracer effects", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Client.GameSystems.ProjectileSystems.ProjectileVisualsSessionComponent), "CreateTracerEffect"),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(TracerEffectPrefix))));
+		Guard("nan transform and velocity", () =>
+		{
+			_getExpectedTopPivot = (Func<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.ToppedMechanicalBlockComponent, RelativeTransform>)Delegate.CreateDelegate(
+				typeof(Func<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.ToppedMechanicalBlockComponent, RelativeTransform>),
+				AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.ToppedMechanicalBlockComponent), "GetExpectedTopPartPivotRelativeTransform"));
+			harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Core.Game.Components.WorldTransformComponent), "Init", new[] { typeof(Keen.VRage.Core.Game.Components.WorldTransformComponentObjectBuilder) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(WorldTransformInitPrefix)));
+			harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Core.Game.Components.WorldTransformComponent), "Serialize", new[] { typeof(Keen.VRage.Core.Game.Components.WorldTransformComponentObjectBuilder) }),
+				postfix: new HarmonyMethod(typeof(KeenGuards), nameof(WorldTransformSerializePostfix)));
+			harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Physics.Components.RigidBodyComponent), "Init", new[] { typeof(Keen.VRage.Physics.Components.RigidBodyComponentObjectBuilder) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(RigidBodyInitPrefix)));
+			harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Physics.Components.RigidBodyComponent), "Serialize", new[] { typeof(Keen.VRage.Physics.Components.RigidBodyComponentObjectBuilder) }),
+				postfix: new HarmonyMethod(typeof(KeenGuards), nameof(RigidBodySerializePostfix)));
+			harmony.Patch(AccessTools.Method(typeof(HavokLargeWorldManager), nameof(HavokLargeWorldManager.AllocateBody)),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(AllocateBodyNanSnapPrefix)));
+			harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent), "InitializeConstraint"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(InitializeConstraintNanSnapPrefix)));
+		});
+		Guard("havok nan body output", () =>
+		{
+			harmony.Patch(AccessTools.Method(typeof(HkWorld), nameof(HkWorld.GetBodiesInfo), new[] { typeof(HkBodyInfoUpdate*), typeof(int) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(GetBodiesInfoPrefix)));
+			harmony.Patch(AccessTools.Method(typeof(HkWorld), nameof(HkWorld.GetMotionSharedBodiesInfo), new[] { typeof(HkPackedBodyInfoExtended*), typeof(int) }),
+				postfix: new HarmonyMethod(typeof(KeenGuards), nameof(GetMotionSharedBodiesInfoPostfix)));
+		});
+		Guard("mechanical constraint fallback", () =>
+		{
+			harmony.Patch(AccessTools.Method(typeof(HavokLargeWorldManager), nameof(HavokLargeWorldManager.AllocateConstraint)),
+				postfix: new HarmonyMethod(typeof(KeenGuards), nameof(AllocateConstraintPostfix)));
+			var createFinalizer = new HarmonyMethod(typeof(KeenGuards), nameof(MechanicalCreateConstraintFinalizer));
+			var motorFinalizer = new HarmonyMethod(typeof(KeenGuards), nameof(MechanicalConstraintFinalizer));
+			var pistonType = typeof(Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.PistonComponent);
+			harmony.Patch(AccessTools.Method(pistonType, "CreateConstraint"), finalizer: createFinalizer);
+			foreach (string method in new[] { "OnWorkingChanged", "ToggleConstraintMotor", "UpdateMotorTargetPosition", "UpdateMotors" })
+				harmony.Patch(AccessTools.Method(pistonType, method), finalizer: motorFinalizer);
+			var hingeType = typeof(Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.HingeComponent);
+			harmony.Patch(AccessTools.Method(hingeType, "CreateConstraint"), finalizer: createFinalizer);
+			foreach (string method in new[] { "ToggleConstraintMotor", "UpdateMotorTargetPosition", "UpdateMotors" })
+				harmony.Patch(AccessTools.Method(hingeType, method), finalizer: motorFinalizer);
+		});
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
@@ -567,5 +607,310 @@ internal static class KeenGuards
 			Expression.Label(retLabel, skipped));
 
 		return Expression.Lambda<Func<object, int>>(body, instParam).Compile();
+	}
+
+	// --- NaN Transform / Velocity Recovery & Mechanical Constraint Fallback ---
+
+	private static readonly System.Collections.Generic.HashSet<Keen.VRage.DCS.Components.Entity> HealedNanEntities = new();
+	private static int _healedNanCount;
+	private static Func<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.ToppedMechanicalBlockComponent, RelativeTransform> _getExpectedTopPivot;
+
+	[ThreadStatic]
+	private static Keen.VRage.Physics.Constraints.IPhysicsConstraint _lastAllocatedConstraint;
+
+	private static WorldTransform SanitizeWorldTransform(in WorldTransform raw)
+	{
+		var p = raw.Position;
+		var pos = new Vector3D(
+			double.IsFinite(p.X) ? p.X : 0.0,
+			double.IsFinite(p.Y) ? p.Y : 0.0,
+			double.IsFinite(p.Z) ? p.Z : 0.0);
+		var rot = raw.Orientation;
+		if (!MathHelper.IsValid(rot) || rot.LengthSquared() < 1e-8f)
+			rot = Quaternion.Identity;
+		else
+			rot.Normalize();
+		return new WorldTransform(pos, rot);
+	}
+
+	private static void WorldTransformInitPrefix(Keen.VRage.Core.Game.Components.WorldTransformComponent __instance,
+		Keen.VRage.Core.Game.Components.WorldTransformComponentObjectBuilder ob)
+	{
+		if (ob == null || ob.Transform.IsValid()) return;
+		var rawPos = ob.Transform.Position;
+		ob.Transform = SanitizeWorldTransform(in ob.Transform);
+		if (__instance?.Entity is { } entity)
+		{
+			lock (HealedNanEntities)
+			{
+				if (HealedNanEntities.Count > 128)
+				{
+					HealedNanEntities.Clear();
+					System.Threading.Interlocked.Exchange(ref _healedNanCount, 0);
+				}
+				if (HealedNanEntities.Add(entity))
+					System.Threading.Interlocked.Increment(ref _healedNanCount);
+			}
+			GameLog.Instance.Warn($"keen guards: sanitized invalid saved WorldTransform ({rawPos}) on entity {entity.DEntity}");
+		}
+	}
+
+	private static void WorldTransformSerializePostfix(Keen.VRage.Core.Game.Components.WorldTransformComponent __instance,
+		Keen.VRage.Core.Game.Components.WorldTransformComponentObjectBuilder ob)
+	{
+		if (ob == null || ob.Transform.IsValid()) return;
+		ob.Transform = SanitizeWorldTransform(in ob.Transform);
+		GameLog.Instance.WarnOnce("nan-wt-save", $"keen guards: prevented saving invalid WorldTransform on entity {__instance?.Entity?.DEntity}");
+	}
+
+	private static void RigidBodyInitPrefix(Keen.VRage.Physics.Components.RigidBodyComponent __instance,
+		Keen.VRage.Physics.Components.RigidBodyComponentObjectBuilder ob)
+	{
+		if (ob == null) return;
+		bool badLin = !ob.LinearVelocity.IsValid();
+		bool badAng = !ob.AngularVelocity.IsValid();
+		if (!badLin && !badAng) return;
+		if (badLin) ob.LinearVelocity = Vector3.Zero;
+		if (badAng) ob.AngularVelocity = Vector3.Zero;
+		GameLog.Instance.Warn($"keen guards: reset invalid saved velocity (linear={badLin}, angular={badAng}) on entity {__instance?.Entity?.DEntity}");
+	}
+
+	private static void RigidBodySerializePostfix(Keen.VRage.Physics.Components.RigidBodyComponent __instance,
+		Keen.VRage.Physics.Components.RigidBodyComponentObjectBuilder ob)
+	{
+		if (ob == null) return;
+		if (!ob.LinearVelocity.IsValid())
+		{
+			ob.LinearVelocity = Vector3.Zero;
+			GameLog.Instance.WarnOnce("nan-linvel-save", $"keen guards: prevented saving invalid LinearVelocity on entity {__instance?.Entity?.DEntity}");
+		}
+		if (!ob.AngularVelocity.IsValid())
+		{
+			ob.AngularVelocity = Vector3.Zero;
+			GameLog.Instance.WarnOnce("nan-angvel-save", $"keen guards: prevented saving invalid AngularVelocity on entity {__instance?.Entity?.DEntity}");
+		}
+	}
+
+	// Runs right before HavokLargeWorldManager.AllocateBody reads the entity's WorldTransform and assigns a Havok cluster.
+	// If this root entity had a NaN WorldTransform in the save and carries a MechanicalBlockComponent pointing to an intact
+	// counterpart, snap it straight onto its counterpart's expected pivot before Havok allocates its body.
+	private static void AllocateBodyNanSnapPrefix(HavokLargeWorldManager __instance, DEntity entity)
+	{
+		if (System.Threading.Volatile.Read(ref _healedNanCount) <= 0) return;
+		var scene = __instance?._session?.Scene;
+		if (scene == null || !scene.IsEntityAlive(entity)) return;
+		var root = Keen.VRage.DCS.Components.Entity.FromDataEntity(new DEntityContext(scene, entity));
+		if (root == null) return;
+
+		bool isHealed;
+		lock (HealedNanEntities) isHealed = HealedNanEntities.Contains(root);
+		if (!isHealed) return;
+
+		if ( root.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() is { } grid
+			&& grid.CubeBlockStorage != null)
+		{
+			var blocks = grid.CubeBlockStorage.GetAllCubeBlocks();
+			GameLog.Instance.Warn($"keen guards: inspecting NaN-healed grid {entity} ('{grid.DisplayName}', {blocks.Length} block slot(s)) before AllocateBody");
+			for (int i = 0; i < blocks.Length; i++)
+			{
+				var block = blocks[i];
+				if (block?.Entity?.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent>() is { } mech
+					&& TrySnapMechanicalPairIfHealed(mech, reallocateBodyIfInScene: false))
+					return;
+			}
+		}
+
+		var children = root.TryGet<Keen.VRage.Core.Game.Components.HierarchyComponent>()?.Children;
+		if (children != null)
+		{
+			foreach (var child in children)
+			{
+				if (child?.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent>() is { } mech
+					&& TrySnapMechanicalPairIfHealed(mech, reallocateBodyIfInScene: false))
+					return;
+			}
+		}
+	}
+
+	// Second-chance hook during OnBundleAddedToScene: covers the case where only the intact parent grid's mechanical block
+	// stored _stagedConnectedEntity pointing to the NaN-healed subgrid (so AllocateBody on the subgrid did not yet see the link).
+	private static void InitializeConstraintNanSnapPrefix(Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent __instance)
+	{
+		if (System.Threading.Volatile.Read(ref _healedNanCount) <= 0 || __instance == null) return;
+		TrySnapMechanicalPairIfHealed(__instance, reallocateBodyIfInScene: true);
+	}
+
+	private static bool TrySnapMechanicalPairIfHealed(
+		Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent mech,
+		bool reallocateBodyIfInScene)
+	{
+		var otherEntity = mech._stagedConnectedEntity ?? mech.ConnectedEntity;
+		if (otherEntity?.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent>() is not { } otherMech)
+			return false;
+		var rootA = mech.RootEntity;
+		var rootB = otherMech.RootEntity;
+		if (rootA == null || rootB == null || ReferenceEquals(rootA, rootB)) return false;
+
+		Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent moving = null;
+		Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent anchor = null;
+		lock (HealedNanEntities)
+		{
+			bool aHealed = HealedNanEntities.Contains(rootA);
+			bool bHealed = HealedNanEntities.Contains(rootB);
+			if (aHealed && !bHealed) { moving = mech; anchor = otherMech; }
+			else if (bHealed && !aHealed) { moving = otherMech; anchor = mech; }
+		}
+		if (moving == null || anchor == null) return false;
+
+		var movingRoot = moving.RootEntity;
+		var rb = reallocateBodyIfInScene ? movingRoot.TryGet<Keen.VRage.Physics.Components.RigidBodyComponent>() : null;
+		bool reallocate = rb != null && rb._initialized && !movingRoot.Data.Has<Keen.VRage.DCS.CoreData.StagingTag>();
+		if (reallocate)
+			rb._physics.DestroyBody(movingRoot.DEntity);
+
+		bool snapped = TrySnapRootToCounterpart(moving, anchor);
+		if (snapped)
+		{
+			lock (HealedNanEntities)
+			{
+				if (HealedNanEntities.Remove(movingRoot))
+					System.Threading.Interlocked.Decrement(ref _healedNanCount);
+			}
+		}
+
+		if (reallocate)
+			rb._physics.AllocateBody(movingRoot.DEntity, in rb._bodyArgs);
+
+		return snapped;
+	}
+
+	private static bool TrySnapRootToCounterpart(
+		Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent movingMech,
+		Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.MechanicalBlockComponent anchorMech)
+	{
+		var movingRoot = movingMech.RootEntity;
+		var anchorRoot = anchorMech.RootEntity;
+		if (!anchorRoot.Data.TryGet<WorldTransform>(out var anchorGridWt) || !anchorGridWt.IsValid())
+			return false;
+		var anchorRel = anchorMech.Data.TryGet<RelativeTransform>(out var ar) ? ar : RelativeTransform.Identity;
+		WorldTransform anchorBlockWt = anchorRel * anchorGridWt;
+		WorldTransform snappedWt;
+		if (_getExpectedTopPivot != null && anchorMech is Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.ToppedMechanicalBlockComponent anchorTopped)
+		{
+			WorldTransform expectedPivotWorld = _getExpectedTopPivot(anchorTopped) * anchorBlockWt;
+			Matrix movingPivot = movingMech.GridSpaceUnitPivot;
+			snappedWt = Matrix.Invert(movingPivot) * expectedPivotWorld;
+		}
+		else if (_getExpectedTopPivot != null && movingMech is Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.ToppedMechanicalBlockComponent movingTopped)
+		{
+			WorldTransform targetPivotWorld = anchorMech.GridSpaceUnitPivot * anchorGridWt;
+			var movingRel = movingMech.Data.TryGet<RelativeTransform>(out var mr) ? mr : RelativeTransform.Identity;
+			Matrix movingToPivot = Matrix.Normalize((Matrix)_getExpectedTopPivot(movingTopped) * (Matrix)movingRel);
+			snappedWt = Matrix.Invert(movingToPivot) * targetPivotWorld;
+		}
+		else
+		{
+			WorldTransform targetPivotWorld = anchorMech.GridSpaceUnitPivot * anchorGridWt;
+			Matrix movingPivot = movingMech.GridSpaceUnitPivot;
+			snappedWt = Matrix.Invert(movingPivot) * targetPivotWorld;
+		}
+		if (!snappedWt.IsValid()) return false;
+		if (!snappedWt.Orientation.IsValidAndRotationIsNormalized(1e-5f))
+			snappedWt.Orientation.Normalize();
+		Keen.VRage.Core.Game.Data.EntityTransformFunctions.Teleport(movingRoot.Data, in snappedWt);
+		GameLog.Instance.Warn($"keen guards: re-snapped NaN-healed mechanical subgrid {movingRoot.DEntity} onto counterpart {anchorRoot.DEntity} at {snappedWt.Position}");
+		return true;
+	}
+
+	// Runtime NaN prevention: if Havok outputs NaN/Inf position, orientation, or velocity for a dynamic body during a Klang
+	// spike, revert the body to its pre-step valid WorldTransform and zero its velocity in both DCS and native Havok so the
+	// simulation and save remain valid.
+	private static unsafe bool GetBodiesInfoPrefix(HkBodyInfoUpdate* update, int count)
+	{
+		if (count <= 0 || update == null) return true;
+		if (HavokPhysicsNativeLogger.Enabled)
+			HavokPhysicsNativeLogger.Instance.LogGetBodiesInfo(update, count);
+
+		var inner = update->__Instance;
+		var bodies = (DEntity*)inner.Bodies;
+		var proxies = (BodyProxy*)inner.BodyProxies;
+		var transforms = (WorldTransform*)inner.WorldTransforms;
+		var rbData = (RigidBodyData*)inner.RigidBodyData;
+
+		Span<WorldTransform> prevTransforms = count <= 64
+			? stackalloc WorldTransform[count]
+			: new WorldTransform[count];
+		for (int i = 0; i < count; i++)
+			prevTransforms[i] = transforms[i];
+
+		HkWorld.__Internal.GetBodiesInfo(new IntPtr(update), count);
+
+		for (int i = 0; i < count; i++)
+		{
+			if (transforms[i].IsValid() && rbData[i].LinearVelocity.IsValid() && rbData[i].AngularVelocity.IsValid())
+				continue;
+
+			DEntity body = bodies[i];
+			WorldTransform safeWt = prevTransforms[i].IsValid() ? prevTransforms[i] : SanitizeWorldTransform(in transforms[i]);
+			if (!safeWt.Orientation.IsValidAndRotationIsNormalized(1e-5f))
+				safeWt.Orientation.Normalize();
+			RigidBodyData zeroRb = default;
+			transforms[i] = safeWt;
+			rbData[i] = zeroRb;
+			if (proxies[i].World != null && proxies[i].World->isBodyValid(body) && proxies[i].World->isBodyAdded(body))
+				Keen.VRage.Physics.Havok.Core.HknpWorld.SetBodyInfo(proxies[i].World, body, in safeWt, in zeroRb);
+			GameLog.Instance.WarnOnce("havok-nan-body-" + body.GetHashCode(),
+				$"keen guards: clamped NaN/Inf Havok output on body {body} back to {safeWt.Position} with zero velocity");
+		}
+		return false;
+	}
+
+	private static unsafe void GetMotionSharedBodiesInfoPostfix(HkPackedBodyInfoExtended* bodies, int count)
+	{
+		if (count <= 0 || bodies == null) return;
+		var raw = (HkPackedBodyInfoExtended.__Internal*)bodies;
+		for (int i = 0; i < count; i++)
+		{
+			var wt = (WorldTransform*)(&raw[i].WorldTransform);
+			var rb = (RigidBodyData*)(&raw[i].RigidBodyData);
+			if (!wt->IsValid())
+			{
+				*wt = SanitizeWorldTransform(in *wt);
+				GameLog.Instance.WarnOnce("havok-nan-shared-wt", $"keen guards: sanitized NaN/Inf shared-motion transform on body {raw[i].BodyId.m_value}");
+			}
+			if (!rb->LinearVelocity.IsValid() || !rb->AngularVelocity.IsValid())
+			{
+				*rb = default;
+				GameLog.Instance.WarnOnce("havok-nan-shared-rb", $"keen guards: zeroed NaN/Inf shared-motion velocity on body {raw[i].BodyId.m_value}");
+			}
+		}
+	}
+
+	private static void AllocateConstraintPostfix(Keen.VRage.Physics.Constraints.IPhysicsConstraint __result)
+	{
+		_lastAllocatedConstraint = __result;
+	}
+
+	// HavokLargeWorldManager.AllocateConstraint downgrades Prismatic/Hinge constraints to SharedMotionConstraintArgs when a
+	// static grid and dynamic subgrid span two Havok clusters; PistonComponent and HingeComponent call .Get<I*Constraint>()
+	// without TryGet and throw KeyNotFoundException. Return the downgraded constraint and skip motor updates cleanly.
+	private static Exception MechanicalCreateConstraintFinalizer(Exception __exception,
+		ref Keen.VRage.Physics.Constraints.IPhysicsConstraint __result)
+	{
+		var last = _lastAllocatedConstraint;
+		_lastAllocatedConstraint = null;
+		if (__exception is not System.Collections.Generic.KeyNotFoundException || last == null) return __exception;
+		__result = last;
+		GameLog.Instance.WarnOnce("mech-constraint-downgrade",
+			"keen guards: a mechanical block's constraint was downgraded to shared-motion across Havok clusters; motor control skipped");
+		return null;
+	}
+
+	private static Exception MechanicalConstraintFinalizer(Exception __exception)
+	{
+		if (__exception is not System.Collections.Generic.KeyNotFoundException) return __exception;
+		GameLog.Instance.WarnOnce("mech-constraint-motor-skip",
+			"keen guards: skipped motor update on a mechanical block whose constraint was downgraded to shared-motion");
+		return null;
 	}
 }
