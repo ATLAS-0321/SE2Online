@@ -47,6 +47,7 @@ public static class HostSettingsChange
             live.Add("respawn ships " + (after.RespawnShips is { Count: > 0 } ships ? string.Join(", ", ships) : "all") + ", cooldown " + after.RespawnShipCooldownMinutes + " min");
         if (before.BuildGhosts != after.BuildGhosts) live.Add("build previews " + OnOff(after.BuildGhosts));
         if (before.ClientMovement != after.ClientMovement) next.Add("predicted movement");
+        if (before.HavokMultithreading != after.HavokMultithreading || before.HavokThreads != after.HavokThreads) next.Add("Havok multithreading");
         if (before.OwnReplication != after.OwnReplication) next.Add("replication engine");
         if (before.TeamGrids != after.TeamGrids) next.Add("grid sharing");
         if (before.Research != after.Research) next.Add("research sharing");

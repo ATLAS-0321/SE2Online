@@ -1,0 +1,1070 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using HarmonyLib;
+using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Physics.Havok;
+using Y51_SE2Online.Core;
+using Y51_SE2Online.Dedicated;
+using Y51_SE2Online.SyncEngine;
+
+namespace Y51_SE2Online.KeenNetcode;
+
+/// <summary>
+/// Enables Havok's built-in <c>hknpMultithreadedSimulation</c> in <c>VRage.Physics.Native.dll</c> after verifying exact
+/// binary signatures and guarding Keen's custom <c>hknpModifier</c> callbacks in RAM. If any native byte or vtable
+/// differs after a game update, nothing is patched and physics stays on Keen's single-threaded path.
+/// </summary>
+internal static unsafe class HavokMultithreading
+{
+    // Verified against Space Engineers 2 build 4.0.0.3169 (VRage.Physics.Native.dll, ImageBase 0x180000000).
+    private const int MinVerifiedImageSize = 0x980000;
+
+    private const int RvaAllocateWorldContext = 0x0AEC6A; // +8 is C6 45 98 00 -> mov byte ptr [rbp-0x68], 0 (m_simulationType)
+    private const int RvaAllocateWorldSimTypeByte = 0x0AEC75;
+    private const int RvaStepCollide = 0x0B1C70;
+    private const int RvaStepSolve = 0x0B1D00;
+    private const int RvaTaskQueueCtor = 0x144580;
+    private const int RvaWorldStepCollide = 0x2939A0;
+    private const int RvaWorldStepSolve = 0x2942E0;
+
+    private const int RvaHkGlobalAllocPtr = 0x957BA0;
+    private const int RvaHkGlobalTagPtr = 0x957BB0;
+    private const int RvaTaskQueueTypeTag = 0x6C2568;
+    private const int RvaDefaultTaskQueueVtable = 0x6D39E8;
+    private const int RvaTaskQueueSubVtable = 0x6D3A18;
+    private const int RvaMtSimulationVtable = 0x743198;
+
+    private const int RvaTaskQueueClose = 0x1458A0; // hkTaskQueue vtable slot 11 (+0x58)
+    private const int RvaTaskQueueReset = 0x146270; // hkTaskQueue vtable slot 12 (+0x60)
+    private const int RvaTaskQueueJoin = 0x145F30;  // hkTaskQueue vtable slot 14 (+0x70)
+
+    // Custom Keen hknpModifier vtables & slot targets in VRage.Physics.Native.dll.
+    private const int RvaVtBreakHandler = 0x8080A8;
+    private const int RvaBreakSlot7 = 0x0B80C0;
+    private const int RvaBreakSlot9 = 0x0BA7B0;
+    private const int RvaBreakSlot12 = 0x0B8440;
+    private const int RvaBreakSlot13 = 0x0B8490;
+
+    private const int RvaVtContactCollector = 0x804A50;
+    private const int RvaContactSlot7 = 0x0BFA80;
+    private const int RvaContactSlot9 = 0x0BFC40;
+
+    private const int RvaVtCharacterModifier = 0x8081B0;
+    private const int RvaCharSlot7 = 0x0BDE00;
+    private const int RvaCharSlot12 = 0x0BE770;
+    private const int RvaCharSlot13 = 0x0BE790;
+
+    private const int RvaVtRestitutionModifier = 0x808380;
+    private const int RvaRestSlot12 = 0x0C1340;
+    private const int RvaRestSlot13 = 0x0C1370;
+
+    private const int WorldSimulationContextOffset = 0xBE0;
+    private const int TaskQueueSubObjectOffset = 0x18;
+    private const ulong TaskQueueAllocBytes = 0x390;
+
+    private const uint PageReadWrite = 0x04;
+    private const uint PageExecuteReadWrite = 0x40;
+
+    private static readonly byte[] SigAllocateWorld =
+    {
+        0x89, 0x4C, 0x24, 0x68, 0x89, 0x4C, 0x24, 0x6C,
+        0xC6, 0x45, 0x98, 0x00, 0x41, 0x8B, 0x86, 0x14
+    };
+
+    private static readonly byte[] SigStepCollide =
+    {
+        0x48, 0x89, 0x5C, 0x24, 0x18, 0x57, 0x48, 0x83,
+        0xEC, 0x40, 0x48, 0x8B, 0x05, 0xDF, 0x5D, 0x88,
+        0x00, 0x48, 0x33, 0xC4, 0x48, 0x89, 0x44, 0x24,
+        0x30, 0x48, 0x8B, 0x19, 0x48, 0x63, 0x41, 0x08
+    };
+
+    private static readonly byte[] SigStepSolve =
+    {
+        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
+        0xEC, 0x20, 0x48, 0x8B, 0x19, 0x48, 0x63, 0x41,
+        0x08, 0x48, 0x8D, 0x3C, 0xC3, 0x48, 0x3B, 0xDF,
+        0x74, 0x19, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00
+    };
+
+    private static readonly byte[] SigTaskQueueCtor =
+    {
+        0x4C, 0x8B, 0xDC, 0x57, 0x41, 0x55, 0x41, 0x57,
+        0x48, 0x83, 0xEC, 0x60, 0x45, 0x33, 0xED, 0x48,
+        0xC7, 0x41, 0x10, 0x01, 0x00, 0x00, 0x00, 0x4C
+    };
+
+    private static readonly byte[] SigWorldStepCollide =
+    {
+        0x48, 0x89, 0x5C, 0x24, 0x08, 0x4C, 0x89, 0x44,
+        0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
+        0x55, 0x41, 0x56, 0x41
+    };
+
+    private static readonly byte[] SigWorldStepSolve =
+    {
+        0x48, 0x89, 0x5C, 0x24, 0x20, 0x48, 0x89, 0x54,
+        0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
+        0x55, 0x41, 0x56, 0x41
+    };
+
+    // Verifies HkBreakHandlerModifier slots 12/13 remain lock-free per-manifold indexed writes during stepSolve.
+    private static readonly byte[] SigBreakSolverSetup =
+    {
+        0x4C, 0x8B, 0x44, 0x24, 0x30, 0x4D, 0x85, 0xC0,
+        0x74, 0x3B, 0x41, 0xF6, 0x40, 0x19, 0x20, 0x74
+    };
+
+    [StructLayout(LayoutKind.Sequential, Size = 24)]
+    private struct HkDefaultTaskQueueCinfo
+    {
+        public int WaitingMode; // 0 = BlockingThreadContext (OS semaphore)
+        public int SpinCount;   // 0 = block directly on WaitForSingleObject(INFINITE) without polling WaitForSingleObject(0)
+        public int MaxThreads;  // 64
+        public int Pad;
+        public ulong Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Size = 16)]
+    private struct HknpStepInput
+    {
+        public float DeltaTime;      // +0x00
+        public int Pad0;             // +0x04
+        public int MaxNumThreads;    // +0x08 -> resizes hknpWorld thread contexts (+0x1110)
+        public int NumCollideTasks;  // +0x0C -> narrowphase/broadphase task split count
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint GetModuleHandleW(string lpModuleName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool VirtualProtect(nint lpAddress, nuint dwSize, uint flNewProtect, out uint lpflOldProtect);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FlushInstructionCache(nint hProcess, nint lpBaseAddress, nuint dwSize);
+
+    [DllImport("kernel32.dll")]
+    private static extern nint GetCurrentProcess();
+
+    private static readonly object LifecycleLock = new();
+    private static readonly object StepQueueLock = new();
+    private static readonly object ContactCallbackLock = new();
+    private static readonly HashSet<SessionComponent> s_activeServerSessions = new(ReferenceEqualityComparer.Instance);
+
+    private static nint s_baseAddr;
+    private static nint s_mtSimulationVtable;
+    private static nint s_taskQueueObj;
+    private static nint s_hkTaskQueue;
+    private static bool s_verifiedAndPatched;
+    private static bool s_configuredEnabled = true;
+    private static int s_configuredThreads;
+    private static bool s_forceClientMt;
+    private static volatile bool s_enabled;
+
+    private static byte[] s_savedStepCollideBytes;
+    private static byte[] s_savedStepSolveBytes;
+
+    // Native function pointers resolved after signature verification.
+    private static delegate* unmanaged[Cdecl]<nint, HkDefaultTaskQueueCinfo*, nint> s_taskQueueCtor;
+    private static delegate* unmanaged[Cdecl]<nint, void> s_taskQueueClose;
+    private static delegate* unmanaged[Cdecl]<nint, void> s_taskQueueReset;
+    private static delegate* unmanaged[Cdecl]<nint, void> s_taskQueueJoin;
+    private static delegate* unmanaged[Cdecl]<nint, HknpStepInput*, nint, void> s_worldStepCollide;
+    private static delegate* unmanaged[Cdecl]<nint, nint, void> s_worldStepSolve;
+
+    // Original modifier virtual method pointers for slots that mutate shared state across threads.
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void> s_origBreakSlot7;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void> s_origBreakSlot9;
+
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void> s_origContactSlot7;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void> s_origContactSlot9;
+
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void> s_origCharSlot7;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void> s_origCharSlot12;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void> s_origCharSlot13;
+
+    // Re-entrant thread-ID spinlocks guarding Keen's custom modifiers.
+    private static int s_breakLockOwner;
+    private static int s_contactLockOwner;
+    private static int s_charLockOwner;
+
+    // Persistent Havok worker pool (workers sit directly inside hkDefaultTaskQueue::join).
+    private static Thread[] s_workers = Array.Empty<Thread>();
+    private static int s_workerCount;
+
+    public static bool Active => s_verifiedAndPatched && s_enabled;
+    public static int TotalThreads => s_verifiedAndPatched && s_enabled ? 1 + s_workerCount : 1;
+
+    public static void Install(Harmony harmony)
+    {
+        MethodInfo engineInit = AccessTools.Method(typeof(HavokPhysicsEngineComponent), "Init", new[] { typeof(HavokPhysicsEngineComponentObjectBuilder) })
+            ?? throw new MissingMethodException(nameof(HavokPhysicsEngineComponent), "Init");
+        MethodInfo engineDestroy = AccessTools.Method(typeof(HavokPhysicsEngineComponent), "Destroy")
+            ?? throw new MissingMethodException(nameof(HavokPhysicsEngineComponent), "Destroy");
+
+        harmony.Patch(engineInit, postfix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnHavokEngineInitPostfix)));
+        harmony.Patch(engineDestroy, prefix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnHavokEngineDestroyPrefix)));
+
+        if (AccessTools.Method(typeof(HavokSessionComponent), "Init", new[] { typeof(HavokSessionObjectBuilder) }) is { } sessionInit)
+        {
+            harmony.Patch(
+                sessionInit,
+                prefix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnHavokSessionInitPrefix)),
+                postfix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnHavokSessionInitPostfix)));
+        }
+
+        if (AccessTools.Method(typeof(HavokSessionComponent), "Destruct") is { } sessionDestruct)
+        {
+            harmony.Patch(
+                sessionDestruct,
+                postfix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnHavokSessionDestructPostfix)));
+        }
+
+        if (AccessTools.Method(typeof(HavokSessionComponent), "OnContact") is { } onContact)
+        {
+            harmony.Patch(
+                onContact,
+                prefix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnContactPrefix)),
+                finalizer: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnContactFinalizer)));
+        }
+    }
+
+    private static bool IsServerPhysicsSession(SessionComponent component)
+        => DedicatedRuntime.Headless || string.Equals(component?.Entity?.Scene?.DebugName, "Server", StringComparison.Ordinal);
+
+    private static void OnHavokSessionInitPrefix(SessionComponent __instance, out bool __state)
+    {
+        __state = IsServerPhysicsSession(__instance);
+        lock (LifecycleLock)
+        {
+            if (__state)
+            {
+                s_activeServerSessions.Add(__instance);
+                if (s_verifiedAndPatched && s_baseAddr != 0)
+                {
+                    RefreshEffectiveStateLocked(initialLog: false);
+                }
+            }
+            else if (s_verifiedAndPatched && s_baseAddr != 0)
+            {
+                // Keep ClientSession physics worlds single-threaded during init (both when joining a remote server
+                // and for the local presentation scene in singleplayer/co-op).
+                SetAllocateWorldMultithreaded(s_forceClientMt && s_enabled);
+                if (s_activeServerSessions.Count == 0 && s_configuredEnabled && !s_forceClientMt)
+                {
+                    GameLog.Instance.Info("havok-mt: joined multiplayer client session; keeping client physics single-threaded for maximum FPS (multithreading runs on host/server)");
+                }
+            }
+        }
+    }
+
+    private static void OnHavokSessionInitPostfix(bool __state)
+    {
+        if (__state) return;
+        lock (LifecycleLock)
+        {
+            if (s_verifiedAndPatched && s_baseAddr != 0)
+            {
+                SetAllocateWorldMultithreaded(s_enabled);
+            }
+        }
+    }
+
+    private static void OnHavokSessionDestructPostfix(SessionComponent __instance)
+    {
+        lock (LifecycleLock)
+        {
+            if (s_activeServerSessions.Remove(__instance) && s_verifiedAndPatched && s_baseAddr != 0)
+            {
+                RefreshEffectiveStateLocked(initialLog: false);
+            }
+        }
+    }
+
+    private static void OnContactPrefix(ref bool __state)
+    {
+        if (!s_verifiedAndPatched) return;
+        Monitor.Enter(ContactCallbackLock, ref __state);
+    }
+
+    private static void OnContactFinalizer(bool __state)
+    {
+        if (__state) Monitor.Exit(ContactCallbackLock);
+    }
+
+    /// <summary>Updates Havok multithreading live for active and future server/host worlds when settings are saved in the UI.</summary>
+    public static void ApplySettings(bool enabled, int configuredThreads)
+    {
+        bool forceClient = false;
+        ResolveOverrides(ref enabled, ref configuredThreads, ref forceClient);
+        lock (LifecycleLock)
+        {
+            s_configuredEnabled = enabled;
+            s_configuredThreads = configuredThreads;
+            s_forceClientMt = forceClient;
+            if (!s_verifiedAndPatched || s_baseAddr == 0)
+            {
+                return;
+            }
+            RefreshEffectiveStateLocked(initialLog: false);
+        }
+    }
+
+    private static void RefreshEffectiveStateLocked(bool initialLog)
+    {
+        s_activeServerSessions.RemoveWhere(static c => c == null || c.Entity == null || c.Entity.Scene == null);
+        bool hasServerRole = DedicatedRuntime.Headless || s_activeServerSessions.Count > 0;
+        bool shouldRunMt = s_configuredEnabled && (hasServerRole || s_forceClientMt);
+
+        int desiredTotal = shouldRunMt ? ResolveTotalThreads(s_configuredThreads) : 1;
+        int desiredWorkers = Math.Max(0, desiredTotal - 1);
+        bool wantMt = shouldRunMt && desiredWorkers > 0;
+
+        if (wantMt)
+        {
+            if (desiredWorkers != Volatile.Read(ref s_workerCount))
+            {
+                EnsureWorkerPool(desiredWorkers);
+            }
+            if (!SetAllocateWorldMultithreaded(true))
+            {
+                lock (StepQueueLock)
+                {
+                    StopWorkerPoolCore(reopenQueue: true);
+                }
+                wantMt = false;
+                GameLog.Instance.Warn("havok-mt: VirtualProtect failed on HkSession::AllocateWorld; worlds will remain single-threaded");
+            }
+        }
+        else
+        {
+            lock (StepQueueLock)
+            {
+                StopWorkerPoolCore(reopenQueue: true);
+            }
+            SetAllocateWorldMultithreaded(false);
+        }
+
+        bool changed = s_enabled != wantMt;
+        s_enabled = wantMt;
+        if (initialLog)
+        {
+            if (wantMt)
+            {
+                GameLog.Instance.Info($"havok-mt: enabled across {1 + Volatile.Read(ref s_workerCount)} threads (1 main + {Volatile.Read(ref s_workerCount)} workers); VRage.Physics.Native.dll verified, 7 modifier slots guarded");
+            }
+            else if (s_configuredEnabled)
+            {
+                GameLog.Instance.Info("havok-mt: ready (VRage.Physics.Native.dll verified, 7 modifier slots guarded; activates automatically when hosting or in singleplayer)");
+            }
+            else
+            {
+                GameLog.Instance.Info("havok-mt: ready but disabled by settings (0 workers running; turn on in Multiplayer > Settings to enable)");
+            }
+        }
+        else if (changed)
+        {
+            GameLog.Instance.Info(wantMt
+                ? $"havok-mt: active ({1 + Volatile.Read(ref s_workerCount)} threads: 1 main + {Volatile.Read(ref s_workerCount)} workers)"
+                : "havok-mt: idle (worker pool stopped, single-threaded physics active)");
+        }
+    }
+
+    private static void OnHavokEngineInitPostfix()
+    {
+        lock (LifecycleLock)
+        {
+            if (s_verifiedAndPatched) return;
+            try
+            {
+                InitializeNative();
+            }
+            catch (Exception ex)
+            {
+                GameLog.Instance.Warn($"havok-mt: initialization failed, keeping single-threaded Havok physics ({ex.GetType().Name}: {ex.Message})");
+            }
+        }
+    }
+
+    private static void OnHavokEngineDestroyPrefix()
+    {
+        lock (LifecycleLock)
+        {
+            if (!s_verifiedAndPatched) return;
+            try
+            {
+                ShutdownNative();
+            }
+            catch (Exception ex)
+            {
+                GameLog.Instance.Warn($"havok-mt: cleanup warning ({ex.GetType().Name}: {ex.Message})");
+            }
+        }
+    }
+
+    private static void InitializeNative()
+    {
+        nint baseAddr = GetModuleHandleW("VRage.Physics.Native.dll");
+        if (baseAddr == 0)
+        {
+            GameLog.Instance.Warn("havok-mt: VRage.Physics.Native.dll is not loaded; keeping single-threaded Havok physics");
+            return;
+        }
+
+        if (!VerifyModuleAndSignatures(baseAddr, out string mismatchReason))
+        {
+            GameLog.Instance.Warn($"havok-mt: VRage.Physics.Native.dll differs from verified layout ({mismatchReason}); falling back to single-threaded physics");
+            return;
+        }
+
+        bool enabled = true;
+        int configuredThreads = 0;
+        bool forceClient = false;
+        ReadConfiguredSettings(out enabled, out configuredThreads);
+        ResolveOverrides(ref enabled, ref configuredThreads, ref forceClient);
+
+        s_configuredEnabled = enabled;
+        s_configuredThreads = configuredThreads;
+        s_forceClientMt = forceClient;
+
+        if (Environment.ProcessorCount <= 1)
+        {
+            GameLog.Instance.Info("havok-mt: single logical CPU detected; keeping single-threaded Havok physics");
+            return;
+        }
+
+        // 1. Allocate and construct hkDefaultTaskQueue via Havok's own allocator.
+        var hkAlloc = *(delegate* unmanaged[Cdecl]<int, ulong*, int, nint>*)(baseAddr + RvaHkGlobalAllocPtr);
+        var hkTag = *(delegate* unmanaged[Cdecl]<nint, nint, void>*)(baseAddr + RvaHkGlobalTagPtr);
+        var taskQueueCtor = (delegate* unmanaged[Cdecl]<nint, HkDefaultTaskQueueCinfo*, nint>)(baseAddr + RvaTaskQueueCtor);
+
+        ulong allocSize = TaskQueueAllocBytes;
+        nint queueObj = hkAlloc(0, &allocSize, 0);
+        if (queueObj == 0)
+        {
+            GameLog.Instance.Warn("havok-mt: Havok allocator returned null for hkDefaultTaskQueue; keeping single-threaded physics");
+            return;
+        }
+
+        if (hkTag != null)
+        {
+            hkTag(queueObj, baseAddr + RvaTaskQueueTypeTag);
+        }
+
+        var cinfo = new HkDefaultTaskQueueCinfo
+        {
+            WaitingMode = 0, // BlockingThreadContext
+            SpinCount = 0,   // Avoid Havok's WaitForSingleObject(0) spin-loop overhead (especially under Wine/Proton)
+            MaxThreads = 64,
+            Pad = 0,
+            Reserved = 0
+        };
+
+        nint constructed = taskQueueCtor(queueObj, &cinfo);
+        nint hkTaskQueue = constructed + TaskQueueSubObjectOffset;
+        if (*(nint*)constructed != baseAddr + RvaDefaultTaskQueueVtable || *(nint*)hkTaskQueue != baseAddr + RvaTaskQueueSubVtable)
+        {
+            HkMainSystem.HkRemoveReference(constructed);
+            GameLog.Instance.Warn("havok-mt: hkDefaultTaskQueue vtable check failed; keeping single-threaded physics");
+            return;
+        }
+
+        s_baseAddr = baseAddr;
+        s_mtSimulationVtable = baseAddr + RvaMtSimulationVtable;
+        s_taskQueueObj = constructed;
+        s_hkTaskQueue = hkTaskQueue;
+
+        s_taskQueueCtor = taskQueueCtor;
+        s_taskQueueClose = (delegate* unmanaged[Cdecl]<nint, void>)(baseAddr + RvaTaskQueueClose);
+        s_taskQueueReset = (delegate* unmanaged[Cdecl]<nint, void>)(baseAddr + RvaTaskQueueReset);
+        s_taskQueueJoin = (delegate* unmanaged[Cdecl]<nint, void>)(baseAddr + RvaTaskQueueJoin);
+        s_worldStepCollide = (delegate* unmanaged[Cdecl]<nint, HknpStepInput*, nint, void>)(baseAddr + RvaWorldStepCollide);
+        s_worldStepSolve = (delegate* unmanaged[Cdecl]<nint, nint, void>)(baseAddr + RvaWorldStepSolve);
+
+        // 2. Guard Keen custom hknpModifier virtual methods that mutate shared state across threads.
+        if (!InstallModifierGuards(baseAddr, out string guardError))
+        {
+            HkMainSystem.HkRemoveReference(s_taskQueueObj);
+            s_taskQueueObj = 0;
+            s_hkTaskQueue = 0;
+            s_baseAddr = 0;
+            GameLog.Instance.Warn($"havok-mt: could not install modifier guards ({guardError}); keeping single-threaded physics");
+            return;
+        }
+
+        // 3. Install StepCollide & StepSolve detours (per-world simulation context check: single-threaded worlds stay vanilla).
+        s_savedStepCollideBytes = ReadBytes(baseAddr + RvaStepCollide, 14);
+        s_savedStepSolveBytes = ReadBytes(baseAddr + RvaStepSolve, 14);
+
+        nint collideDetourPtr = (nint)(delegate* unmanaged[Cdecl]<nint, float, void>)&StepCollideDetour;
+        nint solveDetourPtr = (nint)(delegate* unmanaged[Cdecl]<nint, float, void>)&StepSolveDetour;
+
+        if (!WriteAbsoluteJump(baseAddr + RvaStepCollide, collideDetourPtr))
+        {
+            RestoreModifierGuards(baseAddr);
+            HkMainSystem.HkRemoveReference(s_taskQueueObj);
+            s_taskQueueObj = 0;
+            s_hkTaskQueue = 0;
+            s_baseAddr = 0;
+            GameLog.Instance.Warn("havok-mt: VirtualProtect failed on HkSession::StepCollide; keeping single-threaded physics");
+            return;
+        }
+
+        if (!WriteAbsoluteJump(baseAddr + RvaStepSolve, solveDetourPtr))
+        {
+            WriteBytesExecutable(baseAddr + RvaStepCollide, s_savedStepCollideBytes);
+            RestoreModifierGuards(baseAddr);
+            HkMainSystem.HkRemoveReference(s_taskQueueObj);
+            s_taskQueueObj = 0;
+            s_hkTaskQueue = 0;
+            s_baseAddr = 0;
+            GameLog.Instance.Warn("havok-mt: VirtualProtect failed on HkSession::StepSolve; keeping single-threaded physics");
+            return;
+        }
+
+        // 4. Activate worker pool now on dedicated servers (or if a server session is already live), otherwise stay idle until hosting/SP starts.
+        s_verifiedAndPatched = true;
+        RefreshEffectiveStateLocked(initialLog: true);
+    }
+
+    private static void ShutdownNative()
+    {
+        nint baseAddr = s_baseAddr;
+        s_enabled = false;
+        s_activeServerSessions.Clear();
+
+        if (baseAddr != 0)
+        {
+            SetAllocateWorldMultithreaded(false);
+            if (s_savedStepCollideBytes != null) WriteBytesExecutable(baseAddr + RvaStepCollide, s_savedStepCollideBytes);
+            if (s_savedStepSolveBytes != null) WriteBytesExecutable(baseAddr + RvaStepSolve, s_savedStepSolveBytes);
+        }
+
+        lock (StepQueueLock)
+        {
+            StopWorkerPoolCore(reopenQueue: false);
+        }
+
+        if (baseAddr != 0)
+        {
+            RestoreModifierGuards(baseAddr);
+        }
+
+        if (s_taskQueueObj != 0)
+        {
+            HkMainSystem.HkRemoveReference(s_taskQueueObj);
+            s_taskQueueObj = 0;
+            s_hkTaskQueue = 0;
+        }
+
+        s_verifiedAndPatched = false;
+        s_baseAddr = 0;
+    }
+
+    private static void ReadConfiguredSettings(out bool enabled, out int configuredThreads)
+    {
+        if (DedicatedRuntime.Config?.Network is { } dedicatedNet)
+        {
+            enabled = dedicatedNet.HavokMultithreading;
+            configuredThreads = dedicatedNet.HavokThreads;
+            return;
+        }
+
+        if (!DedicatedRuntime.Headless && MpMenu.Settings is { } uiSettings)
+        {
+            enabled = uiSettings.HavokMultithreading;
+            configuredThreads = uiSettings.HavokThreads;
+            return;
+        }
+
+        enabled = true;
+        configuredThreads = 0;
+    }
+
+    private static void ResolveOverrides(ref bool enabled, ref int configuredThreads, ref bool forceClient)
+    {
+        foreach (string raw in MpPlugin.LaunchArgs ?? Array.Empty<string>())
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string arg = raw.Trim().Trim('"');
+            if (!arg.StartsWith(MpOptions.Prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            string body = arg.Substring(MpOptions.Prefix.Length);
+            if (body.Equals("havokmt", StringComparison.OrdinalIgnoreCase) || body.Equals("havokmt:on", StringComparison.OrdinalIgnoreCase))
+            {
+                enabled = true;
+            }
+            else if (body.Equals("havokmt:client", StringComparison.OrdinalIgnoreCase) || body.Equals("havokmt:all", StringComparison.OrdinalIgnoreCase))
+            {
+                enabled = true;
+                forceClient = true;
+            }
+            else if (body.Equals("nohavokmt", StringComparison.OrdinalIgnoreCase) || body.Equals("havokmt:off", StringComparison.OrdinalIgnoreCase))
+            {
+                enabled = false;
+                forceClient = false;
+            }
+            else if (body.StartsWith("havokthreads:", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(body.Substring("havokthreads:".Length), out int parsed)
+                && parsed is >= 0 and <= 32)
+            {
+                configuredThreads = parsed;
+            }
+        }
+    }
+
+    public static int ResolveTotalThreads(int configuredThreads)
+    {
+        if (configuredThreads == 1) return 1;
+        if (configuredThreads >= 2) return Math.Clamp(configuredThreads, 2, 32);
+        int logical = Environment.ProcessorCount;
+        if (logical <= 1) return 1;
+        if (logical <= 3) return 2;
+        return Math.Clamp(logical / 2, 2, 12);
+    }
+
+    private static void EnsureWorkerPool(int desiredWorkers)
+    {
+        if (desiredWorkers <= 0 || desiredWorkers == Volatile.Read(ref s_workerCount) || s_hkTaskQueue == 0) return;
+
+        lock (StepQueueLock)
+        {
+            StopWorkerPoolCore(reopenQueue: true);
+            nint queue = s_hkTaskQueue;
+            s_workers = new Thread[desiredWorkers];
+            for (int i = 0; i < desiredWorkers; i++)
+            {
+                int workerIndex = i;
+                var thread = new Thread(() => WorkerLoop(queue))
+                {
+                    IsBackground = true,
+                    Name = $"SE2Online Havok Worker #{workerIndex + 1}",
+                    Priority = ThreadPriority.Normal
+                };
+                s_workers[i] = thread;
+                thread.Start();
+            }
+            Volatile.Write(ref s_workerCount, desiredWorkers);
+        }
+    }
+
+    private static void StopWorkerPoolCore(bool reopenQueue)
+    {
+        int count = Volatile.Read(ref s_workerCount);
+        if (count <= 0) return;
+
+        nint queue = s_hkTaskQueue;
+        if (queue != 0 && s_taskQueueClose != null)
+        {
+            s_taskQueueClose(queue);
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            try { s_workers[i]?.Join(3000); }
+            catch { }
+        }
+
+        s_workers = Array.Empty<Thread>();
+        Volatile.Write(ref s_workerCount, 0);
+
+        if (reopenQueue && queue != 0 && s_taskQueueReset != null)
+        {
+            s_taskQueueReset(queue);
+        }
+    }
+
+    private static void WorkerLoop(nint queue)
+    {
+        try
+        {
+            HkMainSystem.HkSetDenormalFlushing(true);
+        }
+        catch { }
+
+        if (queue != 0 && s_taskQueueJoin != null)
+        {
+            // Blocks inside Havok's native BlockingThreadContext semaphore loop until s_taskQueueClose(queue) is called.
+            s_taskQueueJoin(queue);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void StepCollideDetour(nint hkSession, float dt)
+    {
+        nint* worlds = *(nint**)hkSession;
+        int count = *(int*)(hkSession + 8);
+        if (worlds == null || count <= 0) return;
+
+        nint queue = s_hkTaskQueue;
+        nint mtVt = s_mtSimulationVtable;
+
+        HknpStepInput stStepInput = new HknpStepInput
+        {
+            DeltaTime = dt,
+            Pad0 = 0,
+            MaxNumThreads = 1,
+            NumCollideTasks = 1
+        };
+
+        for (int i = 0; i < count; i++)
+        {
+            nint world = worlds[i];
+            if (world == 0) continue;
+
+            nint simCtx = *(nint*)(world + WorldSimulationContextOffset);
+            if (queue != 0 && simCtx != 0 && *(nint*)simCtx == mtVt)
+            {
+                lock (StepQueueLock)
+                {
+                    int mtThreads = s_enabled ? Math.Clamp(1 + Volatile.Read(ref s_workerCount), 1, 32) : 1;
+                    HknpStepInput mtStepInput = new HknpStepInput
+                    {
+                        DeltaTime = dt,
+                        Pad0 = 0,
+                        MaxNumThreads = mtThreads,
+                        NumCollideTasks = mtThreads
+                    };
+                    s_worldStepCollide(world, &mtStepInput, queue);
+                }
+            }
+            else
+            {
+                s_worldStepCollide(world, &stStepInput, 0);
+            }
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void StepSolveDetour(nint hkSession, float dt)
+    {
+        nint* worlds = *(nint**)hkSession;
+        int count = *(int*)(hkSession + 8);
+        if (worlds == null || count <= 0) return;
+
+        nint queue = s_hkTaskQueue;
+        nint mtVt = s_mtSimulationVtable;
+
+        for (int i = 0; i < count; i++)
+        {
+            nint world = worlds[i];
+            if (world == 0) continue;
+
+            nint simCtx = *(nint*)(world + WorldSimulationContextOffset);
+            if (queue != 0 && simCtx != 0 && *(nint*)simCtx == mtVt)
+            {
+                lock (StepQueueLock)
+                {
+                    s_worldStepSolve(world, queue);
+                }
+            }
+            else
+            {
+                s_worldStepSolve(world, 0);
+            }
+        }
+    }
+
+    // --- Re-entrant thread-ID spinlock & guarded modifier trampolines ---
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool EnterSpin(ref int ownerTid)
+    {
+        int tid = Environment.CurrentManagedThreadId;
+        if (Volatile.Read(ref ownerTid) == tid) return false;
+        var spinner = new SpinWait();
+        while (Interlocked.CompareExchange(ref ownerTid, tid, 0) != 0)
+        {
+            spinner.SpinOnce(-1);
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ExitSpin(ref int ownerTid, bool taken)
+    {
+        if (taken) Volatile.Write(ref ownerTid, 0);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void BreakSlot7Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6)
+    {
+        bool taken = EnterSpin(ref s_breakLockOwner);
+        try { s_origBreakSlot7(a1, a2, a3, a4, a5, a6); }
+        finally { ExitSpin(ref s_breakLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void BreakSlot9Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6, nint a7, nint a8)
+    {
+        bool taken = EnterSpin(ref s_breakLockOwner);
+        try { s_origBreakSlot9(a1, a2, a3, a4, a5, a6, a7, a8); }
+        finally { ExitSpin(ref s_breakLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void ContactSlot7Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6)
+    {
+        bool taken = EnterSpin(ref s_contactLockOwner);
+        try { s_origContactSlot7(a1, a2, a3, a4, a5, a6); }
+        finally { ExitSpin(ref s_contactLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void ContactSlot9Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6, nint a7, nint a8)
+    {
+        bool taken = EnterSpin(ref s_contactLockOwner);
+        try { s_origContactSlot9(a1, a2, a3, a4, a5, a6, a7, a8); }
+        finally { ExitSpin(ref s_contactLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void CharSlot7Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6)
+    {
+        bool taken = EnterSpin(ref s_charLockOwner);
+        try { s_origCharSlot7(a1, a2, a3, a4, a5, a6); }
+        finally { ExitSpin(ref s_charLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void CharSlot12Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6, nint a7, nint a8)
+    {
+        bool taken = EnterSpin(ref s_charLockOwner);
+        try { s_origCharSlot12(a1, a2, a3, a4, a5, a6, a7, a8); }
+        finally { ExitSpin(ref s_charLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void CharSlot13Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6, nint a7)
+    {
+        bool taken = EnterSpin(ref s_charLockOwner);
+        try { s_origCharSlot13(a1, a2, a3, a4, a5, a6, a7); }
+        finally { ExitSpin(ref s_charLockOwner, taken); }
+    }
+
+    // --- Signature Verification & Memory Patching ---
+
+    private static bool VerifyModuleAndSignatures(nint baseAddr, out string reason)
+    {
+        if (*(ushort*)baseAddr != 0x5A4D)
+        {
+            reason = "invalid DOS header";
+            return false;
+        }
+
+        int peOffset = *(int*)(baseAddr + 0x3C);
+        if (peOffset is < 0x40 or > 0x1000 || *(uint*)(baseAddr + peOffset) != 0x00004550)
+        {
+            reason = "invalid PE header";
+            return false;
+        }
+
+        uint sizeOfImage = *(uint*)(baseAddr + peOffset + 0x50);
+        if (sizeOfImage < MinVerifiedImageSize)
+        {
+            reason = $"image size 0x{sizeOfImage:X} < 0x{MinVerifiedImageSize:X}";
+            return false;
+        }
+
+        if (!MatchesBytes(baseAddr + RvaAllocateWorldContext, SigAllocateWorld))
+        {
+            reason = "HkSession::AllocateWorld signature mismatch";
+            return false;
+        }
+        if (!MatchesBytes(baseAddr + RvaStepCollide, SigStepCollide))
+        {
+            reason = "HkSession::StepCollide signature mismatch";
+            return false;
+        }
+        if (!MatchesBytes(baseAddr + RvaStepSolve, SigStepSolve))
+        {
+            reason = "HkSession::StepSolve signature mismatch";
+            return false;
+        }
+        if (!MatchesBytes(baseAddr + RvaTaskQueueCtor, SigTaskQueueCtor))
+        {
+            reason = "hkDefaultTaskQueue::ctor signature mismatch";
+            return false;
+        }
+        if (!MatchesBytes(baseAddr + RvaWorldStepCollide, SigWorldStepCollide))
+        {
+            reason = "hknpWorld::stepCollide signature mismatch";
+            return false;
+        }
+        if (!MatchesBytes(baseAddr + RvaWorldStepSolve, SigWorldStepSolve))
+        {
+            reason = "hknpWorld::stepSolve signature mismatch";
+            return false;
+        }
+        if (!MatchesBytes(baseAddr + RvaBreakSlot12, SigBreakSolverSetup)
+            || !MatchesBytes(baseAddr + RvaBreakSlot13, SigBreakSolverSetup))
+        {
+            reason = "HkBreakHandlerModifier solver setup signature mismatch";
+            return false;
+        }
+
+        if (*(nint*)(baseAddr + RvaHkGlobalAllocPtr) == 0)
+        {
+            reason = "Havok global allocator pointer is null";
+            return false;
+        }
+
+        // Verify hkTaskQueue vtable slots and all 11 modifier vtable slot targets in .rdata.
+        (int VtRva, int Slot, int TargetRva, string Name)[] expectedSlots =
+        {
+            (RvaTaskQueueSubVtable, 11, RvaTaskQueueClose, "hkTaskQueue::close[11]"),
+            (RvaTaskQueueSubVtable, 12, RvaTaskQueueReset, "hkTaskQueue::reset[12]"),
+            (RvaTaskQueueSubVtable, 14, RvaTaskQueueJoin, "hkTaskQueue::join[14]"),
+            (RvaVtBreakHandler, 7, RvaBreakSlot7, "HkBreakHandlerModifier[7]"),
+            (RvaVtBreakHandler, 9, RvaBreakSlot9, "HkBreakHandlerModifier[9]"),
+            (RvaVtBreakHandler, 12, RvaBreakSlot12, "HkBreakHandlerModifier[12]"),
+            (RvaVtBreakHandler, 13, RvaBreakSlot13, "HkBreakHandlerModifier[13]"),
+            (RvaVtContactCollector, 7, RvaContactSlot7, "HkContactEventCollectorModifier[7]"),
+            (RvaVtContactCollector, 9, RvaContactSlot9, "HkContactEventCollectorModifier[9]"),
+            (RvaVtCharacterModifier, 7, RvaCharSlot7, "HkCharacterModifier[7]"),
+            (RvaVtCharacterModifier, 12, RvaCharSlot12, "HkCharacterModifier[12]"),
+            (RvaVtCharacterModifier, 13, RvaCharSlot13, "HkCharacterModifier[13]"),
+            (RvaVtRestitutionModifier, 12, RvaRestSlot12, "HkRestitutionIntegratorModifier[12]"),
+            (RvaVtRestitutionModifier, 13, RvaRestSlot13, "HkRestitutionIntegratorModifier[13]")
+        };
+
+        foreach (var check in expectedSlots)
+        {
+            nint actual = *(nint*)(baseAddr + check.VtRva + check.Slot * 8);
+            nint expected = baseAddr + check.TargetRva;
+            if (actual != expected)
+            {
+                reason = $"{check.Name} vtable mismatch (0x{actual - baseAddr:X} != 0x{check.TargetRva:X})";
+                return false;
+            }
+        }
+
+        reason = "";
+        return true;
+    }
+
+    private static bool InstallModifierGuards(nint baseAddr, out string error)
+    {
+        s_origBreakSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaBreakSlot7);
+        s_origBreakSlot9 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaBreakSlot9);
+
+        s_origContactSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaContactSlot7);
+        s_origContactSlot9 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaContactSlot9);
+
+        s_origCharSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaCharSlot7);
+        s_origCharSlot12 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaCharSlot12);
+        s_origCharSlot13 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaCharSlot13);
+
+        // Note: Break[12,13] and Restitution[12,13] run during stepSolve when m_manifolds is read-only/frozen
+        // and only access the caller's unique per-manifold entry or thread-local Jacobian output. Leaving them
+        // in native C++ avoids tens of thousands of Reverse-P/Invoke transitions and lock stalls on giant grids.
+        (nint SlotAddr, nint Replacement, string Name)[] patches =
+        {
+            (baseAddr + RvaVtBreakHandler + 7 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&BreakSlot7Guard, "Break[7]"),
+            (baseAddr + RvaVtBreakHandler + 9 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&BreakSlot9Guard, "Break[9]"),
+
+            (baseAddr + RvaVtContactCollector + 7 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&ContactSlot7Guard, "Contact[7]"),
+            (baseAddr + RvaVtContactCollector + 9 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&ContactSlot9Guard, "Contact[9]"),
+
+            (baseAddr + RvaVtCharacterModifier + 7 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&CharSlot7Guard, "Character[7]"),
+            (baseAddr + RvaVtCharacterModifier + 12 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot12Guard, "Character[12]"),
+            (baseAddr + RvaVtCharacterModifier + 13 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot13Guard, "Character[13]")
+        };
+
+        for (int i = 0; i < patches.Length; i++)
+        {
+            if (!WritePointerReadOnlyData(patches[i].SlotAddr, patches[i].Replacement))
+            {
+                RestoreModifierGuards(baseAddr);
+                error = $"VirtualProtect failed on {patches[i].Name}";
+                return false;
+            }
+        }
+
+        error = "";
+        return true;
+    }
+
+    private static void RestoreModifierGuards(nint baseAddr)
+    {
+        if (s_origBreakSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtBreakHandler + 7 * 8, (nint)s_origBreakSlot7);
+        if (s_origBreakSlot9 != null) WritePointerReadOnlyData(baseAddr + RvaVtBreakHandler + 9 * 8, (nint)s_origBreakSlot9);
+
+        if (s_origContactSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtContactCollector + 7 * 8, (nint)s_origContactSlot7);
+        if (s_origContactSlot9 != null) WritePointerReadOnlyData(baseAddr + RvaVtContactCollector + 9 * 8, (nint)s_origContactSlot9);
+
+        if (s_origCharSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 7 * 8, (nint)s_origCharSlot7);
+        if (s_origCharSlot12 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 12 * 8, (nint)s_origCharSlot12);
+        if (s_origCharSlot13 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 13 * 8, (nint)s_origCharSlot13);
+    }
+
+    private static bool SetAllocateWorldMultithreaded(bool multithreaded)
+    {
+        if (s_baseAddr == 0) return false;
+        nint patchAddr = s_baseAddr + RvaAllocateWorldSimTypeByte;
+        byte desired = multithreaded ? (byte)1 : (byte)0;
+        if (*(byte*)patchAddr == desired) return true;
+
+        if (!VirtualProtect(patchAddr, 1, PageExecuteReadWrite, out uint oldProtect))
+            return false;
+
+        *(byte*)patchAddr = desired;
+        FlushInstructionCache(GetCurrentProcess(), patchAddr, 1);
+        VirtualProtect(patchAddr, 1, oldProtect, out _);
+        return true;
+    }
+
+    private static bool WriteAbsoluteJump(nint address, nint destination)
+    {
+        Span<byte> jmp = stackalloc byte[14];
+        jmp[0] = 0xFF;
+        jmp[1] = 0x25;
+        jmp[2] = 0x00;
+        jmp[3] = 0x00;
+        jmp[4] = 0x00;
+        jmp[5] = 0x00;
+        *(long*)(Unsafe.AsPointer(ref jmp[6])) = destination;
+        return WriteBytesExecutable(address, jmp);
+    }
+
+    private static bool WriteBytesExecutable(nint address, ReadOnlySpan<byte> bytes)
+    {
+        if (!VirtualProtect(address, (nuint)bytes.Length, PageExecuteReadWrite, out uint oldProtect))
+            return false;
+
+        bytes.CopyTo(new Span<byte>((void*)address, bytes.Length));
+        FlushInstructionCache(GetCurrentProcess(), address, (nuint)bytes.Length);
+        VirtualProtect(address, (nuint)bytes.Length, oldProtect, out _);
+        return true;
+    }
+
+    private static bool WritePointerReadOnlyData(nint address, nint value)
+    {
+        if (!VirtualProtect(address, (nuint)sizeof(nint), PageReadWrite, out uint oldProtect))
+            return false;
+
+        *(nint*)address = value;
+        VirtualProtect(address, (nuint)sizeof(nint), oldProtect, out _);
+        return true;
+    }
+
+    private static byte[] ReadBytes(nint address, int count)
+    {
+        byte[] result = new byte[count];
+        new ReadOnlySpan<byte>((void*)address, count).CopyTo(result);
+        return result;
+    }
+
+    private static bool MatchesBytes(nint address, byte[] expected)
+    {
+        byte* ptr = (byte*)address;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (ptr[i] != expected[i]) return false;
+        }
+        return true;
+    }
+}
