@@ -37,6 +37,7 @@ internal static class OnlineUi
                 JoinStage.Playing => "Connected to multiplayer",
                 JoinStage.WaitingForSteam => "Waiting for Steam...",
                 JoinStage.WaitingForHostWorld => "Waiting for the host to open a world...",
+                JoinStage.Queued => "Waiting in join queue...",
                 JoinStage.Receiving => "Downloading the world...",
                 JoinStage.Loading or JoinStage.Building or JoinStage.WaitingForCharacter => "Loading the multiplayer world...",
                 JoinStage.Lost or JoinStage.GaveUp or JoinStage.Failed or JoinStage.Rejected => "Connection interrupted / Join again from the server list",
