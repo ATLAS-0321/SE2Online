@@ -200,6 +200,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("server-side access checks", () => ServerAccess.Install(_harmony));
 		Optional("admin creative tools weld without components", () => CreativeWeld.Install(_harmony));
 		Optional("integrity tool fast paths", () => KeenNetcode.IntegrityToolPerf.Install(_harmony));
+		Optional("voxel planet root pins and drill inventory fast paths", () => KeenNetcode.VoxelPerf.Install(_harmony));
 		Optional("permission checks on tools, drills, fast travel and PCU", () => PermissionHooks.Install(_harmony));
 		Optional("player grids kept from the game's own removals", () => KeenNetcode.PlayerGridGuard.Install(_harmony));
 		Optional("tool reach for remote players", () => ToolReach.Install(_harmony));
