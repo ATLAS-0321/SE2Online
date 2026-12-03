@@ -411,6 +411,9 @@ public sealed partial class HostSession : IStorySink
 			case SyncMsg.Snapshot:
 				OnSnapshotRequest(peer, data);
 				break;
+			case SyncMsg.JoinQueue:
+				OnJoinQueueRequest(peer, data);
+				break;
 			case SyncMsg.EngineUp:
 				if (StatusOf(peer) == ClientStatus.Synced && EngineUpstream?.Invoke(peer, data) == false)
 					_t.Disconnect(peer, DisconnectCodes.ProtocolError, "too much engine data not yet read");
@@ -1487,6 +1490,19 @@ public sealed partial class HostSession : IStorySink
 		_world.SnapshotRequested(peer, clientId);
 	}
 
+	private void OnJoinQueueRequest(PeerId peer, byte[] data)
+	{
+		if (!JoinQueueMessage.IsRequest(data)) return;
+		ushort clientId;
+		lock (_sync)
+		{
+			if (!_clients.TryGetValue(peer, out RemoteClient client) || client.Status != ClientStatus.Synced || client.Player == null || client.SnapshotAsked)
+				return;
+			clientId = client.Player.ClientId;
+		}
+		_world.QueueRequested(peer, clientId);
+	}
+
 	/// <summary>The world's session snapshot for an accepted player (any thread); false if it is gone.</summary>
 	public bool SendSnapshot(PeerId peer, byte[] snapshot, Guid user)
 	{
@@ -1495,6 +1511,17 @@ public sealed partial class HostSession : IStorySink
 			if (!_clients.TryGetValue(peer, out RemoteClient client) || client.Status != ClientStatus.Synced) return false;
 			_t.Send(peer, Channel.Bulk, SnapshotMessage.Encode(snapshot, null, user));
 			client.LifecycleBytes += snapshot.Length;
+			return true;
+		}
+	}
+
+	/// <summary>Tells a waiting player their current position in the server join queue (0 = slot opened).</summary>
+	public bool SendJoinQueue(PeerId peer, int position, int total)
+	{
+		lock (_sync)
+		{
+			if (!_clients.TryGetValue(peer, out RemoteClient client) || client.Status != ClientStatus.Synced) return false;
+			_t.Send(peer, Channel.Control, JoinQueueMessage.Encode(position, total));
 			return true;
 		}
 	}

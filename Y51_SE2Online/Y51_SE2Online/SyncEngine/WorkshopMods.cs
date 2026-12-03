@@ -68,7 +68,7 @@ internal static class WorkshopMods
 	/// Downloads the host's Workshop mods this game lacks, after asking the player (once per server and mod set), within
 	/// the per-item and per-server size caps. Null when all are in, <see cref="Cancelled"/> when declined or left, else why the join cannot continue.
 	/// </summary>
-	public static async System.Threading.Tasks.Task<string> PrepareAsync(IReadOnlyList<WorldMod> mods, string server, int maxGiB, IMpLog log, Action<string?, double> progress, CancellationToken stop)
+	public static async System.Threading.Tasks.Task<string> PrepareAsync(IReadOnlyList<WorldMod> mods, string server, int maxGiB, IMpLog log, Action<JoinModProgress?> progress, CancellationToken stop)
 	{
 		Prompt prompt = null;
 		try
@@ -83,7 +83,7 @@ internal static class WorkshopMods
 				else missing.Add(mod);
 			}
 			if (missing.Count == 0) return null;
-			progress?.Invoke("Asking Steam about the host's Workshop mods...", -1);
+			progress?.Invoke(new JoinModProgress("Asking Steam about the host's Workshop mods...", 0, missing.Count, "Querying Steam Workshop...", 0, 0, -1, 0));
 			var (needed, gone) = await DetailsAsync(missing, log, stop);
 			if (gone != null) return $"The host's Workshop mod {gone.Describe()} is not available on the Workshop (private or removed).";
 			if (ModDownloads.Refusal(needed, maxGiB) is string refusal) return refusal;
@@ -96,7 +96,7 @@ internal static class WorkshopMods
 			{
 				prompt = new Prompt { Text = ModDownloads.Prompt(needed, installed) };
 				s_pending = prompt;
-				progress?.Invoke("Waiting for you to approve the Workshop download...", -1);
+				progress?.Invoke(new JoinModProgress("Waiting for you to approve the Workshop download...", 0, needed.Count, "Awaiting approval...", 0, 0, -1, 0));
 				log.Info($"mods: asking the player to download {needed.Count} Workshop mod(s), {ModDownloads.Size(ModDownloads.TotalBytes(needed))}");
 				await WaitAsync(prompt.Answer.Task, int.MaxValue, stop);
 				s_pending = null;
@@ -117,7 +117,7 @@ internal static class WorkshopMods
 		finally
 		{
 			if (prompt != null && s_pending == prompt) s_pending = null;
-			progress?.Invoke(null, -1);
+			progress?.Invoke(null);
 		}
 	}
 
@@ -195,7 +195,7 @@ internal static class WorkshopMods
 		}
 	}
 
-	private static async System.Threading.Tasks.Task<string> DownloadAsync(List<ModDownload> needed, ulong capBytes, IMpLog log, Action<string?, double> progress, CancellationToken stop)
+	private static async System.Threading.Tasks.Task<string> DownloadAsync(List<ModDownload> needed, ulong capBytes, IMpLog log, Action<JoinModProgress?> progress, CancellationToken stop)
 	{
 		ulong doneBytes = 0;
 		for (int i = 0; i < needed.Count; i++)
@@ -206,8 +206,11 @@ internal static class WorkshopMods
 			if (!SteamUGC.DownloadItem(id, bHighPriority: true)) return $"Steam would not download the host's Workshop mod {mod.Describe()}.";
 			log.Info($"mods: downloading {mod.Describe()} from the Workshop");
 			ulong lastBytes = ulong.MaxValue;
+			ulong rateBytes = 0;
+			long rateMs = MpClock.NowMs();
+			double bytesPerSec = 0;
 			ulong itemBytes = needed[i].Bytes;
-			long lastChange = MpClock.NowMs();
+			long lastChange = rateMs;
 			while (!Installed(id))
 			{
 				ThrowIfLeft(stop);
@@ -225,7 +228,17 @@ internal static class WorkshopMods
 				{
 					return $"The host's Workshop mod {mod.Describe()} did not download for {StallMs / 1000} s. It may be private, removed, or not a Space Engineers 2 item.";
 				}
-				progress?.Invoke($"Workshop mod {i + 1} of {needed.Count}: {needed[i].Title}  /  " + (total == 0 ? $"waiting for Steam to start it ({itemBytes / 1048576.0:0.0} MiB)" : $"{got / 1048576.0:0.0} of {total / 1048576.0:0.0} MiB"), (i + (total > 0 ? (double)got / total : 0)) / needed.Count);
+				long dt = now - rateMs;
+				if (dt >= 500)
+				{
+					double sample = got > rateBytes ? (got - rateBytes) * 1000.0 / dt : 0;
+					bytesPerSec = bytesPerSec <= 0 ? sample : bytesPerSec * 0.65 + sample * 0.35;
+					rateBytes = got;
+					rateMs = now;
+				}
+				double overall = (i + (total > 0 ? (double)got / total : 0)) / needed.Count;
+				string summary = $"Workshop mod {i + 1} of {needed.Count}: {needed[i].Title}  /  " + (total == 0 ? $"waiting for Steam to start it ({itemBytes / 1048576.0:0.0} MiB)" : $"{got / 1048576.0:0.0} of {total / 1048576.0:0.0} MiB");
+				progress?.Invoke(new JoinModProgress(summary, i + 1, needed.Count, needed[i].Title, got, total > 0 ? total : itemBytes, overall, bytesPerSec));
 				await System.Threading.Tasks.Task.Delay(250, stop);
 			}
 			doneBytes += itemBytes;
@@ -239,7 +252,7 @@ internal static class WorkshopMods
 	/// (a 2.4 build after 4.0 broke it) while the server ran the new one. DownloadItem asks, answers at once for a current
 	/// copy and downloads an update; updates of mods the player already has are not asked about again.
 	/// </summary>
-	private static async System.Threading.Tasks.Task RefreshAsync(List<WorldMod> mods, IMpLog log, Action<string?, double> progress, CancellationToken stop)
+	private static async System.Threading.Tasks.Task RefreshAsync(List<WorldMod> mods, IMpLog log, Action<JoinModProgress?> progress, CancellationToken stop)
 	{
 		if (mods.Count == 0) return;
 		var waiting = new HashSet<ulong>();
@@ -249,9 +262,12 @@ internal static class WorkshopMods
 			lock (waiting) waiting.Add(mod.WorkshopId);
 			if (!SteamUGC.DownloadItem(new PublishedFileId_t(mod.WorkshopId), bHighPriority: true)) lock (waiting) waiting.Remove(mod.WorkshopId);
 		}
-		progress?.Invoke("Checking the host's Workshop mods for updates...", 0);
+		progress?.Invoke(new JoinModProgress("Checking the host's Workshop mods for updates...", 0, mods.Count, "Checking installed mods...", 0, 0, -1, 0));
 		ulong lastBytes = 0;
-		long lastChange = MpClock.NowMs();
+		ulong rateBytes = 0;
+		long rateMs = MpClock.NowMs();
+		double bytesPerSec = 0;
+		long lastChange = rateMs;
 		while (true)
 		{
 			ThrowIfLeft(stop);
@@ -272,7 +288,20 @@ internal static class WorkshopMods
 				log.Warn($"mods: Steam did not say whether {left.Length} downloaded Workshop mod(s) are current; using the copies on disk");
 				return;
 			}
-			if (total > 0) progress?.Invoke($"Updating the host's Workshop mods  /  {got / 1048576.0:0.0} of {total / 1048576.0:0.0} MiB", (double)got / total);
+			long dt = now - rateMs;
+			if (dt >= 500)
+			{
+				double sample = got > rateBytes ? (got - rateBytes) * 1000.0 / dt : 0;
+				bytesPerSec = bytesPerSec <= 0 ? sample : bytesPerSec * 0.65 + sample * 0.35;
+				rateBytes = got;
+				rateMs = now;
+			}
+			if (total > 0)
+			{
+				int doneCount = Math.Max(1, mods.Count - left.Length + 1);
+				string summary = $"Updating the host's Workshop mods  /  {got / 1048576.0:0.0} of {total / 1048576.0:0.0} MiB";
+				progress?.Invoke(new JoinModProgress(summary, doneCount, mods.Count, "Updating Workshop mods...", got, total, (double)got / total, bytesPerSec));
+			}
 			await System.Threading.Tasks.Task.Delay(250, stop);
 		}
 		log.Info($"mods: {mods.Count} downloaded Workshop mod(s) are the Workshop's current version");

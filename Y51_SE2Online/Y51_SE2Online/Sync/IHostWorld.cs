@@ -27,6 +27,8 @@ public interface IHostWorld
 	bool HostMissions => false;
 	/// <summary>Network thread: an accepted player's game builds the world and asks for its session snapshot (once per connection).</summary>
 	void SnapshotRequested(PeerId peer, ushort clientId) { }
+
+	void QueueRequested(PeerId peer, ushort clientId) { }
 	/// <summary>Network thread: a player's connection closed (left, kicked, lost); its game's place on the server goes.</summary>
 	void PeerLeft(PeerId peer) { }
 	bool WorldReady { get; }

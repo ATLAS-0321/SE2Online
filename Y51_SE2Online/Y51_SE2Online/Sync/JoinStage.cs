@@ -7,6 +7,7 @@ public enum JoinStage : byte
 	LookingForHost,
 	Connecting,
 	WaitingForHostWorld,
+	Queued,
 	Receiving,
 	Loading,
 	Building,

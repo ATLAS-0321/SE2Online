@@ -127,6 +127,7 @@ internal sealed class ClientWorld
 		// Water sync belongs to the session that turned it on (the next world, or single player, starts without it).
 		WaterGridsMessage.Enabled = false;
 		WaterMirror.Reset();
+		JoinMenuScreen.Close();
 		Progress.Set(JoinStage.Idle, MpClock.NowMs());
 	}
 
@@ -213,7 +214,17 @@ internal sealed class ClientWorld
 
 	private const long ConnectTimeoutMs = 60000;
 
+	private const long LegacyQueueFallbackMs = 400;
+
 	private bool _ownJoinStarted;
+
+	private bool _waitingForSlot;
+
+	private long _slotWaitSinceMs;
+
+	private GameSessionID _slotTarget;
+
+	private List<WorldMod> _slotMods;
 
 	public void MainTick(Keen.Game2.GameAppComponent app)
 	{
@@ -237,16 +248,41 @@ internal sealed class ClientWorld
 				: ("Could not read the server's mod list (" + prepared.Exception?.GetBaseException().Message + ").", null);
 			if (error == WorkshopMods.Cancelled) Progress.Set(JoinStage.Left, now, error);
 			else if (error != null) Progress.Set(JoinStage.Failed, now, error);
+			else if (target is OwnSessionID && _session != null)
+			{
+				// Ask for a transfer slot while still at the menu: only open the fullscreen loading screen once our
+				// slot is granted (or after a short fallback for older servers without SyncMsg.JoinQueue).
+				_modsUnread = mods == null;
+				_slotMods = mods;
+				_slotTarget = target;
+				_waitingForSlot = true;
+				_slotWaitSinceMs = now;
+				Progress.Set(JoinStage.Queued, now);
+				_session.RequestJoinSlot();
+			}
 			else
 			{
 				_modsUnread = mods == null;
-				// Without this the client keeps whatever mods the last single-player world loaded.
-				app.GameData.SetRequiredProjects(WorkshopMods.ToModList(mods ?? new List<WorldMod>()));
-				Joining = true;
-				// Timed from here: a Workshop mod download before it can take minutes.
-				_connectingSinceMs = now;
-				try { _loading = app.LoadNetworkClientAsync(target); }
-				finally { Joining = false; }
+				StartWorldLoad(app, target, mods, now);
+			}
+		}
+		if (_waitingForSlot && _slotTarget is { } queuedTarget && !app._isTransitioning.IsSet)
+		{
+			if (_left || _session == null || _session.CurrentPhase != ClientSession.Phase.Accepted)
+			{
+				_waitingForSlot = false;
+				_slotTarget = null;
+				_slotMods = null;
+			}
+			else if (_session.JoinSlotGranted || (!_session.JoinQueueReplied && now - _slotWaitSinceMs >= LegacyQueueFallbackMs))
+			{
+				var readyMods = _slotMods;
+				_waitingForSlot = false;
+				_slotTarget = null;
+				_slotMods = null;
+				Progress.ClearQueue();
+				Progress.Set(JoinStage.Receiving, now);
+				StartWorldLoad(app, queuedTarget, readyMods, now);
 			}
 		}
 		if (_loading is { IsCompleted: true } loading)
@@ -589,8 +625,20 @@ internal sealed class ClientWorld
 		if (mods.Count == 0) return (null, mods);
 		_log.Info("client: the host's world runs mods: " + WorldMods.Summary(mods));
 		int maxGiB = MpMenu.Settings?.MaxModDownloadGiB ?? ModDownloads.DefaultMaxGiB;
-		string error = await WorkshopMods.PrepareAsync(mods, session.ToString() ?? "the server", maxGiB, _log, Progress.SetMods, _stop.Token);
+		string error = await WorkshopMods.PrepareAsync(mods, session.ToString() ?? "the server", maxGiB, _log, Progress.SetModProgress, _stop.Token);
 		return (error, mods);
+	}
+
+	private void StartWorldLoad(Keen.Game2.GameAppComponent app, GameSessionID target, List<WorldMod> mods, long now)
+	{
+		JoinMenuScreen.Close();
+		// Without this the client keeps whatever mods the last single-player world loaded.
+		app.GameData.SetRequiredProjects(WorkshopMods.ToModList(mods ?? new List<WorldMod>()));
+		Joining = true;
+		// Timed from here: a Workshop mod download or join queue wait before it can take minutes.
+		_connectingSinceMs = now;
+		try { _loading = app.LoadNetworkClientAsync(target); }
+		finally { Joining = false; }
 	}
 
 	private NametagOverlay? _tagOverlay;
