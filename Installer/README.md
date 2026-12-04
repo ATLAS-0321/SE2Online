@@ -7,7 +7,7 @@ deletes itself when you close it after a successful install.
 ## What it does
 
 1. Finds Steam, your Space Engineers 2 install and the Steam accounts on the PC.
-2. Downloads the newest plugin release listed by `https://se2-online.yellow51.dev/version.php` from the SE2 Online
+2. Downloads the newest plugin release listed by `https://se2.online/version.php` from the SE2 Online
    release storage, and refuses it unless its size, SHA-256 and ECDSA P-256 release signature all match. This is the
    same check the plugin's own auto-update uses (`Core/AutoUpdate.cs`, linked into this project).
 3. Unpacks it into the folder you choose (default `C:\SE2Online`). Your SE2 Online settings and favorites in that

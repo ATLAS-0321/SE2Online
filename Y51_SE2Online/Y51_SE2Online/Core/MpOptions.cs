@@ -73,9 +73,9 @@ public sealed class MpOptions
 
 	public string JoinPassword { get; internal set; } = "";
 
-	public string ServersDirectory { get; internal set; } = "https://se2-online-servers.yellow51.dev";
+	public string ServersDirectory { get; internal set; } = "https://list.se2.online/svrs";
 
-	public string SessionsDirectory { get; internal set; } = "https://se2-online-sessions.yellow51.dev";
+	public string SessionsDirectory { get; internal set; } = "https://list.se2.online/p2ps";
 
 	public const int DefaultVirtualPort = 7742;
 

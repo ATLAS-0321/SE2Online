@@ -5,7 +5,7 @@ namespace Y51_SE2Online.Core;
 /// <summary>Plugin version comparison and the wording players see when builds differ.</summary>
 public static class VersionMismatch
 {
-    public const string DownloadPage = "https://se2-online.yellow51.dev/#downloads";
+    public const string DownloadPage = "https://se2.online/#downloads";
 
     /// <summary>-1 when <paramref name="a"/> is older, 1 when newer, 0 when equal or unparseable.</summary>
     public static int Compare(string? a, string? b)

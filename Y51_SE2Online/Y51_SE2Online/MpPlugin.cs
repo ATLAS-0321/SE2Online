@@ -168,6 +168,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("paste twice probe", () => KeenNetcode.PasteTwiceProbe.Install(_harmony));
 #endif
 		Optional("fresh grids kept from trash removal", () => KeenNetcode.FreshGridGuard.Install(_harmony));
+		Optional("abandoned contracts deleted once", () => KeenNetcode.ContractDeleteGuard.Install(_harmony));
 		Optional("stuck fast travel cancelled", () => KeenNetcode.FastTravelGuard.Install(_harmony));
 		Optional("hosted worlds keep running while the host is in a menu", () => KeenNetcode.HostPauseGuard.Install(_harmony));
 		Optional("turrets look past targets their own grid blocks", () => TurretRelations.InstallRetarget(_harmony));

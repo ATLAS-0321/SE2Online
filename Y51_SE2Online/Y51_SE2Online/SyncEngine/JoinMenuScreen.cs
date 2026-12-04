@@ -23,7 +23,7 @@ namespace Y51_SE2Online.SyncEngine;
 /// </summary>
 public sealed class JoinMenuScreen : ScreenView
 {
-	private const double CardW = 1032, CardH = 496, CardBevel = 32;
+	private const double CardW = 1032, CardH = 536, CardBevel = 32;
 	private const int MaxVisibleSlots = 8;
 
 	private static IObservableDisposable _handle;
@@ -334,7 +334,7 @@ public sealed class JoinMenuScreen : ScreenView
 		bodyGrid.Children.Add(_modsPanel);
 		bodyGrid.Children.Add(_queuePanel);
 
-		_tip = new TextBlock { FontSize = 20, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 8, 0, 0) };
+		_tip = new TextBlock { FontSize = 20, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 8, 0, 0) };
 		Grid.SetRow(_tip, 1);
 		bodyGrid.Children.Add(_tip);
 
@@ -345,7 +345,7 @@ public sealed class JoinMenuScreen : ScreenView
 		var footerDivider = new Border { Height = 1.5, Background = S.Brush(S.Divider), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(padX, 0, padX, 0) };
 		var footer = new Grid
 		{
-			Margin = new Thickness(padX, 0, padX, 0),
+			Margin = new Thickness(padX, 0, padX, 16),
 			ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto")
 		};
 		_spinner = new S.OrbitalSpinner(24);
