@@ -19,8 +19,18 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     // only new settings start public. FriendsOnly is left alone: a dedicated server.json that omits it must stay false.
     void System.Text.Json.Serialization.IJsonOnDeserializing.OnDeserializing() { Advertise = false; AdvertiseChosen = false; ResearchSharing = null; _sharedResearch = null; }
     // A file from before 0.18.3 has only SharedResearch: false there meant each player on their own.
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => ResearchSharing ??= _sharedResearch == false ? Sync.Sharing.Individual : Sync.Sharing.Everyone;
-    /// <summary>Asks se2-online.yellow51.dev for the newest release once per game start.</summary>
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        ResearchSharing ??= _sharedResearch == false ? Sync.Sharing.Individual : Sync.Sharing.Everyone;
+        ServersDirectory = MigrateDirectory(ServersDirectory, "https://se2-online-servers.yellow51.dev", DefaultServersDirectory);
+        SessionsDirectory = MigrateDirectory(SessionsDirectory, "https://se2-online-sessions.yellow51.dev", DefaultSessionsDirectory);
+    }
+
+    public const string DefaultServersDirectory = "https://list.se2.online/svrs", DefaultSessionsDirectory = "https://list.se2.online/p2ps";
+
+    /// <summary>A saved URL equal to an old default moves to the new default; custom URLs stay.</summary>
+    public static string MigrateDirectory(string saved, string oldDefault, string newDefault) => saved?.TrimEnd('/') == oldDefault ? newDefault : saved;
+    /// <summary>Asks se2.online for the newest release once per game start.</summary>
     public bool CheckForUpdates { get; set; } = true;
     /// <summary>Plain -plugins: installs download, verify and install a newer release themselves, then offer a restart.</summary>
     public bool AutoUpdate { get; set; } = true;
@@ -29,8 +39,8 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     public int ListenPort { get; set; } = 7742;
     /// <summary>Advanced override: the address the server is listed at. Empty lists the one the directory sees (see ListedAddress).</summary>
     public string PublicAddress { get; set; } = "";
-    public string ServersDirectory { get; set; } = "https://se2-online-servers.yellow51.dev";
-    public string SessionsDirectory { get; set; } = "https://se2-online-sessions.yellow51.dev";
+    public string ServersDirectory { get; set; } = DefaultServersDirectory;
+    public string SessionsDirectory { get; set; } = DefaultSessionsDirectory;
     public const int MinPlayers = 2, PlayerLimit = 384, StablePlayers = 64;
     public const string UnstablePlayersWarning = "More than 64 players may be unstable (lag, desync, long saves).";
     public static bool Unstable(int maxPlayers) => maxPlayers > StablePlayers;

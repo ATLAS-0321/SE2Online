@@ -175,17 +175,35 @@ internal static class MpMenu
         else if (ulong.TryParse(listing.SteamId, out ulong id) && id != 0) Activate(Settings.JoinOptions(id, false, listing.VirtualPort));
         else JoinAddress(listing.Address);
     }
-    public static bool IsFavorite(DirectoryListing listing) { lock (Favorites) return Favorites.Contains(listing.FavoriteKey); }
+    /// <summary>A match on any key adds the listing's current keys, so the favorite follows the server across restarts.</summary>
+    public static bool IsFavorite(DirectoryListing listing)
+    {
+        var keys = listing.FavoriteKeys;
+        lock (Favorites)
+        {
+            if (!keys.Any(Favorites.Contains)) return false;
+            if (keys.Count(Favorites.Add) > 0)
+                try { SaveFavorites(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { GameLog.Instance.Warn("server browser: favorites not saved: " + ex.Message); }
+            return true;
+        }
+    }
     public static void ToggleFavorite(DirectoryListing listing)
     {
         listing.Validate();
         lock (Favorites)
         {
-            if (!Favorites.Remove(listing.FavoriteKey)) Favorites.Add(listing.FavoriteKey);
-            var tmp = FavoritesPath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(Favorites));
-            File.Move(tmp, FavoritesPath, true);
+            var keys = listing.FavoriteKeys;
+            if (keys.Count(Favorites.Remove) == 0) Favorites.UnionWith(keys);
+            SaveFavorites();
         }
+    }
+
+    private static void SaveFavorites()
+    {
+        var tmp = FavoritesPath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(Favorites));
+        File.Move(tmp, FavoritesPath, true);
     }
     public static void SaveBrowserFilters()
     {

@@ -31,7 +31,7 @@ public static class LoadScreenLayout
 
 	public const int TipEveryMs = 7000;
 
-	/// <summary>The website's tips (se2-online.yellow51.dev): key, title, text.</summary>
+	/// <summary>The website's tips (se2.online): key, title, text.</summary>
 	public static readonly (string Key, string Title, string Text)[] Tips =
 	{
 		("F3", "Players and server info", "The player list, every setting the server runs with, and for admins the bans and whitelist."),

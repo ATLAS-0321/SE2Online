@@ -13,7 +13,7 @@ namespace Y51_SE2Online.SyncEngine;
 /// <summary>Release check against the main site, and the native dialogs for new releases and version refusals.</summary>
 internal static class UpdatePrompt
 {
-    public const string VersionUrl = "https://se2-online.yellow51.dev/version.php";
+    public const string VersionUrl = "https://se2.online/version.php";
     private static bool _checked;
     private static volatile string _available;
 
@@ -26,10 +26,10 @@ internal static class UpdatePrompt
         string line = "SE2 Online version " + MpPlugin.Version;
         string latest = Latest;
         if (!MpMenu.Settings.CheckForUpdates) return line;
-        if (latest == null) return line + " - checking se2-online.yellow51.dev...";
+        if (latest == null) return line + " - checking se2.online...";
         if (AutoUpdateClient.Installed != null) return line + " - version " + AutoUpdateClient.Installed + " is installed; restart the game to use it";
         return VersionMismatch.IsNewer(latest, MpPlugin.Version)
-            ? line + " - version " + latest + " is available on se2-online.yellow51.dev"
+            ? line + " - version " + latest + " is available on se2.online"
             : line + " - up to date (latest " + latest + ")";
     }
 

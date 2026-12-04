@@ -31,6 +31,11 @@ public sealed class DirectoryListing
     public string[] Tags { get; set; } = Array.Empty<string>();
     public DateTimeOffset UpdatedAt { get; set; }
     public string FavoriteKey => Kind + ":" + (Kind == "dedicated" && !string.IsNullOrEmpty(Address) ? Address : SteamId != "0" ? SteamId : Address);
+
+    /// <summary>Every key a saved favorite may match. A dedicated server logs in to Steam anonymously, so its Steam id
+    /// changes on each restart, and its listed address can change too (IPv4 or IPv6, a new IP); its name stays.</summary>
+    public string[] FavoriteKeys => Kind != "dedicated" ? new[] { FavoriteKey }
+        : new[] { Kind + ":" + Address, Kind + ":" + SteamId, Kind + ":name:" + Name }.Where(k => !k.EndsWith(':') && !k.EndsWith(":0")).Distinct().ToArray();
     /// <summary>"PvP" or "PvE" for a mode tag (0.15.3 and older published "PvP on" / "PvP off"); null for any other tag.</summary>
     public static string ModeOf(string tag) => tag switch { "PvP" or "PvP on" => "PvP", "PvE" or "PvP off" => "PvE", _ => null };
     /// <summary>The listing's mode, "-" when it doesn't say.</summary>

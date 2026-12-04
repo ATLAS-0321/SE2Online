@@ -80,7 +80,7 @@ public sealed partial class OnlineScreen : ScreenView
     private readonly (Slider S, Control Row) _hackTime = OnlineUi.Slider(1, 100, 1, v => "x" + (v / 10.0).ToString("0.0", CultureInfo.InvariantCulture));
     private readonly KeyBindButton _hackKey = new();
     private readonly OnlineToggle _reconnect = new OnlineToggle("Automatically reconnect after connection loss");
-    private readonly OnlineToggle _updates = new OnlineToggle("Check se2-online.yellow51.dev for plugin updates when the game starts");
+    private readonly OnlineToggle _updates = new OnlineToggle("Check se2.online for plugin updates when the game starts");
     private readonly OnlineToggle _autoUpdate = new OnlineToggle("Install updates automatically (signed downloads, restart to apply; not for Pulsar installs)");
     private readonly OnlineToggle _slowServerPacing = new OnlineToggle("Pace movement to slow servers (opt-in): matches a server below 58 ticks/s to reduce input lag and pullback; walking may feel slightly steppier");
     private readonly OnlineToggle _havokMultithreading = new OnlineToggle("Havok physics multithreading", "Runs Havok collision and solver steps across multiple CPU cores when hosting or in singleplayer (joined multiplayer clients stay single-threaded for maximum FPS); applies live.");
