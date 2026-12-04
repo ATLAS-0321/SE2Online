@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Linq.Expressions;
 using HarmonyLib;
 using Keen.Game2.Client.WorldObjects.CubeBlocks.MechanicalBlocks.Wheels;
@@ -884,30 +885,38 @@ internal static class KeenGuards
 		var transforms = (WorldTransform*)inner.WorldTransforms;
 		var rbData = (RigidBodyData*)inner.RigidBodyData;
 
-		Span<WorldTransform> prevTransforms = count <= 64
-			? stackalloc WorldTransform[count]
-			: new WorldTransform[count];
-		for (int i = 0; i < count; i++)
-			prevTransforms[i] = transforms[i];
-
-		HkWorld.__Internal.GetBodiesInfo(new IntPtr(update), count);
-
-		for (int i = 0; i < count; i++)
+		WorldTransform[] rented = count > 64 ? ArrayPool<WorldTransform>.Shared.Rent(count) : null;
+		try
 		{
-			if (transforms[i].IsValid() && rbData[i].LinearVelocity.IsValid() && rbData[i].AngularVelocity.IsValid())
-				continue;
+			Span<WorldTransform> prevTransforms = rented != null
+				? rented.AsSpan(0, count)
+				: stackalloc WorldTransform[count];
+			for (int i = 0; i < count; i++)
+				prevTransforms[i] = transforms[i];
 
-			DEntity body = bodies[i];
-			WorldTransform safeWt = prevTransforms[i].IsValid() ? prevTransforms[i] : SanitizeWorldTransform(in transforms[i]);
-			if (!safeWt.Orientation.IsValidAndRotationIsNormalized(1e-5f))
-				safeWt.Orientation.Normalize();
-			RigidBodyData zeroRb = default;
-			transforms[i] = safeWt;
-			rbData[i] = zeroRb;
-			if (proxies[i].World != null && proxies[i].World->isBodyValid(body) && proxies[i].World->isBodyAdded(body))
-				Keen.VRage.Physics.Havok.Core.HknpWorld.SetBodyInfo(proxies[i].World, body, in safeWt, in zeroRb);
-			GameLog.Instance.WarnOnce("havok-nan-body-" + body.GetHashCode(),
-				$"keen guards: clamped NaN/Inf Havok output on body {body} back to {safeWt.Position} with zero velocity");
+			HkWorld.__Internal.GetBodiesInfo(new IntPtr(update), count);
+
+			for (int i = 0; i < count; i++)
+			{
+				if (transforms[i].IsValid() && rbData[i].LinearVelocity.IsValid() && rbData[i].AngularVelocity.IsValid())
+					continue;
+
+				DEntity body = bodies[i];
+				WorldTransform safeWt = prevTransforms[i].IsValid() ? prevTransforms[i] : SanitizeWorldTransform(in transforms[i]);
+				if (!safeWt.Orientation.IsValidAndRotationIsNormalized(1e-5f))
+					safeWt.Orientation.Normalize();
+				RigidBodyData zeroRb = default;
+				transforms[i] = safeWt;
+				rbData[i] = zeroRb;
+				if (proxies[i].World != null && proxies[i].World->isBodyValid(body) && proxies[i].World->isBodyAdded(body))
+					Keen.VRage.Physics.Havok.Core.HknpWorld.SetBodyInfo(proxies[i].World, body, in safeWt, in zeroRb);
+				GameLog.Instance.WarnOnce("havok-nan-body-" + body.GetHashCode(),
+					$"keen guards: clamped NaN/Inf Havok output on body {body} back to {safeWt.Position} with zero velocity");
+			}
+		}
+		finally
+		{
+			if (rented != null) ArrayPool<WorldTransform>.Shared.Return(rented);
 		}
 		return false;
 	}

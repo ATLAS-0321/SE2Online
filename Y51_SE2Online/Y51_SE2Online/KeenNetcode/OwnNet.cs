@@ -144,17 +144,21 @@ internal static class OwnNet
 			host.SendJoinQueue(peerId, 0, 0);
 			return;
 		}
-		bool grantedNow;
+		bool grantedNow = false;
+		bool alreadyQueued = false;
 		int queuedPos = 0;
 		GameServiceUser ahead = GameServiceUser.Invalid;
 		long now = MpClock.NowMs();
 		lock (PendingJoins)
 		{
-			PendingJoins.RemoveAll(w => w.User == user);
 			if (_activeJoin != null && _activeJoin.User == user)
 			{
+				// Keep the original grant timestamp so repeated requests can never extend JoinSlotReserveMaxMs.
 				grantedNow = true;
-				_activeJoin.StartedMs = now;
+			}
+			else if (PendingJoins.Exists(w => w.User == user))
+			{
+				alreadyQueued = true;
 			}
 			else if (_activeJoin == null && PendingJoins.Count == 0)
 			{
@@ -163,12 +167,12 @@ internal static class OwnNet
 			}
 			else
 			{
-				grantedNow = false;
 				PendingJoins.Add(new Work(true, user, null, null, now));
 				queuedPos = PendingJoins.Count;
 				ahead = _activeJoin != null ? _activeJoin.User : PendingJoins[0].User;
 			}
 		}
+		if (alreadyQueued) return;
 		if (grantedNow)
 		{
 			host.SendJoinQueue(peerId, 0, 0);

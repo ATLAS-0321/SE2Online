@@ -37,6 +37,9 @@ public sealed partial class HostSession : IStorySink
 		/// <summary>This connection already asked for the world's session snapshot.</summary>
 		public bool SnapshotAsked;
 
+		/// <summary>This connection already asked for a join transfer slot at the menu (one reservation per connection).</summary>
+		public bool JoinSlotAsked;
+
 		/// <summary>The password it joined with: access is checked again when its game asks for the world.</summary>
 		public string JoinPassword = "";
 
@@ -1490,14 +1493,17 @@ public sealed partial class HostSession : IStorySink
 		_world.SnapshotRequested(peer, clientId);
 	}
 
+	// One menu join-slot reservation per connection (matching SnapshotAsked): prevents repeated JoinQueue messages
+	// from refreshing JoinSlotReserveMaxMs or spamming queue broadcasts to waiting peers.
 	private void OnJoinQueueRequest(PeerId peer, byte[] data)
 	{
 		if (!JoinQueueMessage.IsRequest(data)) return;
 		ushort clientId;
 		lock (_sync)
 		{
-			if (!_clients.TryGetValue(peer, out RemoteClient client) || client.Status != ClientStatus.Synced || client.Player == null || client.SnapshotAsked)
+			if (!_clients.TryGetValue(peer, out RemoteClient client) || client.Status != ClientStatus.Synced || client.Player == null || client.SnapshotAsked || client.JoinSlotAsked)
 				return;
+			client.JoinSlotAsked = true;
 			clientId = client.Player.ClientId;
 		}
 		_world.QueueRequested(peer, clientId);

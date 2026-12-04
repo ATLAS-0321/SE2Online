@@ -62,6 +62,16 @@ internal static unsafe class HavokMultithreading
     private const int RvaRestSlot12 = 0x0C1340;
     private const int RvaRestSlot13 = 0x0C1370;
 
+    // Remaining three Keen custom modifiers (verified read-only lookup + per-body/per-manifold output only; no lock needed).
+    private const int RvaVtGravityModifier = 0x808278;
+    private const int RvaGravitySlot20 = 0x0C0110;
+
+    private const int RvaVtMassChangerModifier = 0x804B18;
+    private const int RvaMassChangerSlot8 = 0x0C0EC0;
+
+    private const int RvaVtManifoldInertiaModifier = 0x804988;
+    private const int RvaManifoldInertiaSlot8 = 0x0C0BD0;
+
     private const int WorldSimulationContextOffset = 0xBE0;
     private const int TaskQueueSubObjectOffset = 0x18;
     private const ulong TaskQueueAllocBytes = 0x390;
@@ -285,6 +295,10 @@ internal static unsafe class HavokMultithreading
         }
     }
 
+    // StepWorlds runs exclusively in the [PhysicsUpdate.OnStep] DCS phase while ClearContacts ([OnClearContacts])
+    // and OnUpdateBodyFlags ([OnUpdateFlags]) execute in separate sequential phases, so no other DCS job accesses
+    // ContactImpulseData during StepCollide/StepSolve. ContactCallbackLock therefore serializes all concurrent writes
+    // coming from Havok worker threads cleanly.
     private static void OnContactPrefix(ref bool __state)
     {
         if (!s_verifiedAndPatched) return;
@@ -720,6 +734,10 @@ internal static unsafe class HavokMultithreading
             {
                 lock (StepQueueLock)
                 {
+                    // Even when live-disabled (s_enabled == false, 0 worker threads joined), an already-MT world
+                    // must still pass s_hkTaskQueue: hknpWorld::stepCollide/stepSolve invoke hkTaskGraph::execute
+                    // -> hkDefaultTaskQueue::processUntilFinished, where the calling main thread pops and runs all
+                    // tasks synchronously itself until graph completion without waiting on worker threads.
                     int mtThreads = s_enabled ? Math.Clamp(1 + Volatile.Read(ref s_workerCount), 1, 32) : 1;
                     HknpStepInput mtStepInput = new HknpStepInput
                     {
@@ -912,7 +930,7 @@ internal static unsafe class HavokMultithreading
             return false;
         }
 
-        // Verify hkTaskQueue vtable slots and all 11 modifier vtable slot targets in .rdata.
+        // Verify hkTaskQueue vtable slots and all 14 modifier vtable slot targets across all 7 Keen modifiers in .rdata.
         (int VtRva, int Slot, int TargetRva, string Name)[] expectedSlots =
         {
             (RvaTaskQueueSubVtable, 11, RvaTaskQueueClose, "hkTaskQueue::close[11]"),
@@ -928,7 +946,10 @@ internal static unsafe class HavokMultithreading
             (RvaVtCharacterModifier, 12, RvaCharSlot12, "HkCharacterModifier[12]"),
             (RvaVtCharacterModifier, 13, RvaCharSlot13, "HkCharacterModifier[13]"),
             (RvaVtRestitutionModifier, 12, RvaRestSlot12, "HkRestitutionIntegratorModifier[12]"),
-            (RvaVtRestitutionModifier, 13, RvaRestSlot13, "HkRestitutionIntegratorModifier[13]")
+            (RvaVtRestitutionModifier, 13, RvaRestSlot13, "HkRestitutionIntegratorModifier[13]"),
+            (RvaVtGravityModifier, 20, RvaGravitySlot20, "HkGravityModifier[20]"),
+            (RvaVtMassChangerModifier, 8, RvaMassChangerSlot8, "HkMassChangerModifier[8]"),
+            (RvaVtManifoldInertiaModifier, 8, RvaManifoldInertiaSlot8, "HkManifoldInertiaModifier[8]")
         };
 
         foreach (var check in expectedSlots)
@@ -958,9 +979,11 @@ internal static unsafe class HavokMultithreading
         s_origCharSlot12 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaCharSlot12);
         s_origCharSlot13 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaCharSlot13);
 
-        // Note: Break[12,13] and Restitution[12,13] run during stepSolve when m_manifolds is read-only/frozen
-        // and only access the caller's unique per-manifold entry or thread-local Jacobian output. Leaving them
-        // in native C++ avoids tens of thousands of Reverse-P/Invoke transitions and lock stalls on giant grids.
+        // Note: Break[12,13], Restitution[12,13], Gravity[20], MassChanger[8], and ManifoldInertia[8] are verified
+        // lock-free in VRage.Physics.Native.dll: during stepCollide/stepSolve they only perform read-only lookups
+        // (frozen tables / body properties) and write strictly to the caller's exclusive per-body, per-manifold, or
+        // thread-local Jacobian output. Leaving them in native C++ avoids tens of thousands of Reverse-P/Invoke
+        // transitions and lock stalls on giant grids.
         (nint SlotAddr, nint Replacement, string Name)[] patches =
         {
             (baseAddr + RvaVtBreakHandler + 7 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&BreakSlot7Guard, "Break[7]"),
