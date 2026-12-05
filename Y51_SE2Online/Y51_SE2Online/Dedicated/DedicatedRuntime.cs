@@ -426,7 +426,7 @@ internal static class DedicatedRuntime
     private static string GameSavesFolder()
     {
         string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpaceEngineers2", "AppData", "SaveGames");
-        return Directory.Exists(folder) && !string.Equals(Path.GetFullPath(folder).TrimEnd('\\'), SavesFolder().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ? folder : null;
+        return Directory.Exists(folder) && !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), Path.TrimEndingDirectorySeparator(SavesFolder()), StringComparison.OrdinalIgnoreCase) ? folder : null;
     }
 
     private static System.Collections.Generic.List<WorldPick.Save> FolderSaves(string folder)

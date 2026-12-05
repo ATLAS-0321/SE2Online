@@ -67,6 +67,12 @@ public sealed class MpTransport : ITransport, IDisposable
 
 		public List<byte[]>? Early;
 
+		/// <summary>The challenge this side sent in its Hello (players only).</summary>
+		public string Challenge = "";
+
+		/// <summary>A host's Hello that waits for its Proof before the peer counts as connected.</summary>
+		public (byte Role, string Name, string PluginVersion, string GameVersion)? AwaitProof;
+
 		public int EarlyBytes;
 
 		public int HelloResends;
@@ -690,6 +696,7 @@ public sealed class MpTransport : ITransport, IDisposable
 
 	private void SendHello(PeerState p)
 	{
+		p.Challenge = _o.Role == 0 ? "" : BuildSeal.NewChallenge();
 		var hello = new WireWriter(128)
 			.U16(Frame.ProtocolVersion)
 			.U8(_o.Role)
@@ -697,7 +704,9 @@ public sealed class MpTransport : ITransport, IDisposable
 			.Str(_o.PluginVersion)
 			.Str(_o.GameVersion)
 			.Str(_o.LocalName)
-			.U64(_o.InstanceId);
+			.U64(_o.InstanceId)
+			.U8(_o.Dedicated ? (byte)1 : (byte)0)
+			.Str(p.Challenge);
 		SendFrame(p, Channel.Control, FrameKind.Hello, hello.ToArray(), reliable: true);
 	}
 
@@ -711,7 +720,7 @@ public sealed class MpTransport : ITransport, IDisposable
 		{
 			ProtocolError(p, error);
 		}
-		else if (!p.Ready && header.Kind != FrameKind.Hello && header.Kind != FrameKind.Bye)
+		else if (!p.Ready && header.Kind != FrameKind.Hello && header.Kind != FrameKind.Bye && header.Kind != FrameKind.Proof)
 		{
 			// Frames can overtake the Hello across lanes; hold a few until the handshake completes.
 			p.Early ??= new List<byte[]>();
@@ -771,6 +780,20 @@ public sealed class MpTransport : ITransport, IDisposable
 		case FrameKind.Hello:
 			HandleHello(p, payload);
 			break;
+		case FrameKind.Proof:
+		{
+			if (p.AwaitProof is not { } hello)
+			{
+				ProtocolError(p, "unexpected Proof");
+				break;
+			}
+			var reader = new WireReader(payload);
+			string publicKey = reader.Str(), certificate = reader.Str(), signature = reader.Str();
+			p.Stats.RemoteOfficial = BuildSeal.Valid(hello.PluginVersion, p.Challenge, publicKey, certificate, signature);
+			p.AwaitProof = null;
+			MarkReady(p, hello.Role, hello.Name, hello.PluginVersion, hello.GameVersion);
+			break;
+		}
 		case FrameKind.Ping:
 		{
 			var pong = new WireWriter(payload.Length);
@@ -908,6 +931,8 @@ public sealed class MpTransport : ITransport, IDisposable
 		string pluginVersion;
 		string gameVersion;
 		string name;
+		string challenge = "";
+		bool sealTail = false;
 		try
 		{
 			var reader = new WireReader(payload);
@@ -919,6 +944,13 @@ public sealed class MpTransport : ITransport, IDisposable
 			name = reader.Str();
 			// Older builds end the Hello here.
 			p.InstanceId = reader.Remaining >= 8 ? reader.U64() : 0;
+			// 0.18.15 adds the build seal; older builds end before it.
+			if (reader.Remaining > 0)
+			{
+				sealTail = true;
+				p.Stats.RemoteDedicated = reader.U8() != 0;
+				challenge = reader.Str();
+			}
 		}
 		catch (Exception ex) when (ex is ArgumentOutOfRangeException or IndexOutOfRangeException)
 		{
@@ -964,6 +996,20 @@ public sealed class MpTransport : ITransport, IDisposable
 		{
 			_log.Warn($"peer {p.Id}: game version {gameVersion} differs from ours ({_o.GameVersion})");
 		}
+		if (challenge.Length > 0)
+		{
+			SendFrame(p, Channel.Control, FrameKind.Proof, new WireWriter(512).Str(BuildSeal.Own.PublicKey).Str(BuildSeal.Own.Certificate).Str(BuildSeal.Prove(challenge)).ToArray(), reliable: true);
+		}
+		if (sealTail && role == 0 && _o.Role != 0)
+		{
+			p.AwaitProof = (role, name, pluginVersion, gameVersion);
+			return;
+		}
+		MarkReady(p, role, name, pluginVersion, gameVersion);
+	}
+
+	private void MarkReady(PeerState p, byte role, string name, string pluginVersion, string gameVersion)
+	{
 		p.Ready = true;
 		p.Stats.Ready = true;
 		p.Stats.RemoteName = name;

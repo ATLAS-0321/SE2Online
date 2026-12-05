@@ -80,6 +80,10 @@ public sealed partial class OnlineScreen : ScreenView
     private readonly (Slider S, Control Row) _hackTime = OnlineUi.Slider(1, 100, 1, v => "x" + (v / 10.0).ToString("0.0", CultureInfo.InvariantCulture));
     private readonly KeyBindButton _hackKey = new();
     private readonly OnlineToggle _reconnect = new OnlineToggle("Automatically reconnect after connection loss");
+    private readonly OnlineToggle _discord = new OnlineToggle("Show what I'm playing on Discord (after Community sign-in)");
+    private readonly OnlineToggle _discordBeta = new OnlineToggle("Discord lobbies and voice (beta): Discord caps them at 100 requests per 2 hours for now");
+    private readonly OnlineToggle _discordLink = new OnlineToggle("Admins: mirror the LFG lobby I am in to #se2-online-lfg");
+    private readonly OnlineToggle _discordKrisp = new OnlineToggle("Discord voice noise suppression (Windows, downloads about 35 MB once)");
     private readonly OnlineToggle _updates = new OnlineToggle("Check se2.online for plugin updates when the game starts");
     private readonly OnlineToggle _autoUpdate = new OnlineToggle("Install updates automatically (signed downloads, restart to apply; not for Pulsar installs)");
     private readonly OnlineToggle _slowServerPacing = new OnlineToggle("Pace movement to slow servers (opt-in): matches a server below 58 ticks/s to reduce input lag and pullback; walking may feel slightly steppier");
@@ -201,7 +205,7 @@ public sealed partial class OnlineScreen : ScreenView
                 OnlineUi.Field("Voice range when hosting", _voiceRadius.Row, "0 turns voice off for your session"),
                 OnlineUi.Text("Your microphone is Steam's (Steam > Settings > Voice). Type /mute <player> in chat to stop hearing someone.", "SubtleNotice", 21)),
             OnlineUi.Section("PERFORMANCE", _havokMultithreading),
-            OnlineUi.Section("CONNECTION", _reconnect, _updates, _autoUpdate, _slowServerPacing, OnlineUi.Field("Motion smoothing", _smoothing.Row, "0-250 milliseconds"), OnlineUi.Field("Bandwidth per player", _bandwidth.Row, "32-4096 KiB/s"),
+            OnlineUi.Section("CONNECTION", _reconnect, _discord, _discordBeta, _discordLink, _discordKrisp, _updates, _autoUpdate, _slowServerPacing, OnlineUi.Field("Motion smoothing", _smoothing.Row, "0-250 milliseconds"), OnlineUi.Field("Bandwidth per player", _bandwidth.Row, "32-4096 KiB/s"),
                 OnlineUi.Field("Streaming radius when hosting", _streaming, $"Metres: players only receive grids and objects this close. 0 sends the whole world, otherwise {StreamingRules.MinRadius:0}-{StreamingRules.MaxRadius:0}")),
             OnlineUi.Text("Settings apply live while hosting. Only a new listen address, port or direct IP choice restarts hosting, and you are asked first.", "SubtleNotice", 22), _save));
         _players = OnlineUi.Button("Players", MpMenu.OpenPlayers, "OpenPlayers", true);
@@ -216,7 +220,7 @@ public sealed partial class OnlineScreen : ScreenView
         _pages = new Control[] { _servers, _sessionPage, direct, hosting, settings, BuildRulesPage() };
         string[] names = { "Servers", "Sessions", "Direct connect", "Host", "Settings", "Rules" };
         _navigation = new Button[names.Length];
-        for (int i = 0; i < names.Length; i++) { int index = i; _navigation[i] = OnlineUi.Button(names[i], () => SelectPage(index), "Online" + names[i].Replace(" ", "")); _navigation[i].MinWidth = 236; _navigation[i].Classes.Add("OnlineNavigation"); }
+        for (int i = 0; i < names.Length; i++) { int index = i; _navigation[i] = OnlineUi.Button(names[i], () => SelectPage(index), "Online" + names[i].Replace(" ", "")); _navigation[i].MinWidth = 220; _navigation[i].Classes.Add("OnlineNavigation"); }
         Styles.Add(new Style(s => s.OfType<Button>().Class("OnlineNavigation").Class("Selected")) { Setters = { new Setter(Button.BorderThicknessProperty, new Thickness(3)), new Setter(Button.BorderBrushProperty, new VRageDynamicResource("Primary")), new Setter(Button.FontWeightProperty, FontWeight.Bold) } });
         var navigation = OnlineUi.Row(_navigation);
         var connection = OnlineUi.Stack(_status, _message); connection.Spacing = 6; _message.MaxHeight = 72;
@@ -295,7 +299,7 @@ public sealed partial class OnlineScreen : ScreenView
         _pingRange.S.Value = Math.Clamp(s.PingRangeMeters, 500, 20000); _pingLifetime.S.Value = Math.Clamp(s.PingLifetimeSeconds, PingRules.MinLifetimeS, PingRules.MaxLifetimeS);
         _hacking.IsChecked = s.Hacking; _hackPlayers.IsChecked = s.AllowHackingPlayerGrids; _hackTime.S.Value = Math.Clamp(s.HackTimeMultiplier * 10, 1, 100);
         _voice.IsChecked = s.VoiceEnabled; _openMic.IsChecked = s.VoiceOpenMic; _voiceVolume.S.Value = Math.Clamp(s.VoiceVolume, 0, 200); _voiceRadius.S.Value = Math.Clamp(s.VoiceRadiusMeters, 0, 500);
-        _reconnect.IsChecked = s.AutoReconnect; _updates.IsChecked = s.CheckForUpdates; _autoUpdate.IsChecked = s.AutoUpdate; _slowServerPacing.IsChecked = s.SlowServerPacing; _havokMultithreading.IsChecked = s.HavokMultithreading; _smoothing.S.Value = Math.Clamp(s.InterpolationMs, 0, 250); _bandwidth.S.Value = Math.Clamp(s.StateBudgetKiB, 32, 4096);
+        _reconnect.IsChecked = s.AutoReconnect; _discord.IsChecked = s.DiscordPresence; _discordBeta.IsChecked = s.DiscordBeta; _discordLink.IsChecked = s.DiscordLinkLobbies; _discordKrisp.IsChecked = s.DiscordNoiseCancellation; _updates.IsChecked = s.CheckForUpdates; _autoUpdate.IsChecked = s.AutoUpdate; _slowServerPacing.IsChecked = s.SlowServerPacing; _havokMultithreading.IsChecked = s.HavokMultithreading; _smoothing.S.Value = Math.Clamp(s.InterpolationMs, 0, 250); _bandwidth.S.Value = Math.Clamp(s.StateBudgetKiB, 32, 4096);
         _raid.IsChecked = s.OfflineRaidProtection; _offlineStats.IsChecked = s.PauseOfflineStats; _pcu.Text = s.PcuLimit?.ToString(CultureInfo.InvariantCulture) ?? "";
         _sun.SelectedIndex = s.SunRotation switch { null => 0, true => 1, false => 2 }; _dayLength.Text = s.SunPeriodMinutes?.ToString(CultureInfo.InvariantCulture) ?? "";
         _streaming.Text = s.StreamingRadiusMeters.ToString(CultureInfo.InvariantCulture);
@@ -323,7 +327,7 @@ public sealed partial class OnlineScreen : ScreenView
             FriendsOnly = _visibility == FriendsOnly, Advertise = _visibility == Public, AdvertiseChosen = true, AllowDirectIp = _directIp.IsChecked == true, WaterSync = _waterSync.IsChecked == true, BuildGhosts = _buildGhosts.IsChecked == true, ClientMovement = _clientMovement.IsChecked == true, OwnReplication = _ownReplication.IsChecked == true, OnePilot = _onePilot.IsChecked == true,
             BindAddress = _bind.Text ?? "", ListenPort = port, PublicAddress = _publicAddress.Text ?? "",
             TeamGrids = _team.IsChecked == true, ResearchSharing = SharingKeys[Math.Max(0, _research.SelectedIndex)], ContractSharing = SharingKeys[Math.Max(0, _contracts.SelectedIndex)], Progression = _progression.IsChecked == true, Pvp = _turrets.IsChecked == true, Nametags = _nametags.IsChecked == true, NametagRange = range,
-            SpawnNearHost = _spawn.IsChecked == true, AutoReconnect = _reconnect.IsChecked == true, CheckForUpdates = _updates.IsChecked == true, AutoUpdate = _autoUpdate.IsChecked == true, SlowServerPacing = _slowServerPacing.IsChecked == true, HavokMultithreading = _havokMultithreading.IsChecked == true, HavokThreads = MpMenu.Settings.HavokThreads, InterpolationMs = smoothing, StateBudgetKiB = bandwidth,
+            SpawnNearHost = _spawn.IsChecked == true, AutoReconnect = _reconnect.IsChecked == true, DiscordPresence = _discord.IsChecked == true, DiscordBeta = _discordBeta.IsChecked == true, DiscordLinkLobbies = _discordLink.IsChecked == true, DiscordNoiseCancellation = _discordKrisp.IsChecked == true, CheckForUpdates = _updates.IsChecked == true, AutoUpdate = _autoUpdate.IsChecked == true, SlowServerPacing = _slowServerPacing.IsChecked == true, HavokMultithreading = _havokMultithreading.IsChecked == true, HavokThreads = MpMenu.Settings.HavokThreads, InterpolationMs = smoothing, StateBudgetKiB = bandwidth,
             Password = _password.Text ?? "", ChatKey = _chatKey.Binding, PlayersKey = _playersKey.Binding, AdminKey = _adminKey.Binding, BroadcastKey = _broadcastKey.Binding, SuitBroadcast = MpMenu.Settings.SuitBroadcast, SkippedUpdate = MpMenu.Settings.SkippedUpdate,
             StreamingRadiusMeters = streaming ?? 0, OfflineRaidProtection = _raid.IsChecked, PauseOfflineStats = _offlineStats.IsChecked, PcuLimit = (int?)pcu,
             SunRotation = _sun.SelectedIndex switch { 1 => true, 2 => false, _ => null }, SunPeriodMinutes = day,
@@ -335,6 +339,7 @@ public sealed partial class OnlineScreen : ScreenView
             Motd = _motd.Text ?? "", MotdTitle = (_motdTitle.Text ?? "").Trim(), MaxModDownloadGiB = MpMenu.Settings.MaxModDownloadGiB,
             VoiceKey = _voiceKey.Binding, EmoteKey = _emoteKey.Binding, VoiceEnabled = _voice.IsChecked == true, VoiceOpenMic = _openMic.IsChecked == true, VoiceVolume = (int)Math.Round(_voiceVolume.S.Value), VoiceRadiusMeters = Math.Round(_voiceRadius.S.Value),
             MutedVoices = MpMenu.Settings.MutedVoices,
+            LastServerKey = MpMenu.Settings.LastServerKey, LastServerName = MpMenu.Settings.LastServerName, LastServerAddress = MpMenu.Settings.LastServerAddress, JoinedServers = MpMenu.Settings.JoinedServers,
             Hacking = _hacking.IsChecked == true, AllowHackingPlayerGrids = _hackPlayers.IsChecked == true, HackingChosen = true, HackTimeMultiplier = Math.Round(_hackTime.S.Value) / 10, HackKey = _hackKey.Binding,
             HackLockdownSeconds = (int)Math.Round(_lockdown.S.Value), HackLockdownCooldownSeconds = (int)Math.Round(_lockdownCooldown.S.Value),
             PingKey = _pingKey.Binding, MarkerFilterKey = _markerFilterKey.Binding, PingAudience = PingAudiences[Math.Clamp(_pingAudience.SelectedIndex, 0, PingAudiences.Length - 1)],

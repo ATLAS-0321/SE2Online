@@ -62,4 +62,6 @@ public sealed class TransportOptions
 	public string PluginVersion = "";
 
 	public string GameVersion = "";
+
+	public bool Dedicated;
 }

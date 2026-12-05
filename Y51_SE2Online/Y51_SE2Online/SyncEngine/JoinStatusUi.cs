@@ -46,7 +46,9 @@ internal sealed class JoinStatusUi
 
 	private bool _downloadAbortable;
 
-	private WorkshopMods.Prompt? _prompt;
+	private object? _prompt;
+
+	private const string SealWarning = "This server is not running an official SE2 Online build signed by yellow51. Someone may be running a modified server, and that can be insecure. A modified server can read and change everything your game sends it.\n\nOnly join if you trust the people who run it.";
 
 	private static readonly System.Reflection.MethodInfo NotifyChanged = HarmonyLib.AccessTools.Method(typeof(LoadingDialogViewModel), "OnPropertyChanged", new[] { typeof(string) });
 
@@ -269,6 +271,12 @@ internal sealed class JoinStatusUi
 				ShowModPrompt(shared, ask);
 				return;
 			}
+			if (joining && ClientSession.SealPrompt is { Task.IsCompleted: false } seal)
+			{
+				JoinMenuScreen.Close();
+				ShowPrompt(shared, seal, "Modified server", SealWarning, "Join anyway", seal);
+				return;
+			}
 			// Unified SE2 menu modal for Stage 1 (Workshop mods) and Stage 2 (join queue) while still at the menu.
 			// Brief 250 ms grace when unqueued so fast joins go straight to the loading screen with no modal flash.
 			if (!loading && joining && progress.MenuView(now) is { } menuView
@@ -454,20 +462,23 @@ internal sealed class JoinStatusUi
 
 	/// <summary>Asks before the host's Workshop mods download; Cancel (or Escape) leaves the server.</summary>
 	private void ShowModPrompt(SharedUIComponent shared, WorkshopMods.Prompt ask)
+		=> ShowPrompt(shared, ask, "Download Workshop mods", JoinProgress.Sanitize(ask.Text, 1200), "Download and join", ask.Answer);
+
+	private void ShowPrompt(SharedUIComponent shared, object key, string title, string text, string confirm, System.Threading.Tasks.TaskCompletionSource<bool> answer)
 	{
-		if (ask == _prompt && _dialog != null) return;
+		if (key == _prompt && _dialog != null) return;
 		CloseDialog();
-		_prompt = ask;
+		_prompt = key;
 		_dialog = shared.ShowDialog(new Keen.Game2.Client.UI.Library.Dialogs.TwoOptionsDialog.TwoOptionsDialogViewModel(new Keen.Game2.Client.UI.Library.Dialogs.TwoOptionsDialog.TwoOptionsDialogDefinition
 		{
-			Title = OnlineUi.Raw("Download Workshop mods"),
-			Content = OnlineUi.Raw(JoinProgress.Sanitize(ask.Text, 1200)),
-			ConfirmOption = OnlineUi.Raw("Download and join"),
+			Title = OnlineUi.Raw(title),
+			Content = OnlineUi.Raw(text),
+			ConfirmOption = OnlineUi.Raw(confirm),
 			CancelOption = OnlineUi.Raw("Cancel")
 		})
 		{
-			ConfirmAction = () => ask.Answer.TrySetResult(true),
-			CancelAction = () => { if (ask.Answer.TrySetResult(false)) MpMenu.Leave(); }
+			ConfirmAction = () => answer.TrySetResult(true),
+			CancelAction = () => { if (answer.TrySetResult(false)) MpMenu.Leave(); }
 		});
 		IObservableDisposable dialog = _dialog;
 		dialog.OnDisposed += _ =>

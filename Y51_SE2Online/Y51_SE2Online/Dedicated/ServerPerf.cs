@@ -67,7 +67,7 @@ internal static class ServerPerf
 		public static extern uint GetCurrentProcessorNumber();
 	}
 
-	private static ulong Cycles() => Native.QueryThreadCycleTime(Native.GetCurrentThread(), out ulong c) ? c : 0;
+	private static ulong Cycles() => OperatingSystem.IsWindows() && Native.QueryThreadCycleTime(Native.GetCurrentThread(), out ulong c) ? c : 0;
 
 	public static void Install(Harmony harmony, string[] args)
 	{
@@ -224,7 +224,7 @@ internal static class ServerPerf
 		double cpu = _traceCycles == 0 ? 0 : (cycles - (ulong)_traceCycles) / _cyclesPerMs;
 		_traceCycles = (long)cycles;
 		ServerProfiler.Json(FormattableString.Invariant(
-			$"{{\"t\":{frame.StartUnixMs},\"kind\":\"f\",\"ms\":{frame.FrameMs:0.00},\"busy\":{frame.FrameMs - wait:0.00},\"wait\":{wait:0.00},\"ahead\":{ServerProfiler.Ms(_traceAhead):0.00},\"ask\":{ServerProfiler.Ms(_traceAsk):0.00},\"slept\":{ServerProfiler.Ms(_traceSlept):0.00},\"spin\":{ServerProfiler.Ms(_traceSpin):0.00},\"late\":{ServerProfiler.Ms(_traceLate):0.00},\"tick\":{frame.TickMs:0.00},\"game\":{frame.GameMs:0.00},\"outside\":{frame.OutsideMs:0.00},\"ded\":{frame.SectionMs[(int)ServerSection.Dedicated]:0.00},\"online\":{frame.SectionMs[(int)ServerSection.Online]:0.00},\"gc0\":{frame.Gc0},\"gc1\":{frame.Gc1},\"gc2\":{frame.Gc2},\"gcp\":{frame.GcPauseMs:0.00},\"alloc\":{frame.AllocBytes},\"save\":{(frame.Saving ? 1 : 0)},\"pl\":{_players},\"sleep1\":{_sleep1Ms:0.00},\"cpu\":{cpu:0.00},\"core\":{Native.GetCurrentProcessorNumber()},\"sys\":{_sysLoad:0.00},\"jobs\":{ServerProfiler.Quote(jobs)}}}"));
+			$"{{\"t\":{frame.StartUnixMs},\"kind\":\"f\",\"ms\":{frame.FrameMs:0.00},\"busy\":{frame.FrameMs - wait:0.00},\"wait\":{wait:0.00},\"ahead\":{ServerProfiler.Ms(_traceAhead):0.00},\"ask\":{ServerProfiler.Ms(_traceAsk):0.00},\"slept\":{ServerProfiler.Ms(_traceSlept):0.00},\"spin\":{ServerProfiler.Ms(_traceSpin):0.00},\"late\":{ServerProfiler.Ms(_traceLate):0.00},\"tick\":{frame.TickMs:0.00},\"game\":{frame.GameMs:0.00},\"outside\":{frame.OutsideMs:0.00},\"ded\":{frame.SectionMs[(int)ServerSection.Dedicated]:0.00},\"online\":{frame.SectionMs[(int)ServerSection.Online]:0.00},\"gc0\":{frame.Gc0},\"gc1\":{frame.Gc1},\"gc2\":{frame.Gc2},\"gcp\":{frame.GcPauseMs:0.00},\"alloc\":{frame.AllocBytes},\"save\":{(frame.Saving ? 1 : 0)},\"pl\":{_players},\"sleep1\":{_sleep1Ms:0.00},\"cpu\":{cpu:0.00},\"core\":{Thread.GetCurrentProcessorId()},\"sys\":{_sysLoad:0.00},\"jobs\":{ServerProfiler.Quote(jobs)}}}"));
 		_traceAhead = _traceAsk = _traceSlept = _traceSpin = _traceLate = 0;
 	}
 

@@ -12,6 +12,8 @@ public sealed class ClientSyncOptions
 
 	public string Password = "";
 
+	public bool ByAddress;
+
 	public Func<SignalKeyDef, string?>? CheckSignal;
 
 	public JoinProgress? Progress;
