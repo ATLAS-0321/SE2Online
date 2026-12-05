@@ -584,6 +584,7 @@ internal sealed partial class NetSession
 			GameVersion = _gameVersion,
 			PlayerName = _playerName,
 			Password = _o.JoinPassword ?? "",
+			ByAddress = _o.JoinIp is not null,
 			CheckSignal = CommandLayouts.Check,
 			Progress = ClientWorld.Progress
 		}, EngineCodec.ResolveType);

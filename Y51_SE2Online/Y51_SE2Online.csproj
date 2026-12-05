@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <!-- Side builds (obj-linux and similar) must not be compiled into the plugin. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj*/**;bin*/**</DefaultItemExcludes>
     <TargetFramework>net9.0</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
     <Platforms>x64</Platforms>
@@ -36,5 +38,9 @@
   <ItemGroup>
     <None Update="Content\**\*" CopyToOutputDirectory="PreserveNewest" />
     <None Remove="Tools\**" />
+  </ItemGroup>
+  <!-- yellow51 release builds only: New-BuildKey.ps1 writes this file outside the repo (see Core/BuildSeal.cs). -->
+  <ItemGroup Condition="'$(Y51_BUILDKEY)' != ''">
+    <Compile Include="$(Y51_BUILDKEY)" Link="Core\BuildKey.g.cs" />
   </ItemGroup>
 </Project>

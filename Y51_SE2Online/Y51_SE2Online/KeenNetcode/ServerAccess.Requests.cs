@@ -36,7 +36,7 @@ namespace Y51_SE2Online.KeenNetcode;
 internal static partial class ServerAccess
 {
 	internal static readonly bool SeatOff = Off("seats");
-	private static readonly bool InteractionsOff = Off("interactions");
+	private static readonly bool InteractionsOff = Off("interactions"), SignalOwnerOff = Off("signal owners");
 	private static readonly bool SpawnOff = Off("spawn requests"), CopyOff = Off("grid copies"), SaveOff = Off("save requests"), DepositOff = Off("deposit all"), OwnerOff = Off("default owner");
 
 	private const long AutosaveEveryMs = 300_000;
@@ -107,12 +107,64 @@ internal static partial class ServerAccess
 	internal static bool RefusesSignal(ClientId client, string signal, Entity target, out bool predicted)
 	{
 		predicted = false;
+		if (!SignalOwnerOff && Enforcing && target != null && GuardedSignals.Value.TryGetValue(signal, out bool controlled) && !ControlsTarget(client, target, controlled))
+		{
+			Refused++;
+			if (LogDue(client, "signal-owner")) GameLog.Instance.Info($"access: refused identity {(long)IdentityOf(client)}'s {Y51_SE2Online.Engine.OwnSignals.Short(signal)} on {target.GetComposition()?.DebugNameShort} (not the player's own character, ship or block; further ones within 5 s not logged)");
+			return true;
+		}
 		if (InteractionsOff || !Enforcing || target == null || !Y51_SE2Online.Sync.InteractionRules.IsBlockUse(signal, out predicted)) return false;
 		var who = IdentityOf(client);
 		if ((long)who != 0 && MayUse(null, who, Y51_SE2Online.SyncEngine.WorldSocial.BlockOf(target) ?? target, basicUse: true)) return false;
 		Refused++;
 		if (LogDue(client, "block-use")) GameLog.Instance.Info($"access: refused identity {(long)who}'s {Y51_SE2Online.Engine.OwnSignals.Short(signal)} on {target.GetComposition()?.DebugNameShort} (no access; further ones within 5 s not logged)");
 		return true;
+	}
+
+	/// <summary>
+	/// Signals whose game handler names [Server("ValidateControlled")] (true) or [Server("ValidateEntityOwnership")] (false), by replay key.
+	/// SE2 4.0 runs neither for a signal, so any player could kill, steer or fire another player's character, tool, turret or gun.
+	/// </summary>
+	internal static readonly Lazy<System.Collections.Generic.Dictionary<string, bool>> GuardedSignals = new(() =>
+	{
+		var keys = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.Ordinal);
+		foreach (var type in AccessTools.GetTypesFromAssembly(typeof(CharacterLifeComponent).Assembly))
+			foreach (var method in AccessTools.GetDeclaredMethods(type))
+				try
+				{
+					string? validator = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<Keen.VRage.Multiplayer.Annotations.Server>(method)?.ValidatorName;
+					if (validator is not ("ValidateControlled" or "ValidateEntityOwnership")) continue;
+					foreach (var attribute in System.Reflection.CustomAttributeExtensions.GetCustomAttributes(method))
+						if (attribute is Keen.VRage.DCS.Annotations.Signals.SignalAttribute)
+						{
+							string key = ReplayKey(attribute.GetType());
+							keys[key] = validator == "ValidateControlled" || (keys.TryGetValue(key, out bool stricter) && stricter);
+						}
+				}
+				catch (Exception ex) when (ex is TypeLoadException or System.IO.FileNotFoundException or System.Reflection.CustomAttributeFormatException) { }
+		return keys;
+	});
+
+	internal static string ReplayKey(Type signal) => "Replay_" + signal.FullName!.Replace('.', '_').Replace('+', '_') + "_Trampoline";
+
+	[ThreadStatic] private static System.Collections.Generic.HashSet<Entity>? _ownCharacters, _ownRoots;
+
+	/// <summary>
+	/// The player's own character (and the tools it holds) or a ship it sits in; for an ownership signal also its own grid or block,
+	/// or another player's one it may use. Unlike requests, NPC grids are not open here: nobody steers a station's turret.
+	/// </summary>
+	private static bool ControlsTarget(ClientId client, Entity target, bool controlled)
+	{
+		var who = IdentityOf(client);
+		if ((long)who == 0) return false;
+		if (HasClient(client, "bypass.requests")) return true;
+		Entity root = Keen.VRage.Core.Game.Data.ParentDataFunctions.GetTopLevelParent(target);
+		if (root.TryGet<CharacterComponent>() != null) return TeamPermissions.OwnerOf(root) == (long)who;
+		Y51_SE2Online.Engine.Y51Replication.OwnBodies(client, _ownCharacters ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance), _ownRoots ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance));
+		if (_ownRoots.Contains(root)) return true;
+		if (controlled) return false;
+		long owner = TeamPermissions.OwnerOf(target);
+		return owner == (long)who || (Y51_SE2Online.Sync.PlayerIdentities.IsHuman(owner) && MayUse(null, who, Y51_SE2Online.SyncEngine.WorldSocial.BlockOf(target) ?? target, basicUse: true));
 	}
 
 	/// <summary>

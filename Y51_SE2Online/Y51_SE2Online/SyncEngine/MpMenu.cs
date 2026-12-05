@@ -53,7 +53,8 @@ internal static class MpMenu
     private static long _nextPing;
     private static bool _chatDown, _playersDown, _adminDown;
     private static long _nextSharedFind;
-    private static IObservableDisposable _adminScreen;
+    private static IObservableDisposable _adminScreen, _communityScreen;
+    private static Button _communityButton;
     public static OnlineSettings Settings { get; private set; } = LoadSettings();
     public static string Message { get; private set; } = "";
     public static FriendHost[] Hosts { get; private set; } = Array.Empty<FriendHost>();
@@ -64,6 +65,7 @@ internal static class MpMenu
     public static void Install(Harmony harmony)
     {
         SocialUi.Install(harmony);
+        CommunityPage.NoticesChanged += ShowCommunityCount;
         AdminAccess.Install(harmony);
         harmony.Patch(AccessTools.Method(typeof(GameMenu), "UpdateButtons"), postfix: new HarmonyMethod(typeof(MpMenu), nameof(MenuButtonsPostfix)));
         var returnToMenu = AccessTools.GetDeclaredMethods(typeof(InGameMenuScreenViewModel))
@@ -109,6 +111,14 @@ internal static class MpMenu
         }
         button.IsEnabled = true;
         button.Command = SimpleCommand.Create((Action)Open);
+        // Community sits right under Multiplayer and above Workshop, as one of the game's own menu buttons.
+        if (__instance.DataContext is MainMenuScreenViewModel && !____buttonsPanel.Children.OfType<Button>().Any(b => b.Name == "MenuCommunity"))
+        {
+            _communityButton = __instance.CreateButton(OnlineUi.Raw("Community"), (Action)OpenCommunity);
+            _communityButton.Name = "MenuCommunity";
+            ____buttonsPanel.Children.Insert(____buttonsPanel.Children.IndexOf(button) + 1, _communityButton);
+            ShowCommunityCount();
+        }
         if (__instance.DataContext is InGameMenuScreenViewModel && !____buttonsPanel.Children.OfType<Button>().Any(b => b.Name == "OnlinePlayers"))
         {
             var players = __instance.CreateButton(OnlineUi.Raw("Players"), (Action)OpenPlayers);
@@ -141,6 +151,20 @@ internal static class MpMenu
 
     public static void Queue(Action action) => Commands.Enqueue(action);
     public static void Open() => Queue(OpenNow);
+
+    public static void OpenCommunity() => Queue(() =>
+    {
+        if (_communityScreen != null) return;
+        var shared = JoinStatusUi.FindShared(MpPlugin.App);
+        if (shared == null) return;
+        _communityScreen = shared.CreateScreen<CommunityScreen>(new OnlineScreenViewModel(), showCursor: true, ScreenLayer.Top);
+        _communityScreen.OnDisposed += _ => _communityScreen = null;
+    });
+
+    private static void ShowCommunityCount()
+    {
+        if (_communityButton != null) _communityButton.Content = CommunityPage.Unread > 0 ? $"Community ({CommunityPage.Unread})" : "Community";
+    }
     public static void OpenPlayers() => Queue(() =>
     {
         if (_playersScreen != null) return;
@@ -157,7 +181,7 @@ internal static class MpMenu
         catch (ArgumentException ex) { Report(ex.Message); }
     }
 
-    private static bool SameEndpoint(System.Net.IPEndPoint current, string address)
+    internal static bool SameEndpoint(System.Net.IPEndPoint current, string address)
     {
         try { return ServerEndpoint.Parse(address).Equals(current); }
         catch (FormatException) { return false; }
@@ -182,7 +206,8 @@ internal static class MpMenu
         lock (Favorites)
         {
             if (!keys.Any(Favorites.Contains)) return false;
-            if (keys.Count(Favorites.Add) > 0)
+            // A name alone can be copied by any listing, so only an address or Steam id match may save new keys.
+            if (keys.Any(k => !k.StartsWith("dedicated:name:", StringComparison.Ordinal) && Favorites.Contains(k)) && keys.Count(Favorites.Add) > 0)
                 try { SaveFavorites(); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { GameLog.Instance.Warn("server browser: favorites not saved: " + ex.Message); }
             return true;
@@ -257,6 +282,8 @@ internal static class MpMenu
     public static void Tick(Keen.Game2.GameAppComponent app)
     {
         KeyboardTextInput.Tick();
+        // The bearer-token poll marks the player online on se2.online, so it only runs while the main menu is up.
+        if (_communityButton != null && !HasWorld) CommunityPage.PollNotices();
         while (Commands.TryDequeue(out var action))
         {
             try { action(); }
@@ -272,6 +299,7 @@ internal static class MpMenu
         AudioWatchdog.Tick();
         FactionPopups.Tick();
         JoinPresence.Tick(Joined && ClientWorld.Progress.Stage == Sync.JoinStage.Playing);
+        if (Joined && ClientWorld.Progress.Stage == Sync.JoinStage.Playing) TrackJoinedServer();
         if (MpPlugin.SteamAvailable && _finder == null) { _finder = new FriendFinder(GameLog.Instance); _finder.Start(); }
         if (_finder != null)
         {
@@ -563,10 +591,36 @@ internal static class MpMenu
     public static void RememberSkippedUpdate(string version) => Queue(() =>
     {
         Settings.SkippedUpdate = version;
+        WriteSettingsFile();
+    });
+
+    private static void WriteSettingsFile()
+    {
         var temporary = SettingsPath + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true }));
         File.Move(temporary, SettingsPath, true);
-    });
+    }
+
+    private static MpOptions _trackedJoin;
+    /// <summary>Game thread, once per session: remembers the listed dedicated server for the Community tab's "Recommend" and reviews.</summary>
+    private static void TrackJoinedServer()
+    {
+        var current = MpPlugin.Controller?.Current;
+        if (current == null || ReferenceEquals(current, _trackedJoin)) return;
+        _trackedJoin = current;
+        var listing = CommunityPage.CurrentListing();
+        if (listing == null) return;
+        string key = listing.FavoriteKey;
+        Settings.LastServerKey = key;
+        Settings.LastServerName = listing.Name ?? "";
+        Settings.LastServerAddress = listing.Address ?? "";
+        var joined = Settings.JoinedServers ??= new();
+        joined.Remove(key);
+        joined.Add(key);
+        if (joined.Count > OnlineSettings.MaxJoinedServers) joined.RemoveRange(0, joined.Count - OnlineSettings.MaxJoinedServers);
+        try { WriteSettingsFile(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { GameLog.Instance.Warn("community: last server not saved: " + ex.Message); }
+    }
 
     private static OnlineSettings LoadSettings()
     {
@@ -598,6 +652,8 @@ internal static class MpMenu
         _playersScreen = null;
         _adminScreen?.Dispose();
         _adminScreen = null;
+        _communityScreen?.Dispose();
+        _communityScreen = null;
         ChatUi.Close();
         KeyHook.Want(false);
     }

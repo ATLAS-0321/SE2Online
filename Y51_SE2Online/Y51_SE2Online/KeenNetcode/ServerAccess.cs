@@ -65,6 +65,7 @@ internal static partial class ServerAccess
 		var inventoryList = typeof(Keen.Game2.Simulation.StreamedUI.Terminal.Inventories.InventoryListModelStreamed);
 		Patch(harmony, "inventory lists", AccessTools.Method(inventories, "Attach", new[] { typeof(Entity), inventoryList, typeof(ReplicationEventContext) }), prefix: nameof(InventoryListPrefix));
 		Patch(harmony, "inventory list entries", AccessTools.Method(inventories, "AddEntity"), prefix: nameof(InventoryEntryPrefix));
+		Patch(harmony, "character possession", AccessTools.Method(typeof(Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent), nameof(Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent.CanBeControlledBy)), postfix: nameof(CanBeControlledPostfix));
 		Patch(harmony, "mission ownership", AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.Missions.Triggers.Actions.SetEntityOwnershipActionComponent), "Activate"), prefix: nameof(MissionOwnerPrefix));
 		InstallRequests(harmony);
 	}
@@ -219,6 +220,8 @@ internal static partial class ServerAccess
 				_ => null,
 			};
 			if (named != null && IsForeignCharacter(named, caller)) return "another player's character";
+			// The terminal's stories (consumables...) act as the interactor the player's game names.
+			if (field.GetValue(story) is Keen.Game2.Simulation.StreamedUI.Terminal.InteractionInfo { InteractorEntity.Value: { } interactor } && IsForeignCharacter(interactor, caller)) return "another player's character";
 		}
 		return null;
 	}
@@ -266,7 +269,7 @@ internal static partial class ServerAccess
 		var fields = AccessTools.GetDeclaredFields(type).Where(f => !f.IsStatic && (f.Name == "<>4__this" || !f.Name.StartsWith('<'))).ToArray();
 		var initiator = type.DeclaringType == typeof(OwnershipSessionComponent) ? fields.FirstOrDefault(f => f.Name == "initiator" && f.FieldType == typeof(IdentityId)) : null;
 		return new StoryFields(initiator, fields.Where(f => typeof(Entity).IsAssignableFrom(f.FieldType) || typeof(Component).IsAssignableFrom(f.FieldType)
-			|| (f.FieldType.IsGenericType && f.FieldType.GetGenericArguments()[0] == typeof(Entity))).ToArray());
+			|| (f.FieldType.IsGenericType && f.FieldType.GetGenericArguments()[0] == typeof(Entity)) || f.FieldType == typeof(Keen.Game2.Simulation.StreamedUI.Terminal.InteractionInfo)).ToArray());
 	}
 
 	private static string StoryName(Type type) => type.Name.StartsWith('<') && type.Name.IndexOf('>') is > 1 and var end ? type.Name[1..end] : type.Name;
@@ -305,6 +308,14 @@ internal static partial class ServerAccess
 	/// <summary>Another human player's living character. Bodies stay lootable and NPCs stay usable.</summary>
 	internal static bool IsForeignCharacter(Entity entity, long identity)
 		=> entity.TryGet<CharacterLifeComponent>() is { IsAlive: true } && TeamPermissions.OwnerOf(entity) is long owner && owner != 0 && owner != identity && PlayerIdentities.IsHuman(owner);
+
+	// Spectator F6 possesses the next living character with no controller on this machine, and another player's
+	// character never has one here. Possession is local in SE2 4.0, so the check is on the player's side.
+	private static readonly bool PossessionOff = Off("possession");
+	private static void CanBeControlledPostfix(Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent __instance, ref bool __result)
+	{
+		if (__result && !PossessionOff && OwnMotion.LocalIdentity(MpPlugin.App?.ClientSession) is long me and not 0 && IsForeignCharacter(__instance.Entity, me)) __result = false;
+	}
 
 	// The players' toolbar requests: pressing a tile, and clearing one from the toolbar or the control panel.
 	private static System.Collections.Generic.IEnumerable<Type> ToolbarStories()

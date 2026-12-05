@@ -56,8 +56,37 @@ internal static class CustomRulesEngine
 			foreach (var definition in Originals.Keys.OfType<Definition>().ToList()) CustomRulesLoadTime.Recompute(definition);
 			Originals.Clear();
 			Members.Clear();
+			RefreshRecipes();
 			return count;
 		}
+	}
+
+	private static bool _recipesScaled;
+
+	/// <summary>
+	/// SE2 4.0 never reads CubeBlockRecipeEfficiencyDefinition.Coefficient: a block's material cost is worked out once at
+	/// load from its mass (CubeBlockDefinition.ComputeRecipeAmounts, called by GeneratedBlockDataLoader). So a rule on the
+	/// coefficient changed nothing. This reruns the game's own calculation with the mass scaled by new/original coefficient
+	/// (amounts are linear in mass, and the game keeps its rounding and its minimum of 1 per item); vanilla values give
+	/// a ratio of 1, so untouched worlds keep the game's costs. Called with the Gate held.
+	/// </summary>
+	private static void RefreshRecipes()
+	{
+		bool scaled = Originals.Keys.Any(k => k is Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockRecipeEfficiencyDefinition);
+		if (!scaled && !_recipesScaled) return;
+		int changed = 0;
+		foreach (var block in Singleton<DefinitionManager>.Instance.GetDefinitionsOfTypeAndDescendants<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockDefinition>())
+		{
+			if (block.Recipe?.CriticalItems == null) continue;
+			double ratio = 1;
+			var efficiency = block.RecipeEfficiency;
+			if (efficiency != null && Originals.TryGetValue(efficiency, out var values) && values.TryGetValue("Coefficient", out var original) && original is float before && before > 0)
+				ratio = efficiency.Coefficient / before;
+			try { block.ComputeRecipeAmounts((float)(block.Mass * ratio)); if (ratio != 1) changed++; }
+			catch (Exception ex) { GameLog.Instance.WarnOnce("recipe-refresh-" + block.Guid, $"custom rules: could not rework the recipe of {block.DebugName}: {ex.GetBaseException().Message}"); }
+		}
+		if (scaled || changed > 0) GameLog.Instance.Info($"custom rules: block material costs reworked from recipe efficiency ({changed} blocks scaled)");
+		_recipesScaled = scaled;
 	}
 
 	public static bool Active { get { lock (Gate) return Originals.Count > 0; } }
@@ -182,6 +211,7 @@ internal static class CustomRulesEngine
 					if (changed && CustomRulesLoadTime.Recompute(definition) is { } partly) outcome.Notes.Add(scope + partly);
 				}
 			}
+			RefreshRecipes();
 		}
 		return outcome;
 	}
@@ -227,6 +257,8 @@ internal static class CustomRulesEngine
 					continue;
 				}
 				if (!TryMember(definition, rule.Path, out var member, out string error)) { problems.Add(error); continue; }
+				// The host checked this, but a modified one may not have: asset and code references crash or worse.
+				if (RuleSafety.Locked(false, rule.Path, member.Type.FullName) is { } locked) { problems.Add($"{definition.DebugName}.{rule.Path}: {locked}."); continue; }
 				try
 				{
 					if (Write(definition, rule.Path, member, rule.Json) is { } failed) problems.Add(definition.DebugName + ": " + failed);
@@ -235,6 +267,7 @@ internal static class CustomRulesEngine
 				catch (Exception ex) when (ex is not OutOfMemoryException) { problems.Add($"{definition.DebugName}.{rule.Path}: {ex.GetBaseException().Message}"); }
 			}
 			foreach (var definition in touched) CustomRulesLoadTime.Recompute(definition);
+			RefreshRecipes();
 		}
 		return problems;
 	}

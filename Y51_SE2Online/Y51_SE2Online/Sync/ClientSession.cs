@@ -265,6 +265,8 @@ public sealed class ClientSession
 		if (!_detached)
 		{
 			_detached = true;
+			SealPrompt?.TrySetResult(false);
+			SealPrompt = null;
 			_t.PeerConnected -= OnConnected;
 			_t.PeerDisconnected -= OnDisconnected;
 			_t.MessageReceived -= OnMessage;
@@ -341,6 +343,22 @@ public sealed class ClientSession
 		{
 			progress.SetHost(stats.RemoteName);
 		}
+		if (_t.TryGetStats(peer, out PeerStats seal) && (seal.RemoteDedicated || _o.ByAddress) && !seal.RemoteOfficial)
+		{
+			_log.Warn($"sync(client): {peer} did not prove it runs a yellow51 release build; asking the player before joining");
+			var answer = new System.Threading.Tasks.TaskCompletionSource<bool>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+			SealPrompt = answer;
+			answer.Task.ContinueWith(t => { if (t.Result && !_detached) AskToJoin(peer); });
+			return;
+		}
+		AskToJoin(peer);
+	}
+
+	/// <summary>Open while the player decides whether to join a server whose build yellow51 did not sign (JoinStatusUi shows it).</summary>
+	public static volatile System.Threading.Tasks.TaskCompletionSource<bool>? SealPrompt;
+
+	private void AskToJoin(PeerId peer)
+	{
 		_o.Progress?.Set(JoinStage.Connecting, _clock(), "Connected, asking to join...");
 		_docs.Clear();
 		var request = new JoinRequest

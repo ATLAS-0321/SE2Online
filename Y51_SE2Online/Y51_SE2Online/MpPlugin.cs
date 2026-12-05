@@ -360,6 +360,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		ClientWorld.Current?.MainTick(app);
 		ClientWorld.ReturnOrphanJoin(app);
 		HostWorld.Current?.MainTick(app);
+		DiscordPresence.Tick();
 		Y51_SE2Online.Engine.Y51Replication.Watchdog();
 		ServerProfiler.Lap(ServerSection.Online, started);
 #if !PULSAR
@@ -413,6 +414,10 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	}
 
 	private bool _autoJoined;
+	private static string _queuedJoin;
+
+	/// <summary>Joins a server once the main menu is up, like a launch option; Discord joins arrive before it is.</summary>
+	internal static void QueueJoin(string address) => _queuedJoin = address;
 
 	// -y51online:autojoin:<address[:port]> joins that server once the main menu is up (desktop shortcuts, tests).
 	private bool AutoJoinPending => !_autoJoined && LaunchArgs.Any(a => a.StartsWith(MpOptions.Prefix + "autojoin:", StringComparison.OrdinalIgnoreCase));
@@ -423,8 +428,15 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		// Rig: -y51online:selftest-rejoin joins again after the self-test left, in the same game run.
 		if (_autoJoined && KeenNetcode.SelfTest.TakeRejoin()) _autoJoined = false;
 #endif
-		if (_autoJoined || Controller == null || Controller.Busy || !_steamReady || app.Client != null || app.Server != null || app._isTransitioning.IsSet) return;
-		string arg = LaunchArgs.FirstOrDefault(a => a.StartsWith(MpOptions.Prefix + "autojoin:", StringComparison.OrdinalIgnoreCase));
+		if (Controller == null || Controller.Busy || !_steamReady || app.Client != null || app.Server != null || app._isTransitioning.IsSet) return;
+		if (System.Threading.Interlocked.Exchange(ref _queuedJoin, null) is { } queued)
+		{
+			_log.Info("session: joining " + queued + " (Discord)");
+			Controller.Request(PlayerJoinOptions(queued), MpClock.NowMs());
+			return;
+		}
+		if (_autoJoined) return;
+		string arg = DiscordJoins.AutojoinArg(LaunchArgs);
 		_autoJoined = true;
 		// Steam started the game from a friend's "Join Game" (their connect line is the launch options).
 		if (arg == null && Y51_SE2Online.Steam.SteamJoins.LaunchJoin(LaunchArgs) is { } launch)
@@ -434,7 +446,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 			return;
 		}
 		if (arg == null) return;
-		string address = arg.Substring((MpOptions.Prefix + "autojoin:").Length);
+		string address = arg;
 		_log.Info("session: joining " + address + " (launch option)");
 		if (address.StartsWith("local", StringComparison.OrdinalIgnoreCase))
 		{
@@ -659,6 +671,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 			NetSession.Current?.Stop("plugin disposed");
 			Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled = LaunchArgs.Contains("-enableMultiplayer");
 			MpMenu.Dispose();
+			DiscordPresence.Stop();
 			_modeHarmony.UnpatchAll(_modeHarmony.Id);
 			_harmony.UnpatchAll(_harmony.Id);
 			AssertHandler.Uninstall();

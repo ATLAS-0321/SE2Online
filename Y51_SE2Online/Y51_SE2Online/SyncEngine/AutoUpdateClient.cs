@@ -27,7 +27,7 @@ internal static class AutoUpdateClient
 #if PULSAR
     public static bool Eligible => false;
 #else
-    public static bool Eligible => MpMenu.Settings.AutoUpdate && MpPlugin.PulsarDataDir == null && !PluginPaths.InMemory && !Dedicated.DedicatedRuntime.Requested && !TestLaunch;
+    public static bool Eligible => MpMenu.Settings.AutoUpdate && MpPlugin.PulsarDataDir == null && !PluginPaths.Se2pl && !PluginPaths.InMemory && !Dedicated.DedicatedRuntime.Requested && !TestLaunch;
 
     // A game started by a test rig (self-tests, scripted host or join) keeps the build it was given: an update would swap
     // the DLL under test for the release.
@@ -67,7 +67,7 @@ internal static class AutoUpdateClient
 
     // Only the plugin itself and its Content; docs, the Pulsar copy and the server scripts stay as the player left them.
     private static bool ClientFile(string path)
-        => path is "Y51_SE2Online.dll" or "0Harmony.dll" or "Y51_SE2Online.pdb" or "Y51_SE2Online.deps.json"
+        => path is "Y51_SE2Online.dll" or "0Harmony.dll" or "Y51_SE2Online.pdb" or "Y51_SE2Online.deps.json" or "discord_partner_sdk.dll"
            || (path.StartsWith("Content/", StringComparison.Ordinal) && !path.EndsWith(".old", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Downloads, verifies and installs <paramref name="package"/>; false means the player should update by hand.</summary>

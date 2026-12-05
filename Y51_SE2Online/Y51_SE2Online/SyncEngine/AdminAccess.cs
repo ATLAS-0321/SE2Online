@@ -126,6 +126,9 @@ internal static class AdminAccess
         }
         if (_pendingNotice == null || shared == null || MpPlugin.App?.Client != null || MpPlugin.App?._isTransitioning.IsSet == true) return;
         var (code, text, hostVersion) = _pendingNotice.Value;
+        // A modified server picks this text and version: keep it short and plain, and the version a real version.
+        if (code != JoinRejectCode.Removed) text = JoinProgress.Sanitize(text, 600);
+        if (!Version.TryParse(hostVersion.Split('-', '+')[0], out _)) hostVersion = "";
         _pendingNotice = null;
         // Servers before 0.13.2 refuse other builds with the generic code.
         if (code == JoinRejectCode.Version || (code == JoinRejectCode.Generic && hostVersion.Length > 0 && hostVersion != MpPlugin.Version)) UpdatePrompt.VersionRefused(shared, hostVersion, text);
@@ -153,7 +156,7 @@ internal static class AdminAccess
         if (options?.Join != true) return;
         shared.ShowDialog(new TextInputDialogViewModel(new TwoOptionsDialogDefinition
         {
-            Title = OnlineUi.Raw("Server password"), Content = OnlineUi.Raw(why + "\nEnter the password to join."),
+            Title = OnlineUi.Raw("Server password"), Content = OnlineUi.Raw("The server says: \"" + JoinProgress.Sanitize(why, 120).Replace('\n', ' ') +"\"\nEnter this server's join password. Never type your Steam password here."),
             ConfirmOption = OnlineUi.Raw("Join"), CancelOption = OnlineUi.Raw("Cancel")
         }, "", focusText: true)
         {

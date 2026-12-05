@@ -60,12 +60,12 @@ internal static class UpdatePrompt
         string available = _available;
         if (available == null || shared == null || !atMainMenu) return;
         _available = null;
-        if (PluginPaths.PulsarHub)
+        if (PluginPaths.PulsarHub || PluginPaths.Se2pl)
         {
             shared.ShowDialog(new TwoOptionsDialogViewModel(new TwoOptionsDialogDefinition
             {
                 Title = OnlineUi.Raw("Update available"),
-                Content = OnlineUi.Raw($"Space Engineers 2 Online {available} is available. You have {MpPlugin.Version}.\n\nServers only admit players on their exact version. " + PulsarUpdateHint),
+                Content = OnlineUi.Raw($"Space Engineers 2 Online {available} is available. You have {MpPlugin.Version}.\n\nServers only admit players on their exact version. " + ManagerUpdateHint),
                 ConfirmOption = OnlineUi.Raw("OK"),
                 CancelOption = OnlineUi.Raw("Skip this version")
             }) { CancelAction = () => MpMenu.RememberSkippedUpdate(available) });
@@ -89,8 +89,8 @@ internal static class UpdatePrompt
     public static void VersionRefused(SharedUIComponent shared, string hostVersion, string serverText)
     {
         string text = string.IsNullOrEmpty(hostVersion) ? serverText : VersionMismatch.Explain(hostVersion, MpPlugin.Version);
-        if (VersionMismatch.IsNewer(hostVersion, MpPlugin.Version) && PluginPaths.PulsarHub)
-            text += "\n\n" + PulsarUpdateHint;
+        if (VersionMismatch.IsNewer(hostVersion, MpPlugin.Version) && (PluginPaths.PulsarHub || PluginPaths.Se2pl))
+            text += "\n\n" + ManagerUpdateHint;
         else if (VersionMismatch.IsNewer(hostVersion, MpPlugin.Version))
         {
             shared.ShowDialog(new TwoOptionsDialogViewModel(new TwoOptionsDialogDefinition
@@ -107,6 +107,10 @@ internal static class UpdatePrompt
     }
 
     // Hub releases go live only after the hub merges the new commit, which can lag the website.
+    private static string ManagerUpdateHint => PluginPaths.Se2pl ? Se2plUpdateHint : PulsarUpdateHint;
+
+    private const string Se2plUpdateHint = "SE2 Plugin Loader manages this plugin, so update it there, or turn on automatic plugin updates in the loader.";
+
     private const string PulsarUpdateHint = "Pulsar installs plugin updates when the game starts, so restart the game to update. If the version stays the same, the update is still waiting for approval on Pulsar's plugin hub.";
 
     // Downloads need a Steam sign-in on the site, so the browser does the update.

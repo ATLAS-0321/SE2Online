@@ -67,6 +67,14 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     public double NametagRange { get; set; } = 200;
     public bool SpawnNearHost { get; set; }
     public bool AutoReconnect { get; set; } = true;
+    /// <summary>Rich Presence and Link Discord through the Discord Social SDK, once signed in to the Community.</summary>
+    public bool DiscordPresence { get; set; } = true;
+    /// <summary>Discord lobbies, DMs and lobby voice. Off by default: Discord caps them at 100 requests per 2 hours per app until it grants Comms Access.</summary>
+    public bool DiscordBeta { get; set; }
+    /// <summary>Admins: link the LFG lobby they are in to #se2-online-lfg on the SE2 Online Discord, so its chat mirrors there.</summary>
+    public bool DiscordLinkLobbies { get; set; }
+    /// <summary>Krisp noise suppression in Discord voice (Windows; downloads about 35 MB once).</summary>
+    public bool DiscordNoiseCancellation { get; set; }
     /// <summary>Joining: pace local character inputs to a slow server (&lt; 58 ticks/s) to reduce input queue lag and pullback; opt-in.</summary>
     public bool SlowServerPacing { get; set; }
     /// <summary>Runs Havok physics across multiple CPU cores when VRage.Physics.Native.dll matches the verified layout; applies when a world loads.</summary>
@@ -96,6 +104,12 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
         }
     }
     public string SkippedUpdate { get; set; } = "";
+    /// <summary>The last listed dedicated server joined (its directory favorite key), for "Recommend this server" and reviews.</summary>
+    public string LastServerKey { get; set; } = "";
+    public string LastServerName { get; set; } = "";
+    public string LastServerAddress { get; set; } = "";
+    public const int MaxJoinedServers = 200;
+    public List<string> JoinedServers { get; set; } = new();
     /// <summary>Joining: the most Workshop mod data, in GiB, this game downloads for one server; a server needing more is refused.</summary>
     public int MaxModDownloadGiB { get; set; } = ModDownloads.DefaultMaxGiB;
     /// <summary>Players can damage each other and turrets/sensors treat players outside your faction as enemies.</summary>

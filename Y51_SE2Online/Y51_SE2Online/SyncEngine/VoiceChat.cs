@@ -99,7 +99,7 @@ internal static class VoiceChat
 
 	private static double Radius => AdminAccess.Hosting ? AdminAccess.Host.VoiceRadiusMeters : AdminAccess.Client?.Admin.VoiceRadius ?? 50;
 
-	private static bool PushToTalkHeld(string binding) =>
+	internal static bool PushToTalkHeld(string binding) =>
 		KeyBinding.TryParse(binding, out var key) && GameKeys.IsDown(key.Vk) && GameKeys.OwnWindowInFront();
 
 	private static IEnumerable<(ushort ClientId, string Name)> Players() =>
