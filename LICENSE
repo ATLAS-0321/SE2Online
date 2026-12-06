@@ -8,18 +8,39 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 
 The software, its source code, and any derivative works or modifications created from it must be distributed entirely free of charge. Charging fees, selling copies, or commercializing this software or its modifications in any manner is strictly prohibited. Any distributed or sublicensed versions must retain this exact restriction, ensuring the software remains open and free for everyone.
 
-2. Proprietary Rights Notice
+2. Pulsar Exclusion
+
+Notwithstanding any other provision of this License Agreement, no right or permission of any kind is granted to Pulsar. Under no circumstances may Pulsar use, copy, modify, adapt, translate, fork, mirror, host, rehost, package, bundle, integrate, distribute, redistribute, publish, sublicense, sell, decompile, disassemble, reverse engineer, patch, or create derivative works of the SE2 Online plugin, its source code, its binaries, its documentation, or any portion of them, by any means, without the express, prior, written approval of both yellow51 and Vyrex Interactive LLC. Any such approval is valid only if it is in writing, signed by yellow51 and by an authorized representative of Vyrex Interactive LLC, and names the specific use it permits; it may be withdrawn at any time. No approval may be implied from silence, prior conduct, past distribution, or the public availability of the source code.
+
+Only yellow51 may authorize builds of SE2 Online for Pulsar. There are two exceptions to this section, and no others:
+
+(i) Builds from yellow51's own pull requests. Pulsar may compile SE2 Online from its source code only when yellow51 personally submitted the pull request or registration that names the build, from yellow51's own GitHub account (yellow5111), and only from the official repository (github.com/yellow5111/SE2Online) at the exact commit named in that pull request, without any modification, solely so that its users can load that build. A pull request, registration, update or version bump submitted by anyone else, including Pulsar, does not qualify, even if it names an official commit.
+
+(ii) Official builds. Pulsar may obtain, load and run a compiled build of SE2 Online that yellow51 or Vyrex Interactive LLC built and published themselves through an official channel, exactly as published.
+
+Builds made under (i) or (ii) may be passed on to Pulsar's users only exactly as built or published, and only together with this License Agreement. Under no circumstances may Pulsar otherwise copy, host, mirror, cache for redistribution, distribute, redistribute, publish, modify, repackage, re-sign or rename SE2 Online, its source code or any build of it.
+
+For this section, "Pulsar" means each of the following, together and separately:
+
+(a) the Pulsar plugin loader for Space Engineers and Space Engineers 2, in every version, and every fork, mirror, clone, rename, successor or derivative of it;
+(b) the following projects and repositories and their forks: SpaceGT/Pulsar, StarCpt/Pulsar-Installer, StarCpt/PluginHub-SE2 and StarCpt/PluginHub, and any registry, hub, installer, website, service, server or automated build system that is part of, operated for, or used by Pulsar;
+(c) the owners, maintainers, administrators, developers and contributors of any of the above, including without limitation the GitHub accounts SpaceGT, StarCpt, austinvaness, viktor-ferenczi, WesternSpace, Allen-Wrench, ari-steas and wilki24, and the persons who control those accounts; and
+(d) any associate of anyone in (a) to (c): any person or organization that is affiliated with, partnered with, sponsored by, employed or engaged by, controlled by, under common control with, or acting on behalf of, at the direction of, or in concert with any of them, and their successors and assigns.
+
+This section does not restrict an individual end user from loading an unmodified copy of SE2 Online, obtained from its official sources, on their own computer for their own use.
+
+3. Proprietary Rights Notice
 
 The Dedicated Server runtime binaries used by, distributed with, or referenced by SE2 Online are the exclusive property of Keen Software House s.r.o. This agreement does not grant you any ownership, copyright, or intellectual property rights over the Space Engineers 2 base game, server software, or associated Keen Software House assets.
 
-3. Attribution & Courtesy
+4. Attribution & Courtesy
 
 The SE2 Online plugin and its source code are provided courtesy of yellow51 and Vyrex Interactive LLC, a company based in El Paso County, Colorado, United States of America. While explicit permission is not required to alter or redistribute the work, the original copyright notice and this permission notice must be included in all copies or substantial portions of the software.
 
-4. Governing Law & Jurisdiction
+5. Governing Law & Jurisdiction
 
 This License Agreement and any disputes arising out of or related to it shall be governed by and construed in accordance with the laws of the State of Colorado, United States of America, without regard to its conflict of law principles. Any legal action or proceeding relating to this license shall be brought exclusively in the state or federal courts located in El Paso County, Colorado.
 
-5. Disclaimer of Warranty
+6. Disclaimer of Warranty
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
