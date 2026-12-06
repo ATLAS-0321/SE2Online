@@ -116,7 +116,7 @@ internal static class PlayerGridGuard
 			if (tracked.Count == 0) return;
 			drop.Clear();
 			foreach (var e in tracked) if (e != null && e.Scene != null && e.TryGet<CubeGridComponent>() != null && IsPlayerGroup(e)) drop.Add(e);
-			foreach (var e in drop) { tracked.Remove(e); e.Data.TryRemove<Keen.VRage.Core.Game.GameSystems.ProceduralGeneration.ProcedurallyGeneratedTag>(); EnqueuePending(e); }
+			foreach (var e in drop) { SectorTriggerGuard.TagBeforeUnmanaging(e); tracked.Remove(e); e.Data.TryRemove<Keen.VRage.Core.Game.GameSystems.ProceduralGeneration.ProcedurallyGeneratedTag>(); EnqueuePending(e); }
 		}
 		if (session.SessionComponents.TryGet<Keen.Game2.Simulation.GameSystems.Encounters.SpaceEncounters.SpaceContractsManagerSessionComponent>() is { } space)
 			foreach (var contract in space.Contracts.Values) Scan(contract.Entities);
@@ -141,6 +141,7 @@ internal static class PlayerGridGuard
 				var e = list[i];
 				if (e == null || e.TryGet<CubeGridComponent>() == null || !IsPlayerGroup(e)) continue;
 				list.RemoveAt(i);
+				SectorTriggerGuard.TagBeforeUnmanaging(e);
 				areas?.TryUnmanage(e);
 				EnqueuePending(e);
 			}
@@ -448,6 +449,7 @@ internal static class PlayerGridGuard
 		IGridPinning? pinning = session.SessionComponents.TryGet<GridPCUTrashRemovalSessionComponent>();
 		foreach (var g in targets)
 		{
+			SectorTriggerGuard.TagBeforeUnmanaging(g);
 			if (areas != null && g.Data.Has<Keen.VRage.Core.Game.GameSystems.ManagedWorldAreas.ManagedByWorldAreaTag>() && areas.TryUnmanage(g)) FreshGrids.Add(g);
 			if (g.Data.TryRemove<Keen.VRage.Core.Game.GameSystems.ProceduralGeneration.ProcedurallyGeneratedTag>()) FreshGrids.Add(g);
 			if (pinning != null && !Pins.ContainsKey(g)) Pins[g] = pinning.Pin(g.Get<CubeGridComponent>());
