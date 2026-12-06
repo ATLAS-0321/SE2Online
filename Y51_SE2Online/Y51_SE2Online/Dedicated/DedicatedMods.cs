@@ -69,7 +69,9 @@ internal static class DedicatedMods
 		ulong id = project.ModId is { } mod ? UGCHelper.ULongFromGuid(mod.Id) : 0UL;
 		if (!Folders.TryGetValue(id, out string folder))
 			throw new InvalidOperationException($"Workshop mod {id} ({project}) was not downloaded at startup; add it to Mods in the server config.");
-		VRageProject loaded = LocalProjectLocator.GetProject(new FileInfo(ProjectFile(folder)));
+		string file = ProjectFile(folder)
+			?? throw new InvalidOperationException($"Workshop mod {id} ({project}) has no .vrgproj file in '{folder}'.");
+		VRageProject loaded = OpenProject(folder, file);
 		loaded.Data.ProjectID = project;
 		__result = new Keen.VRage.Library.Threading.Task<VRageProject>(loaded);
 		return false;
@@ -178,8 +180,48 @@ internal static class DedicatedMods
 	private static VRageProject LoadProject(string folder)
 	{
 		string file = ProjectFile(folder);
-		VRageProject project = file == null ? null : LocalProjectLocator.GetProject(new FileInfo(file));
+		VRageProject project = file == null ? null : OpenProject(folder, file);
 		return project == null || project.Exception != null || project.Data.Type != ProjectType.Mod ? null : project;
+	}
+
+	/// <summary>
+	/// Opens a Workshop project without letting LocalProjectLocator.GetProject(FileInfo) call Directory.CreateDirectory("Content")
+	/// directly on the OS filesystem. Steam Workshop downloads SE2 mods with lowercase "content/" on Linux, so creating an
+	/// empty "Content/" beside "content/" shadows the real folder on case-sensitive filesystems and causes the mod to load zero
+	/// definitions ("Can't locate definitionsets.vrb").
+	/// </summary>
+	private static VRageProject OpenProject(string folder, string file)
+	{
+		EnsureContentDirectory(folder);
+		return LocalProjectLocator.GetProject(FolderSystem(folder), Path.GetFileName(file));
+	}
+
+	private static void EnsureContentDirectory(string folder)
+	{
+		string exact = Path.Combine(folder, "Content");
+		if (!OperatingSystem.IsWindows())
+		{
+			string variant = FindDirectoryIgnoreCase(folder, "Content", excludeExact: "Content");
+			if (variant != null)
+			{
+				// Self-heal servers that already created an empty shadowing "Content/" beside "content/" on an earlier run.
+				if (Directory.Exists(exact) && new DirectoryInfo(exact).LinkTarget == null && !Directory.EnumerateFileSystemEntries(exact).Any())
+				{
+					try
+					{
+						Directory.Delete(exact);
+						GameLog.Instance.Info($"dedicated: removed empty shadowing directory '{exact}' so '{variant}' loads cleanly");
+					}
+					catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+					{
+						GameLog.Instance.Warn($"dedicated: could not remove empty shadowing directory '{exact}': {ex.Message}");
+					}
+				}
+				return;
+			}
+		}
+		// LocalFileReader("Content", ...) requires some Content/content folder to exist even for world-only mods.
+		if (!Directory.Exists(exact)) Directory.CreateDirectory(exact);
 	}
 
 	/// <summary>
@@ -222,9 +264,9 @@ internal static class DedicatedMods
 			GameLog.Instance.Info($"dedicated: starting from world '{world}' of Workshop mod {mod.Describe()}");
 			return container;
 		}
-		if (!File.Exists(Path.Combine(folder, "savegame")) && !File.Exists(Path.Combine(folder, "savegame.vrb")))
+		if (!HasFileIgnoreCase(folder, "savegame") && !HasFileIgnoreCase(folder, "savegame.vrb"))
 		{
-			string kind = File.Exists(Path.Combine(folder, "grid.json")) || File.Exists(Path.Combine(folder, "grid.json.vrb")) ? "a blueprint"
+			string kind = HasFileIgnoreCase(folder, "grid.json") || HasFileIgnoreCase(folder, "grid.json.vrb") ? "a blueprint"
 				: ProjectFile(folder) != null ? "a project that is not a mod" : "not a world";
 			throw new InvalidOperationException($"StartWorkshop: Workshop item {id} is {kind}. Use a Workshop world, or a mod that ships worlds in a Worlds folder.");
 		}
@@ -235,8 +277,8 @@ internal static class DedicatedMods
 		{
 			// The game writes this from the item's Steam metadata when it mounts a Workshop world; an anonymous server has no such query.
 			string info = Path.Combine(folder, ".container-info");
-			if (!File.Exists(info)) File.WriteAllText(info, ContainerInfoJson(config.WorldName, DateTime.UtcNow.Ticks));
-			if (!(await AppDataStorageManager.Instance.TryMountContainerAsync<WorldSessionSaveGameMetaData>(FolderReader(folder), save)).HasValue)
+			if (!HasFileIgnoreCase(folder, ".container-info")) File.WriteAllText(info, ContainerInfoJson(config.WorldName, DateTime.UtcNow.Ticks));
+			if (!(await AppDataStorageManager.Instance.TryMountContainerAsync<WorldSessionSaveGameMetaData>(FolderSystem(folder), save)).HasValue)
 				throw new InvalidOperationException($"StartWorkshop: the game could not open Workshop world {id} in {folder}.");
 		}
 		GameLog.Instance.Info($"dedicated: starting from Workshop world {id}");
@@ -260,9 +302,9 @@ internal static class DedicatedMods
 	/// <summary>World folders a mod ships: Worlds\&lt;name&gt; with a .container-info, as in GameData\Vanilla\Worlds.</summary>
 	internal static string[] ModWorlds(string folder)
 	{
-		string worlds = Path.Combine(folder, "Worlds");
-		return Directory.Exists(worlds)
-			? Directory.GetDirectories(worlds).Where(d => File.Exists(Path.Combine(d, ".container-info"))).Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase).ToArray()
+		string worlds = FindDirectoryIgnoreCase(folder, "Worlds");
+		return worlds != null
+			? Directory.GetDirectories(worlds).Where(d => HasFileIgnoreCase(d, ".container-info")).Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase).ToArray()
 			: Array.Empty<string>();
 	}
 
@@ -283,11 +325,32 @@ internal static class DedicatedMods
 	}, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
 
 	// SE2's absolute-path file system is internal; LocalProjectLocator roots project readers on it the same way.
-	private static IFileReader FolderReader(string folder)
+	private static IFileSystem FolderSystem(string folder)
 	{
 		Type native = AccessTools.TypeByName("Keen.VRage.Library.Filesystem.NativeFileSystem") ?? throw new MissingMemberException("NativeFileSystem");
 		var root = (IFileSystem)AccessTools.Property(typeof(Keen.VRage.Library.Utils.Singleton<>).MakeGenericType(native), "Instance").GetValue(null);
 		return new LocalFileSystem(folder, root);
+	}
+
+	private static string FindDirectoryIgnoreCase(string parent, string name, string excludeExact = null)
+	{
+		if (!Directory.Exists(parent)) return null;
+		foreach (string dir in Directory.EnumerateDirectories(parent))
+		{
+			string leaf = Path.GetFileName(dir);
+			if (excludeExact != null && string.Equals(leaf, excludeExact, StringComparison.Ordinal)) continue;
+			if (string.Equals(leaf, name, StringComparison.OrdinalIgnoreCase)) return dir;
+		}
+		return null;
+	}
+
+	private static bool HasFileIgnoreCase(string parent, string name)
+	{
+		if (File.Exists(Path.Combine(parent, name))) return true;
+		if (OperatingSystem.IsWindows() || !Directory.Exists(parent)) return false;
+		foreach (string f in Directory.EnumerateFiles(parent))
+			if (string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase)) return true;
+		return false;
 	}
 
 	private static string Fetch(PublishedFileId_t id, long deadline)
@@ -341,7 +404,8 @@ internal static class DedicatedMods
 			&& (state & (EItemState.k_EItemStateNeedsUpdate | EItemState.k_EItemStateDownloading | EItemState.k_EItemStateDownloadPending)) == 0;
 	}
 
-	private static string ProjectFile(string folder) => Directory.EnumerateFiles(folder, "*.vrgproj").FirstOrDefault();
+	private static string ProjectFile(string folder)
+		=> Directory.EnumerateFiles(folder).FirstOrDefault(f => f.EndsWith(".vrgproj", StringComparison.OrdinalIgnoreCase));
 
 	// Info, not a warning: a missing Workshop item is a configuration matter, not a crash to report.
 	private static void Problem(string text)
