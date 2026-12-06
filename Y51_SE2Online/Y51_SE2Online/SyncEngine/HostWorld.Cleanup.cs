@@ -125,6 +125,7 @@ internal sealed partial class HostWorld
         try
         {
             PlayerGridGuard.Sweep(session);
+            SectorTriggerGuard.Tick(session, this);
             var s = CleanupConfig;
             if (now - _statusBuiltMs >= 1000)
             {
@@ -199,6 +200,90 @@ internal sealed partial class HostWorld
         if (_hostCharacterServer is { } host && !EngineCodec.IsDead(host) && !Y51_SE2Online.Dedicated.DedicatedRuntime.Requested) list.Add(host.Data.GetWorldTransform().Position);
         foreach (var j in _joiners.Values) if (j.Character is { } c && !EngineCodec.IsDead(c)) list.Add(c.Data.GetWorldTransform().Position);
         return list;
+    }
+
+    internal int CountOnlineTriggerObservers()
+    {
+        int n = !Y51_SE2Online.Dedicated.DedicatedRuntime.Requested && (_hostIdentity != 0 || (_hostCharacterServer is { } host && !EngineCodec.IsDead(host))) ? 1 : 0;
+        foreach (var j in _joiners.Values)
+            if (IdentityOf(j.ClientId) != 0 || (j.Character is { } c && !EngineCodec.IsDead(c)) || j.ShipPending || j.ShipSettle != null) n++;
+        return n;
+    }
+
+    internal void FillTriggerObservers(Session session, HashSet<long> onlineIdentities, HashSet<Entity> onlineCharacters, HashSet<Entity> protectedGrids, List<Vector3D> observerPositions)
+    {
+        var perPlayer = session.TryGet<Keen.Game2.Simulation.GameSystems.Player.IPerPlayerData>();
+        void AddControlled(long identity, Entity ownChar)
+        {
+            if (identity == 0) return;
+            onlineIdentities.Add(identity);
+            if (perPlayer == null) return;
+            Entity controlled;
+            try
+            {
+                controlled = perPlayer.GetPerPlayerData<Keen.Game2.Simulation.GameSystems.Control.ControlPerPlayerData>(
+                    new Keen.Game2.Simulation.GameSystems.Ownership.IdentityId(identity)).LastControlledEntity;
+            }
+            catch (Exception) { return; }
+            if (controlled == null || EngineCodec.IsDead(controlled)) return;
+            protectedGrids.Add(controlled);
+            if (controlled.TryGet<CubeBlockComponent>() is { } block && block.Grid?.Entity is { } bg && !EngineCodec.IsDead(bg))
+            {
+                protectedGrids.Add(bg);
+                if (bg.Data.HasTransform()) observerPositions.Add(bg.Data.GetWorldTransform().Position);
+            }
+            else if (!ReferenceEquals(controlled, ownChar) && controlled.Data.HasTransform())
+            {
+                observerPositions.Add(controlled.Data.GetWorldTransform().Position);
+            }
+        }
+        void AddJoinerShips(Joiner j)
+        {
+            if (j == null) return;
+            if (j.ShipPending && j.ShipRoots is { } roots)
+            {
+                for (int i = 0; i < roots.Length; i++)
+                {
+                    var r = roots[i];
+                    if (r == null || EngineCodec.IsDead(r)) continue;
+                    protectedGrids.Add(r);
+                    if (r.Data.HasTransform()) observerPositions.Add(r.Data.GetWorldTransform().Position);
+                    if (r.TryGet<Keen.Game2.Simulation.GameSystems.Encounters.EncounterSpawnerComponent>() is { } spawner)
+                        foreach (var s in spawner.SpawnedEntities)
+                            if (s != null && !EngineCodec.IsDead(s)) protectedGrids.Add(s);
+                }
+            }
+            if (j.ShipSettle is { } settling)
+            {
+                for (int i = 0; i < settling.Count; i++)
+                {
+                    var g = settling[i];
+                    if (g != null && !EngineCodec.IsDead(g)) protectedGrids.Add(g);
+                }
+            }
+        }
+
+        if (!Y51_SE2Online.Dedicated.DedicatedRuntime.Requested)
+        {
+            if (_hostCharacterServer is { } host && !EngineCodec.IsDead(host))
+            {
+                onlineCharacters.Add(host);
+                if (host.Data.HasTransform()) observerPositions.Add(host.Data.GetWorldTransform().Position);
+            }
+            AddControlled(_hostIdentity, _hostCharacterServer);
+            AddJoinerShips(_localJoiner);
+        }
+
+        foreach (var j in _joiners.Values)
+        {
+            if (j.Character is { } c && !EngineCodec.IsDead(c))
+            {
+                onlineCharacters.Add(c);
+                if (c.Data.HasTransform()) observerPositions.Add(c.Data.GetWorldTransform().Position);
+            }
+            AddControlled(IdentityOf(j.ClientId), j.Character);
+            AddJoinerShips(j);
+        }
     }
 
     private static double Nearest(List<Vector3D> players, IEnumerable<Entity> entities)

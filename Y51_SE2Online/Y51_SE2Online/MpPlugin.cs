@@ -203,6 +203,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("voxel planet root pins and drill inventory fast paths", () => KeenNetcode.VoxelPerf.Install(_harmony));
 		Optional("permission checks on tools, drills, fast travel and PCU", () => PermissionHooks.Install(_harmony));
 		Optional("player grids kept from the game's own removals", () => KeenNetcode.PlayerGridGuard.Install(_harmony));
+		Optional("unmanned grids and debris excluded from sector triggers", () => KeenNetcode.SectorTriggerGuard.Install(_harmony));
 		Optional("tool reach for remote players", () => ToolReach.Install(_harmony));
 		Optional("hand drill on planet boulders for remote players", () => DrillReach.Install(_harmony));
 		Optional("streaming radius", () => Streaming.Install(_harmony));
