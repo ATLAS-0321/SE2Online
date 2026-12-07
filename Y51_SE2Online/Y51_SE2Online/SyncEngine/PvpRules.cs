@@ -108,8 +108,10 @@ internal static class PvpRules
     private static void SimulatedPrefix(object[] __args)
     {
         t_attacker = 0;
-        if (!Active || __args[2] == null) return;
-        if (_simulatedSource.GetValue(__args[2]) is Entity source) t_attacker = TeamPermissions.OwnerOf(source);
+        if (!Active) return;
+        // Found by type, not position: SE2 4.1.1.84 inserted rayLength before projectileData.
+        var data = Array.Find(__args, a => a?.GetType() == _simulatedSource.DeclaringType);
+        if (data != null && _simulatedSource.GetValue(data) is Entity source) t_attacker = TeamPermissions.OwnerOf(source);
     }
 
     private static void ExplodePrefix(Vector3D explosionCenter)
