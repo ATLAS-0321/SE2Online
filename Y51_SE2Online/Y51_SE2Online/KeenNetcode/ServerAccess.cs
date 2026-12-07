@@ -66,6 +66,7 @@ internal static partial class ServerAccess
 		Patch(harmony, "inventory lists", AccessTools.Method(inventories, "Attach", new[] { typeof(Entity), inventoryList, typeof(ReplicationEventContext) }), prefix: nameof(InventoryListPrefix));
 		Patch(harmony, "inventory list entries", AccessTools.Method(inventories, "AddEntity"), prefix: nameof(InventoryEntryPrefix));
 		Patch(harmony, "character possession", AccessTools.Method(typeof(Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent), nameof(Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent.CanBeControlledBy)), postfix: nameof(CanBeControlledPostfix));
+		Patch(harmony, "spectator return", AccessTools.Method(typeof(Keen.Game2.Client.WorldObjects.Spectators.SpectatingModesSessionComponent), "GetNextCharacter"), postfix: nameof(NextCharacterPostfix));
 		Patch(harmony, "mission ownership", AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.Missions.Triggers.Actions.SetEntityOwnershipActionComponent), "Activate"), prefix: nameof(MissionOwnerPrefix));
 		InstallRequests(harmony);
 	}
@@ -307,11 +308,40 @@ internal static partial class ServerAccess
 
 	/// <summary>Another human player's living character. Bodies stay lootable and NPCs stay usable.</summary>
 	internal static bool IsForeignCharacter(Entity entity, long identity)
-		=> entity.TryGet<CharacterLifeComponent>() is { IsAlive: true } && TeamPermissions.OwnerOf(entity) is long owner && owner != 0 && owner != identity && PlayerIdentities.IsHuman(owner);
+		=> TeamPermissions.OwnerOf(entity) is long owner && ForeignBody(entity.TryGet<CharacterLifeComponent>() is { IsAlive: true }, owner, identity, owner != 0 && PlayerIdentities.IsHuman(owner));
+
+	internal static bool ForeignBody(bool alive, long owner, long me, bool ownerHuman) => alive && owner != 0 && owner != me && ownerHuman;
+
+	/// <summary>The body this player takes back on leaving spectator: its own living one with no controller on this machine, or -1.</summary>
+	internal static int OwnFreeBody(System.Collections.Generic.IReadOnlyList<(long Owner, bool Controlled)> bodies, long me)
+	{
+		if (me == 0) return -1;
+		for (int i = 0; i < bodies.Count; i++) if (bodies[i].Owner == me && !bodies[i].Controlled) return i;
+		return -1;
+	}
 
 	// Spectator F6 possesses the next living character with no controller on this machine, and another player's
 	// character never has one here. Possession is local in SE2 4.0, so the check is on the player's side.
 	private static readonly bool PossessionOff = Off("possession");
+	// Leaving spectator (SetNextCharacterAsFocused) takes GetNextCharacter's pick, the next living character with no
+	// controller here (any other player's body), then unpossesses everything and possesses the pick. Possession of
+	// another player's body is refused above, so the player was left controlling nothing. A refused pick becomes the
+	// player's own living character, or none, so the game keeps the spectator instead of unpossessing it.
+	private static void NextCharacterPostfix(Keen.Game2.Client.GameSystems.PlayerControl.PlayerControllerComponent controller, ref Keen.Game2.Client.GameSystems.PlayerControl.IControllable? __result)
+	{
+		if (__result is not Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent pick || pick.CanBeControlledBy(controller)) return;
+		var session = Keen.VRage.Core.Game.Components.GameEntityExtensions.GetSession(pick.Entity);
+		__result = OwnLivingCharacter(session, OwnMotion.LocalIdentity(session))?.AsInterface<Keen.Game2.Client.GameSystems.PlayerControl.IControllable>();
+	}
+
+	private static Entity? OwnLivingCharacter(Keen.VRage.Core.Game.Systems.Session? session, long me)
+	{
+		var characters = new System.Collections.Generic.List<Entity>();
+		if (session == null || !Keen.Game2.Simulation.Utils.SessionExtensions.TryFillAliveCharacters(session, characters, preserveOrder: true)) return null;
+		int own = OwnFreeBody(characters.Select(c => (TeamPermissions.OwnerOf(c), c.TryGet<Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent>()?.Controller != null)).ToList(), me);
+		return own < 0 ? null : characters[own];
+	}
+
 	private static void CanBeControlledPostfix(Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent __instance, ref bool __result)
 	{
 		if (__result && !PossessionOff && OwnMotion.LocalIdentity(MpPlugin.App?.ClientSession) is long me and not 0 && IsForeignCharacter(__instance.Entity, me)) __result = false;
