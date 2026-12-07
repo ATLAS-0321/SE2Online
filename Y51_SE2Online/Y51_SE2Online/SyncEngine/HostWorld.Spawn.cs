@@ -135,6 +135,7 @@ internal sealed partial class HostWorld
 
     private void SpawnAssigned(HostSession host, Joiner j, Entity character, string how)
     {
+        KeenNetcode.SectorTriggerGuard.MarkActive(character);
         var at = character.Data.GetWorldTransform().Position;
         string where = $"at {at.X:0.0}, {at.Y:0.0}, {at.Z:0.0}";
         _log.Info($"host spawn: SPAWNED character for ClientId {j.ClientId} '{j.Name}'{(j.Local ? " (the listen host)" : "")}, owner IdentityId {TeamPermissions.OwnerOf(character)}, via {how}, {where}");
@@ -504,7 +505,12 @@ internal sealed partial class HostWorld
     /// left) deleted so nobody is left with an orphan ship.</summary>
     private void HandOver(Joiner j, long request, Entity[] roots)
     {
-        if (j.ShipPending && j.ShipRequest == request) { j.ShipRoots = roots; return; }
+        if (j.ShipPending && j.ShipRequest == request)
+        {
+            KeenNetcode.SectorTriggerGuard.MarkActive(roots);
+            j.ShipRoots = roots;
+            return;
+        }
         if (roots.Length > 0) _log.Info($"host spawn: a respawn ship for ClientId {j.ClientId} finished after its request ended; deleting its {roots.Length} entities");
         foreach (var root in roots) DeleteLater(root);
     }
