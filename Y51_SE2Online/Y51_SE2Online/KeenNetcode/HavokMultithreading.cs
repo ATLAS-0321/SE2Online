@@ -20,57 +20,57 @@ namespace Y51_SE2Online.KeenNetcode;
 /// </summary>
 internal static unsafe class HavokMultithreading
 {
-    // Verified against Space Engineers 2 build 4.0.0.3169 (VRage.Physics.Native.dll, ImageBase 0x180000000).
+    // Verified against Space Engineers 2 build 4.1.1.84 (VRage.Physics.Native.dll, ImageBase 0x180000000).
     private const int MinVerifiedImageSize = 0x980000;
 
-    private const int RvaAllocateWorldContext = 0x0AEC6A; // +8 is C6 45 98 00 -> mov byte ptr [rbp-0x68], 0 (m_simulationType)
-    private const int RvaAllocateWorldSimTypeByte = 0x0AEC75;
-    private const int RvaStepCollide = 0x0B1C70;
-    private const int RvaStepSolve = 0x0B1D00;
-    private const int RvaTaskQueueCtor = 0x144580;
-    private const int RvaWorldStepCollide = 0x2939A0;
-    private const int RvaWorldStepSolve = 0x2942E0;
+    private const int RvaAllocateWorldContext = 0x0AF88D; // +8 is C6 45 88 00 -> mov byte ptr [rbp-0x78], 0 (m_simulationType)
+    private const int RvaAllocateWorldSimTypeByte = 0x0AF898;
+    private const int RvaStepCollide = 0x0B2900;
+    private const int RvaStepSolve = 0x0B2990;
+    private const int RvaTaskQueueCtor = 0x144830;
+    private const int RvaWorldStepCollide = 0x293C50;
+    private const int RvaWorldStepSolve = 0x294590;
 
-    private const int RvaHkGlobalAllocPtr = 0x957BA0;
-    private const int RvaHkGlobalTagPtr = 0x957BB0;
+    private const int RvaHkGlobalAllocPtr = 0x957B20;
+    private const int RvaHkGlobalTagPtr = 0x957B30;
     private const int RvaTaskQueueTypeTag = 0x6C2568;
     private const int RvaDefaultTaskQueueVtable = 0x6D39E8;
     private const int RvaTaskQueueSubVtable = 0x6D3A18;
     private const int RvaMtSimulationVtable = 0x743198;
 
-    private const int RvaTaskQueueClose = 0x1458A0; // hkTaskQueue vtable slot 11 (+0x58)
-    private const int RvaTaskQueueReset = 0x146270; // hkTaskQueue vtable slot 12 (+0x60)
-    private const int RvaTaskQueueJoin = 0x145F30;  // hkTaskQueue vtable slot 14 (+0x70)
+    private const int RvaTaskQueueClose = 0x145B50; // hkTaskQueue vtable slot 11 (+0x58)
+    private const int RvaTaskQueueReset = 0x146520; // hkTaskQueue vtable slot 12 (+0x60)
+    private const int RvaTaskQueueJoin = 0x1461E0;  // hkTaskQueue vtable slot 14 (+0x70)
 
     // Custom Keen hknpModifier vtables & slot targets in VRage.Physics.Native.dll.
-    private const int RvaVtBreakHandler = 0x8080A8;
-    private const int RvaBreakSlot7 = 0x0B80C0;
-    private const int RvaBreakSlot9 = 0x0BA7B0;
-    private const int RvaBreakSlot12 = 0x0B8440;
-    private const int RvaBreakSlot13 = 0x0B8490;
+    private const int RvaVtBreakHandler = 0x808210;
+    private const int RvaBreakSlot7 = 0x0B8D80;
+    private const int RvaBreakSlot9 = 0x0BB3C0;
+    private const int RvaBreakSlot12 = 0x0B9050;
+    private const int RvaBreakSlot13 = 0x0B90A0;
 
-    private const int RvaVtContactCollector = 0x804A50;
-    private const int RvaContactSlot7 = 0x0BFA80;
-    private const int RvaContactSlot9 = 0x0BFC40;
+    private const int RvaVtContactCollector = 0x804A80;
+    private const int RvaContactSlot7 = 0x0C0770;
+    private const int RvaContactSlot9 = 0x0C0930;
 
-    private const int RvaVtCharacterModifier = 0x8081B0;
-    private const int RvaCharSlot7 = 0x0BDE00;
-    private const int RvaCharSlot12 = 0x0BE770;
-    private const int RvaCharSlot13 = 0x0BE790;
+    private const int RvaVtCharacterModifier = 0x808318;
+    private const int RvaCharSlot7 = 0x0BEAF0;
+    private const int RvaCharSlot12 = 0x0BF460;
+    private const int RvaCharSlot13 = 0x0BF480;
 
-    private const int RvaVtRestitutionModifier = 0x808380;
-    private const int RvaRestSlot12 = 0x0C1340;
-    private const int RvaRestSlot13 = 0x0C1370;
+    private const int RvaVtRestitutionModifier = 0x807FC0;
+    private const int RvaRestSlot12 = 0x39B8F0;
+    private const int RvaRestSlot13 = 0x39B8C0;
 
     // Remaining three Keen custom modifiers (verified read-only lookup + per-body/per-manifold output only; no lock needed).
-    private const int RvaVtGravityModifier = 0x808278;
-    private const int RvaGravitySlot20 = 0x0C0110;
+    private const int RvaVtGravityModifier = 0x8083E0;
+    private const int RvaGravitySlot20 = 0x0C0E00;
 
-    private const int RvaVtMassChangerModifier = 0x804B18;
-    private const int RvaMassChangerSlot8 = 0x0C0EC0;
+    private const int RvaVtMassChangerModifier = 0x804B48;
+    private const int RvaMassChangerSlot8 = 0x0C1BB0;
 
-    private const int RvaVtManifoldInertiaModifier = 0x804988;
-    private const int RvaManifoldInertiaSlot8 = 0x0C0BD0;
+    private const int RvaVtManifoldInertiaModifier = 0x8049B8;
+    private const int RvaManifoldInertiaSlot8 = 0x0C18C0;
 
     private const int WorldSimulationContextOffset = 0xBE0;
     private const int TaskQueueSubObjectOffset = 0x18;
@@ -81,14 +81,14 @@ internal static unsafe class HavokMultithreading
 
     private static readonly byte[] SigAllocateWorld =
     {
-        0x89, 0x4C, 0x24, 0x68, 0x89, 0x4C, 0x24, 0x6C,
-        0xC6, 0x45, 0x98, 0x00, 0x41, 0x8B, 0x86, 0x14
+        0x89, 0x4C, 0x24, 0x58, 0x89, 0x4C, 0x24, 0x5C,
+        0xC6, 0x45, 0x88, 0x00, 0x41, 0x8B, 0x86, 0x14
     };
 
     private static readonly byte[] SigStepCollide =
     {
         0x48, 0x89, 0x5C, 0x24, 0x18, 0x57, 0x48, 0x83,
-        0xEC, 0x40, 0x48, 0x8B, 0x05, 0xDF, 0x5D, 0x88,
+        0xEC, 0x40, 0x48, 0x8B, 0x05, 0x4F, 0x51, 0x88,
         0x00, 0x48, 0x33, 0xC4, 0x48, 0x89, 0x44, 0x24,
         0x30, 0x48, 0x8B, 0x19, 0x48, 0x63, 0x41, 0x08
     };
