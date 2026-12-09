@@ -87,14 +87,19 @@ public static partial class BuildSeal
         }
     }
 
-    public static string NewChallenge() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
+    /// <summary>Marks a challenge whose proof must be bound to both Steam identities (0.18.19+). Without the binding a
+    /// modified host could pass a player's challenge to an official host and replay its answer.</summary>
+    public const string BoundPrefix = "2.";
+
+    public static string NewChallenge() => BoundPrefix + Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
 
     /// <summary>The server's answer to a player's challenge; empty for builds without a key.</summary>
-    public static string Prove(string challenge)
+    public static string Prove(string challenge, ulong hostId, ulong playerId)
     {
         if (challenge.Length == 0) return "";
         var own = Own;
-        byte[] hash = ProofHash(challenge);
+        // Players before 0.18.19 send a bare challenge and check the unbound v1 hash.
+        byte[] hash = challenge.StartsWith(BoundPrefix, StringComparison.Ordinal) ? BoundProofHash(challenge, hostId, playerId) : ProofHash(challenge);
         if (own.Key is { } key)
         {
             try { return Convert.ToBase64String(key.SignHash(hash)); }
@@ -103,13 +108,24 @@ public static partial class BuildSeal
         return _managedPrivateD.Sign > 0 ? Convert.ToBase64String(P256Ecdsa.SignHash(_managedPrivateD, hash)) : "";
     }
 
-    public static bool Valid(string version, string challenge, string publicKey, string certificate, string signature, string releaseKey = AutoUpdate.PublicKey)
+    /// <summary>Checks a host's proof. Hosts before 0.18.19 can only answer with the unbound v1 hash, so that is accepted
+    /// for those versions alone.</summary>
+    public static bool Valid(string version, string challenge, ulong hostId, ulong playerId, string publicKey, string certificate, string signature, string releaseKey = AutoUpdate.PublicKey)
     {
-        if (challenge.Length == 0 || publicKey.Length == 0 || certificate.Length == 0 || signature.Length == 0) return false;
+        if (challenge.Length == 0) return false;
+        if (Valid(version, BoundProofHash(challenge, hostId, playerId), publicKey, certificate, signature, releaseKey)) return true;
+        // shortcut: unbound proofs from claimed pre-0.18.19 hosts can still be relayed; drop this once those servers are gone.
+        return System.Version.TryParse(version, out var v) && v < new System.Version(0, 18, 19)
+            && Valid(version, ProofHash(challenge), publicKey, certificate, signature, releaseKey);
+    }
+
+    private static bool Valid(string version, byte[] proofHash, string publicKey, string certificate, string signature, string releaseKey)
+    {
+        if (publicKey.Length == 0 || certificate.Length == 0 || signature.Length == 0) return false;
         try
         {
             if (!P256Ecdsa.VerifySpki(Convert.FromBase64String(releaseKey), CertificateHash(version, publicKey), Convert.FromBase64String(certificate))) return false;
-            return P256Ecdsa.VerifySpki(Convert.FromBase64String(publicKey), ProofHash(challenge), Convert.FromBase64String(signature));
+            return P256Ecdsa.VerifySpki(Convert.FromBase64String(publicKey), proofHash, Convert.FromBase64String(signature));
         }
         catch (Exception ex) when (ex is FormatException or CryptographicException) { return false; }
     }
@@ -117,4 +133,6 @@ public static partial class BuildSeal
     public static byte[] CertificateHash(string version, string publicKey) => SHA256.HashData(Encoding.UTF8.GetBytes("Y51_SE2Online build key v1\n" + version + "\n" + publicKey));
 
     public static byte[] ProofHash(string challenge) => SHA256.HashData(Encoding.UTF8.GetBytes("Y51_SE2Online join proof v1\n" + challenge));
+
+    public static byte[] BoundProofHash(string challenge, ulong hostId, ulong playerId) => SHA256.HashData(Encoding.UTF8.GetBytes($"Y51_SE2Online join proof v2\n{challenge}\n{hostId}\n{playerId}"));
 }
