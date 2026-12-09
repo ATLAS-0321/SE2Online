@@ -19,8 +19,8 @@ internal static class NativeLoader
 	public static Task<bool> LoadAsync() => _loading ??= Task.Run(async () =>
 	{
 #if PULSAR
-		// Hub builds load only a library whose publisher can be checked; the Linux build has no signature.
-		if (!OperatingSystem.IsWindows()) return false;
+		// Hub builds leave the Discord features out: nothing is downloaded or loaded (HubNotice explains it to the player).
+		return false;
 #endif
 		string file = DiscordLibrary.FileName;
 		string beside = PluginPaths.DllDir == null ? null : Path.Combine(PluginPaths.DllDir, file);

@@ -449,6 +449,13 @@ internal static class MpMenu
 
     public static void Report(string message) => Queue(() => Message = message);
 
+    /// <summary>An SE2 dialog with one OK button, shown on the game thread from any thread.</summary>
+    public static void Notice(string title, string text) => Queue(() =>
+    {
+        var shared = JoinStatusUi.FindShared(MpPlugin.App);
+        if (shared != null) AdminAccess.Notice(shared, title, text);
+    });
+
     /// <summary>
     /// Round trip to a listed server for the browser: measured for dedicated servers that answer Steam's server query,
     /// otherwise Steam's estimate from the host's published ping location (shown with ~). "" when neither is known.
