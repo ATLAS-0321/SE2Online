@@ -86,7 +86,7 @@ internal static class NameSync
     {
         ForEachViewer(__instance, grid, ("block+", grid, block, group), (list, gridModel) =>
         {
-            var blockModel = StreamedControlPanelSessionComponent.TryGetBlockModel(block, list);
+            var blockModel = __instance.TryGetBlockModel(block, list);
             var groupModel = StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == group);
             if (blockModel == null || groupModel == null) return;
             blockModel.GroupModel = groupModel;
@@ -99,7 +99,7 @@ internal static class NameSync
     {
         ForEachViewer(__instance, grid, ("block-", grid, block, group), (list, gridModel) =>
         {
-            var blockModel = StreamedControlPanelSessionComponent.TryGetBlockModel(block, list);
+            var blockModel = __instance.TryGetBlockModel(block, list);
             var groupModel = StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == group);
             if (blockModel == null || groupModel == null) return;
             blockModel.GroupModel = group.ParentGroup == null ? null : StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == group.ParentGroup);

@@ -20,7 +20,7 @@ namespace Y51_SE2Online.KeenNetcode;
 /// </summary>
 internal static unsafe class HavokMultithreading
 {
-    // Verified against Space Engineers 2 build 4.1.1.84 (VRage.Physics.Native.dll, ImageBase 0x180000000).
+    // Verified against Space Engineers 2 builds 4.1.1.84 and 4.1.1.90 (VRage.Physics.Native.dll, ImageBase 0x180000000).
     private const int MinVerifiedImageSize = 0x980000;
 
     private const int RvaAllocateWorldContext = 0x0AF88D; // +8 is C6 45 88 00 -> mov byte ptr [rbp-0x78], 0 (m_simulationType)
