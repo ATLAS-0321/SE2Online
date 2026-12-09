@@ -789,7 +789,11 @@ public sealed class MpTransport : ITransport, IDisposable
 			}
 			var reader = new WireReader(payload);
 			string publicKey = reader.Str(), certificate = reader.Str(), signature = reader.Str();
-			p.Stats.RemoteOfficial = BuildSeal.Valid(hello.PluginVersion, p.Challenge, p.Stats.RemoteSteamId, _o.LocalId, publicKey, certificate, signature);
+			// 0.18.19 adds the host ticket; earlier hosts end the Proof here and are judged by the legacy rule.
+			string ticket = reader.Remaining > 0 ? reader.Str() : "";
+			long.TryParse(reader.Remaining > 0 ? reader.Str() : "", out long expires);
+			p.Stats.RemoteOfficial = BuildSeal.Valid(hello.PluginVersion, p.Challenge, p.Stats.RemoteSteamId, _o.LocalId, publicKey, certificate, signature)
+				&& (BuildSeal.Legacy(hello.PluginVersion) || BuildTicket.Valid(hello.PluginVersion, publicKey, p.Stats.RemoteSteamId, ticket, expires));
 			p.AwaitProof = null;
 			MarkReady(p, hello.Role, hello.Name, hello.PluginVersion, hello.GameVersion);
 			break;
@@ -998,7 +1002,10 @@ public sealed class MpTransport : ITransport, IDisposable
 		}
 		if (challenge.Length > 0)
 		{
-			SendFrame(p, Channel.Control, FrameKind.Proof, new WireWriter(512).Str(BuildSeal.Own.PublicKey).Str(BuildSeal.Own.Certificate).Str(BuildSeal.Prove(challenge, _o.LocalId, p.Stats.RemoteSteamId)).ToArray(), reliable: true);
+			var own = BuildSeal.Own;
+			var (ticket, expires) = BuildTicket.Current(_o.LocalId);
+			SendFrame(p, Channel.Control, FrameKind.Proof, new WireWriter(768).Str(own?.PublicKey ?? "").Str(own?.Certificate ?? "").Str(BuildSeal.Prove(challenge, _o.LocalId, p.Stats.RemoteSteamId))
+				.Str(ticket).Str(expires.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray(), reliable: true);
 		}
 		if (sealTail && role == 0 && _o.Role != 0)
 		{

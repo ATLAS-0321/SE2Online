@@ -76,6 +76,7 @@ internal sealed partial class NetSession
 			link = steamLink;
 			SteamJoinStart(localId, name);
 			if (_o.Host && _o.Advertise) _directory = NewDirectory();
+			if (_o.Host) BuildTicket.Start(localId, _pluginVersion, _log);
 		}
 		else
 		{
@@ -113,6 +114,7 @@ internal sealed partial class NetSession
 		{
 			try
 			{
+				BuildTicket.Stop();
 				_directory?.StopAsync().GetAwaiter().GetResult();
 				_advertiser?.Clear(_stopReason);
 				_friends?.Dispose();

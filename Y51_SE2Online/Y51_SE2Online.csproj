@@ -39,8 +39,4 @@
     <None Update="Content\**\*" CopyToOutputDirectory="PreserveNewest" />
     <None Remove="Tools\**" />
   </ItemGroup>
-  <!-- yellow51 release builds only: New-BuildKey.ps1 writes this file outside the repo (see Core/BuildSeal.cs). -->
-  <ItemGroup Condition="'$(Y51_BUILDKEY)' != ''">
-    <Compile Include="$(Y51_BUILDKEY)" Link="Core\BuildKey.g.cs" />
-  </ItemGroup>
 </Project>
