@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using HarmonyLib;
+using Keen.Game2.Simulation.GameSystems.AI;
 using Keen.Game2.Simulation.GameSystems.Encounters;
 using Keen.Game2.Simulation.GameSystems.Encounters.SpaceEncounters;
 using Keen.Game2.Simulation.GameSystems.Ownership;
@@ -67,7 +68,7 @@ internal static class SectorTriggerGuard
 	private const double ExitRadiusSq = ExitRadiusMeters * ExitRadiusMeters;
 	private const long SweepIntervalMs = 1000;
 
-	public static long TaggedOnAdd, SuppressedGridGroups, ActivePlayerGridGroups, SweepCount, LastSweepTicks;
+	public static long TaggedOnAdd, SuppressedGridGroups, ActivePlayerGridGroups, PreservedWorldAreaCharacters, SweepCount, LastSweepTicks;
 
 	private static WeakReference<Session>? _session;
 	private static long _lastSweepMs;
@@ -79,6 +80,7 @@ internal static class SectorTriggerGuard
 	private static readonly HashSet<Entity> OnlineCharacters = new(ReferenceEqualityComparer.Instance);
 	private static readonly HashSet<Entity> ProtectedGrids = new(ReferenceEqualityComparer.Instance);
 	private static readonly List<Vector3D> ObserverPositions = new();
+	private static readonly List<BoundingSphereD> ManagedAreaTriggers = new();
 	private static readonly HashSet<Entity> SeenGrids = new(ReferenceEqualityComparer.Instance);
 	private static readonly List<Entity> GroupBuf = new();
 	private static readonly HashSet<Entity> GroupDedup = new(ReferenceEqualityComparer.Instance);
@@ -170,9 +172,11 @@ internal static class SectorTriggerGuard
 
 			if (entity.TryGet<CharacterLifeComponent>() is { } life)
 			{
-				bool keepActive = life.IsAlive
-					&& PlayerIdentities.IsHuman(TeamPermissions.OwnerOf(entity))
-					&& IsServerLiveForPlayers();
+				bool keepActive = IsLivingHumanCharacter(entity, life)
+					&& (!DedicatedRuntime.Requested
+						|| ProtectedGrids.Contains(entity)
+						|| (HostWorld.Current?.WorldReady == true && OnlineIdentities.Contains(TeamPermissions.OwnerOf(entity)))
+						|| IsInsideManagedWorldArea(__instance, entity));
 				if (!keepActive && SetIgnored(entity, true)) TaggedOnAdd++;
 				return;
 			}
@@ -198,9 +202,64 @@ internal static class SectorTriggerGuard
 		}
 	}
 
-	// True once players can actually be present: immediately on a co-op listen host, and once HostWorld is ready on a dedicated server.
-	private static bool IsServerLiveForPlayers()
-		=> !DedicatedRuntime.Requested || HostWorld.Current?.WorldReady == true;
+	private static bool IsLivingHumanCharacter(Entity entity, CharacterLifeComponent life)
+		=> life.IsAlive
+			&& entity.TryGet<AIControllerComponent>() == null
+			&& PlayerIdentities.IsHuman(TeamPermissions.OwnerOf(entity));
+
+	// Living human characters standing inside a ManagedWorldArea (such as the Survival mission's starting character in the
+	// FTUE Drop Pod or offline player bodies parked at an outpost) must keep that world area loaded so its floor and mission
+	// triggers do not fail to load or unload out from under them while 0 players are connected.
+	private static bool IsInsideManagedWorldArea(Session session, Entity entity)
+	{
+		if (!entity.Data.HasTransform()) return false;
+		var areas = session.SessionComponents.TryGet<ManagedWorldAreaSessionComponent>();
+		if (areas == null) return false;
+		if (areas.LoadAll) return true;
+		var def = areas.Definition;
+		if (def == null) return false;
+		Vector3D pos = entity.Data.GetWorldTransform().Position;
+		foreach (var area in areas.Areas)
+		{
+			if (!area.IsInitialized) continue;
+			def.GetTriggers(area.GetOverrideBounds(), out var blocking, out var asyncLoad, out var exit);
+			double r = Math.Max(blocking.Radius, Math.Max(asyncLoad.Radius, exit.Radius));
+			if (Vector3D.DistanceSquared(pos, exit.Center) <= r * r) return true;
+		}
+		return false;
+	}
+
+	private static void FillManagedAreaTriggers(Session session, List<BoundingSphereD> triggers, out bool loadAll)
+	{
+		triggers.Clear();
+		loadAll = false;
+		var areas = session.SessionComponents.TryGet<ManagedWorldAreaSessionComponent>();
+		if (areas == null) return;
+		if (areas.LoadAll)
+		{
+			loadAll = true;
+			return;
+		}
+		var def = areas.Definition;
+		if (def == null) return;
+		foreach (var area in areas.Areas)
+		{
+			if (!area.IsInitialized) continue;
+			def.GetTriggers(area.GetOverrideBounds(), out var blocking, out var asyncLoad, out var exit);
+			double r = Math.Max(blocking.Radius, Math.Max(asyncLoad.Radius, exit.Radius));
+			triggers.Add(new BoundingSphereD(in exit.Center, r));
+		}
+	}
+
+	private static bool IsInsideAnyTrigger(Vector3D pos, List<BoundingSphereD> triggers)
+	{
+		for (int i = 0; i < triggers.Count; i++)
+		{
+			var s = triggers[i];
+			if (Vector3D.DistanceSquared(pos, s.Center) <= s.Radius * s.Radius) return true;
+		}
+		return false;
+	}
 
 	private static bool ShouldStartActiveGrid(Entity grid)
 	{
@@ -289,6 +348,7 @@ internal static class SectorTriggerGuard
 			OnlineCharacters.Clear();
 			ProtectedGrids.Clear();
 			ObserverPositions.Clear();
+			ManagedAreaTriggers.Clear();
 		}
 
 		int currentObservers = world.CountOnlineTriggerObservers();
@@ -304,19 +364,40 @@ internal static class SectorTriggerGuard
 			OnlineCharacters.Clear();
 			ProtectedGrids.Clear();
 			ObserverPositions.Clear();
+			ManagedAreaTriggers.Clear();
 			world.FillTriggerObservers(session, OnlineIdentities, OnlineCharacters, ProtectedGrids, ObserverPositions);
 
+			long worldAreaChars = 0;
+			bool areaTriggersLoaded = false;
+			bool loadAllAreas = false;
 			foreach (var character in session.GetEntitiesOfType<CharacterLifeComponent>())
 			{
 				if (EngineCodec.IsDead(character)) continue;
+				var life = character.Get<CharacterLifeComponent>();
+				bool livingHuman = IsLivingHumanCharacter(character, life);
 				bool active = OnlineCharacters.Contains(character);
-				if (!active && character.Get<CharacterLifeComponent>().IsAlive && OnlineIdentities.Contains(TeamPermissions.OwnerOf(character)))
+				if (!active && livingHuman && OnlineIdentities.Contains(TeamPermissions.OwnerOf(character)))
 				{
 					active = true;
 					OnlineCharacters.Add(character);
 					if (character.Data.HasTransform()) ObserverPositions.Add(character.Data.GetWorldTransform().Position);
 				}
-				SetIgnored(character, !active);
+
+				bool keepTriggerActive = active;
+				if (!keepTriggerActive && livingHuman && character.Data.HasTransform())
+				{
+					if (!areaTriggersLoaded)
+					{
+						FillManagedAreaTriggers(session, ManagedAreaTriggers, out loadAllAreas);
+						areaTriggersLoaded = true;
+					}
+					if (loadAllAreas || IsInsideAnyTrigger(character.Data.GetWorldTransform().Position, ManagedAreaTriggers))
+					{
+						keepTriggerActive = true;
+						worldAreaChars++;
+					}
+				}
+				SetIgnored(character, !keepTriggerActive);
 			}
 
 			long activeGroups = 0, suppressedGroups = 0;
@@ -397,11 +478,12 @@ internal static class SectorTriggerGuard
 
 			ActivePlayerGridGroups = activeGroups;
 			SuppressedGridGroups = suppressedGroups;
+			PreservedWorldAreaCharacters = worldAreaChars;
 			SweepCount++;
 			if (!_loggedFirstSweep)
 			{
 				_loggedFirstSweep = true;
-				GameLog.Instance.Info($"sector triggers: first sweep complete ({ObserverPositions.Count} observer(s), {activeGroups} active player grid group(s), {suppressedGroups} non-observer grid group(s), {TaggedOnAdd} tagged on spawn)");
+				GameLog.Instance.Info($"sector triggers: first sweep complete ({ObserverPositions.Count} observer(s), {worldAreaChars} world-area character(s), {activeGroups} active player grid group(s), {suppressedGroups} non-observer grid group(s), {TaggedOnAdd} tagged on spawn)");
 			}
 		}
 		catch (Exception ex)
@@ -410,6 +492,7 @@ internal static class SectorTriggerGuard
 		}
 		finally
 		{
+			ManagedAreaTriggers.Clear();
 			SeenGrids.Clear();
 			GroupBuf.Clear();
 			GroupDedup.Clear();
