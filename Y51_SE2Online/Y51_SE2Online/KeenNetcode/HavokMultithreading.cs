@@ -20,47 +20,57 @@ namespace Y51_SE2Online.KeenNetcode;
 /// </summary>
 internal static unsafe class HavokMultithreading
 {
-    // Verified against Space Engineers 2 build 4.0.0.3169 (VRage.Physics.Native.dll, ImageBase 0x180000000).
+    // Verified against Space Engineers 2 build 4.2.0.1457 (VRage.Physics.Native.dll, ImageBase 0x180000000).
     private const int MinVerifiedImageSize = 0x980000;
 
-    private const int RvaAllocateWorldContext = 0x0AEC6A; // +8 is C6 45 98 00 -> mov byte ptr [rbp-0x68], 0 (m_simulationType)
-    private const int RvaAllocateWorldSimTypeByte = 0x0AEC75;
-    private const int RvaStepCollide = 0x0B1C70;
-    private const int RvaStepSolve = 0x0B1D00;
-    private const int RvaTaskQueueCtor = 0x144580;
-    private const int RvaWorldStepCollide = 0x2939A0;
-    private const int RvaWorldStepSolve = 0x2942E0;
+    private const int RvaAllocateWorldContext = 0x0BBD6D; // +8 is C6 45 88 00 -> mov byte ptr [rbp-0x78], 0 (m_simulationType)
+    private const int RvaAllocateWorldSimTypeByte = 0x0BBD78;
+    private const int RvaStepCollide = 0x0BEDA0;
+    private const int RvaStepSolve = 0x0BEE50;
+    private const int RvaTaskQueueCtor = 0x1476F0;
+    private const int RvaWorldStepCollide = 0x298BB0;
+    private const int RvaWorldStepSolve = 0x2994F0;
 
-    private const int RvaHkGlobalAllocPtr = 0x957BA0;
-    private const int RvaHkGlobalTagPtr = 0x957BB0;
-    private const int RvaTaskQueueTypeTag = 0x6C2568;
-    private const int RvaDefaultTaskQueueVtable = 0x6D39E8;
-    private const int RvaTaskQueueSubVtable = 0x6D3A18;
-    private const int RvaMtSimulationVtable = 0x743198;
+    private const int RvaHkGlobalAllocPtr = 0x95DA20;
+    private const int RvaHkGlobalTagPtr = 0x95DA30;
+    private const int RvaTaskQueueTypeTag = 0x6C7568;
+    private const int RvaDefaultTaskQueueVtable = 0x6D88F0;
+    private const int RvaTaskQueueSubVtable = 0x6D8920;
+    private const int RvaMtSimulationVtable = 0x7480B8;
 
-    private const int RvaTaskQueueClose = 0x1458A0; // hkTaskQueue vtable slot 11 (+0x58)
-    private const int RvaTaskQueueReset = 0x146270; // hkTaskQueue vtable slot 12 (+0x60)
-    private const int RvaTaskQueueJoin = 0x145F30;  // hkTaskQueue vtable slot 14 (+0x70)
+    private const int RvaTaskQueueClose = 0x148A10; // hkTaskQueue vtable slot 11 (+0x58)
+    private const int RvaTaskQueueReset = 0x1493E0; // hkTaskQueue vtable slot 12 (+0x60)
+    private const int RvaTaskQueueJoin = 0x1490A0;  // hkTaskQueue vtable slot 14 (+0x70)
 
     // Custom Keen hknpModifier vtables & slot targets in VRage.Physics.Native.dll.
-    private const int RvaVtBreakHandler = 0x8080A8;
-    private const int RvaBreakSlot7 = 0x0B80C0;
-    private const int RvaBreakSlot9 = 0x0BA7B0;
-    private const int RvaBreakSlot12 = 0x0B8440;
-    private const int RvaBreakSlot13 = 0x0B8490;
+    private const int RvaVtBreakHandler = 0x80C600;
+    private const int RvaBreakSlot7 = 0x0A91D0;
+    private const int RvaBreakSlot9 = 0x0AB810;
+    private const int RvaBreakSlot12 = 0x0A94A0;
+    private const int RvaBreakSlot13 = 0x0A94F0;
 
-    private const int RvaVtContactCollector = 0x804A50;
-    private const int RvaContactSlot7 = 0x0BFA80;
-    private const int RvaContactSlot9 = 0x0BFC40;
+    private const int RvaVtContactCollector = 0x806228;
+    private const int RvaContactSlot7 = 0x0B0EC0;
+    private const int RvaContactSlot9 = 0x0B1080;
 
-    private const int RvaVtCharacterModifier = 0x8081B0;
-    private const int RvaCharSlot7 = 0x0BDE00;
-    private const int RvaCharSlot12 = 0x0BE770;
-    private const int RvaCharSlot13 = 0x0BE790;
+    private const int RvaVtCharacterModifier = 0x80C708;
+    private const int RvaCharSlot7 = 0x0AF240;
+    private const int RvaCharSlot12 = 0x0AFBB0;
+    private const int RvaCharSlot13 = 0x0AFBD0;
 
-    private const int RvaVtRestitutionModifier = 0x808380;
-    private const int RvaRestSlot12 = 0x0C1340;
-    private const int RvaRestSlot13 = 0x0C1370;
+    private const int RvaVtRestitutionModifier = 0x80D3C8;
+    private const int RvaRestSlot12 = 0x398D80;
+    private const int RvaRestSlot13 = 0x398D50;
+
+    // Remaining three Keen custom modifiers (verified read-only lookup + per-body/per-manifold output only; no lock needed).
+    private const int RvaVtGravityModifier = 0x80C7D0;
+    private const int RvaGravitySlot20 = 0x0B1550;
+
+    private const int RvaVtMassChangerModifier = 0x8062F0;
+    private const int RvaMassChangerSlot8 = 0x0B2300;
+
+    private const int RvaVtManifoldInertiaModifier = 0x806160;
+    private const int RvaManifoldInertiaSlot8 = 0x0B2010;
 
     private const int WorldSimulationContextOffset = 0xBE0;
     private const int TaskQueueSubObjectOffset = 0x18;
@@ -71,24 +81,24 @@ internal static unsafe class HavokMultithreading
 
     private static readonly byte[] SigAllocateWorld =
     {
-        0x89, 0x4C, 0x24, 0x68, 0x89, 0x4C, 0x24, 0x6C,
-        0xC6, 0x45, 0x98, 0x00, 0x41, 0x8B, 0x86, 0x14
+        0x89, 0x4C, 0x24, 0x58, 0x89, 0x4C, 0x24, 0x5C,
+        0xC6, 0x45, 0x88, 0x00, 0x41, 0x8B, 0x86, 0x2C
     };
 
     private static readonly byte[] SigStepCollide =
     {
         0x48, 0x89, 0x5C, 0x24, 0x18, 0x57, 0x48, 0x83,
-        0xEC, 0x40, 0x48, 0x8B, 0x05, 0xDF, 0x5D, 0x88,
+        0xEC, 0x40, 0x48, 0x8B, 0x05, 0xBF, 0xEB, 0x87,
         0x00, 0x48, 0x33, 0xC4, 0x48, 0x89, 0x44, 0x24,
-        0x30, 0x48, 0x8B, 0x19, 0x48, 0x63, 0x41, 0x08
+        0x38, 0x48, 0x8B, 0xD9, 0xC7, 0x44, 0x24, 0x2C
     };
 
     private static readonly byte[] SigStepSolve =
     {
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
-        0xEC, 0x20, 0x48, 0x8B, 0x19, 0x48, 0x63, 0x41,
-        0x08, 0x48, 0x8D, 0x3C, 0xC3, 0x48, 0x3B, 0xDF,
-        0x74, 0x19, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00
+        0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83,
+        0xEC, 0x30, 0x48, 0x8B, 0x05, 0x0F, 0xEB, 0x87,
+        0x00, 0x48, 0x33, 0xC4, 0x48, 0x89, 0x44, 0x24,
+        0x28, 0x48, 0x8B, 0xF9, 0x48, 0xC7, 0x44, 0x24
     };
 
     private static readonly byte[] SigTaskQueueCtor =
@@ -138,17 +148,151 @@ internal static unsafe class HavokMultithreading
         public int NumCollideTasks;  // +0x0C -> narrowphase/broadphase task split count
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern nint GetModuleHandleW(string lpModuleName);
+    [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint GetModuleHandleWin(string lpModuleName);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool VirtualProtect(nint lpAddress, nuint dwSize, uint flNewProtect, out uint lpflOldProtect);
+    [DllImport("kernel32.dll", EntryPoint = "VirtualProtect", SetLastError = true)]
+    private static extern bool VirtualProtectWin(nint lpAddress, nuint dwSize, uint flNewProtect, out uint lpflOldProtect);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool FlushInstructionCache(nint hProcess, nint lpBaseAddress, nuint dwSize);
+    [DllImport("kernel32.dll", EntryPoint = "FlushInstructionCache", SetLastError = true)]
+    private static extern bool FlushInstructionCacheWin(nint hProcess, nint lpBaseAddress, nuint dwSize);
 
-    [DllImport("kernel32.dll")]
-    private static extern nint GetCurrentProcess();
+    [DllImport("kernel32.dll", EntryPoint = "GetCurrentProcess")]
+    private static extern nint GetCurrentProcessWin();
+
+    // Linux: LinuxCompat's PE loader maps the unmodified Windows DLL, so RVAs, bytes and vtables match Windows. Only the
+    // calling convention differs: Microsoft x64 inside the DLL, System V for .NET on Linux, bridged by the thunks below.
+    [DllImport("libc", EntryPoint = "mprotect", SetLastError = true)]
+    private static extern int Mprotect(nint addr, nuint len, int prot);
+
+    [DllImport("libc", EntryPoint = "mmap", SetLastError = true)]
+    private static extern nint Mmap(nint addr, nuint length, int prot, int flags, int fd, nint offset);
+
+    private static nint GetModuleHandleW(string name) => OperatingSystem.IsLinux() ? FindMappedPe(name) : GetModuleHandleWin(name);
+
+    private static bool VirtualProtect(nint address, nuint size, uint protect, out uint old)
+    {
+        if (!OperatingSystem.IsLinux()) return VirtualProtectWin(address, size, protect, out old);
+        // The PE loader maps the whole image RWX and never narrows it, so restoring "old" also means RWX.
+        old = protect;
+        long page = Environment.SystemPageSize, start = (long)address & -page;
+        return Mprotect((nint)start, (nuint)((long)address + (long)size - start), 7) == 0;
+    }
+
+    private static bool FlushInstructionCache(nint process, nint address, nuint size) => OperatingSystem.IsLinux() || FlushInstructionCacheWin(process, address, size);
+
+    private static nint GetCurrentProcess() => OperatingSystem.IsLinux() ? -1 : GetCurrentProcessWin();
+
+    /// <summary>The PE loader maps images anonymously and RWX, so the DLL is found by its export name in rwx mappings.</summary>
+    private static nint FindMappedPe(string name)
+    {
+        foreach (string line in System.IO.File.ReadLines("/proc/self/maps"))
+        {
+            string[] f = line.Split(' ', 3);
+            if (f.Length < 2 || !f[1].StartsWith("rwx", StringComparison.Ordinal)) continue;
+            int dash = f[0].IndexOf('-');
+            long start = Convert.ToInt64(f[0][..dash], 16), end = Convert.ToInt64(f[0][(dash + 1)..], 16);
+            for (long page = start; page + 0x1000 <= end; page += 0x1000)
+            {
+                byte* b = (byte*)page;
+                if (*(ushort*)b != 0x5A4D) continue;
+                int pe = *(int*)(b + 0x3C);
+                if (pe < 0x40 || pe > 0x800 || *(uint*)(b + pe) != 0x4550) continue;
+                uint size = *(uint*)(b + pe + 0x50), exports = *(uint*)(b + pe + 24 + 112);
+                if (page + size > end || exports == 0 || exports + 40 > size) continue;
+                uint nameRva = *(uint*)(b + exports + 12);
+                if (nameRva == 0 || nameRva + name.Length >= size) continue;
+                if (string.Equals(Marshal.PtrToStringAnsi((nint)(b + nameRva)), name, StringComparison.OrdinalIgnoreCase)) return (nint)page;
+            }
+        }
+        return 0;
+    }
+
+    private static readonly Dictionary<(nint, bool), nint> s_thunks = new();
+    private static nint s_thunkPage;
+    private static int s_thunkUsed;
+
+    /// <summary>A pointer .NET can call for a function inside the DLL (up to 8 integer arguments).</summary>
+    private static nint ToDll(nint target) => OperatingSystem.IsLinux() ? Thunk(target, false) : target;
+
+    /// <summary>A pointer the DLL can call for an UnmanagedCallersOnly method (up to 8 integer arguments; a float
+    /// second argument moves from xmm1 to xmm0).</summary>
+    private static nint FromDll(nint target) => OperatingSystem.IsLinux() ? Thunk(target, true) : target;
+
+    private static nint Thunk(nint target, bool fromDll)
+    {
+        lock (s_thunks)
+        {
+            if (s_thunks.TryGetValue((target, fromDll), out nint known)) return known;
+            byte[] code = fromDll ? MsToSysV(target) : SysVToMs(target);
+            if (s_thunkPage == 0 || s_thunkUsed + code.Length > 0x2000)
+            {
+                // shortcut: thunk pages are never freed; cached by target, so about 24 thunks per process in total.
+                nint page = Mmap(0, 0x2000, 7, 0x22, -1, 0);
+                if (page == -1) throw new InvalidOperationException("mmap for the ABI thunks failed (errno " + Marshal.GetLastPInvokeError() + ")");
+                s_thunkPage = page;
+                s_thunkUsed = 0;
+            }
+            nint thunk = s_thunkPage + s_thunkUsed;
+            code.CopyTo(new Span<byte>((void*)thunk, code.Length));
+            s_thunkUsed += (code.Length + 15) & ~15;
+            s_thunks[(target, fromDll)] = thunk;
+            return thunk;
+        }
+    }
+
+    private static byte[] SysVToMs(nint target)
+    {
+        var c = new List<byte>
+        {
+            0x55, 0x48, 0x89, 0xE5,                         // push rbp; mov rbp, rsp
+            0x48, 0x83, 0xEC, 0x40,                         // sub rsp, 0x40 (shadow space + arguments 5-8)
+            0x4C, 0x89, 0x44, 0x24, 0x20,                   // mov [rsp+0x20], r8
+            0x4C, 0x89, 0x4C, 0x24, 0x28,                   // mov [rsp+0x28], r9
+            0x48, 0x8B, 0x45, 0x10, 0x48, 0x89, 0x44, 0x24, 0x30, // [rsp+0x30] = argument 7
+            0x48, 0x8B, 0x45, 0x18, 0x48, 0x89, 0x44, 0x24, 0x38, // [rsp+0x38] = argument 8
+            0x49, 0x89, 0xC9,                               // mov r9, rcx
+            0x49, 0x89, 0xD0,                               // mov r8, rdx
+            0x48, 0x89, 0xF2,                               // mov rdx, rsi
+            0x48, 0x89, 0xF9,                               // mov rcx, rdi
+            0x48, 0xB8                                      // mov rax, target
+        };
+        c.AddRange(BitConverter.GetBytes((long)target));
+        c.AddRange(new byte[] { 0xFF, 0xD0, 0xC9, 0xC3 }); // call rax; leave; ret
+        return c.ToArray();
+    }
+
+    private static byte[] MsToSysV(nint target)
+    {
+        // rdi, rsi and xmm6-15 survive a Microsoft x64 call but not a System V one, so they are saved here.
+        var c = new List<byte> { 0x55, 0x48, 0x89, 0xE5, 0x57, 0x56, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00 };
+        void Xmm(byte op, int i)
+        {
+            c.Add(0xF3);
+            if (i >= 2) c.Add(0x44);
+            c.AddRange(new byte[] { 0x0F, op, (byte)(0x84 | (((6 + i) & 7) << 3)), 0x24 });
+            c.AddRange(BitConverter.GetBytes(0x10 + 16 * i));
+        }
+        for (int i = 0; i < 10; i++) Xmm(0x7F, i);         // movdqu [rsp+0x10+16i], xmm(6+i)
+        c.AddRange(new byte[]
+        {
+            0x48, 0x8B, 0x45, 0x40, 0x48, 0x89, 0x04, 0x24,       // [rsp] = argument 7
+            0x48, 0x8B, 0x45, 0x48, 0x48, 0x89, 0x44, 0x24, 0x08, // [rsp+8] = argument 8
+            0x48, 0x89, 0xCF,                               // mov rdi, rcx
+            0x48, 0x89, 0xD6,                               // mov rsi, rdx
+            0x4C, 0x89, 0xC2,                               // mov rdx, r8
+            0x4C, 0x89, 0xC9,                               // mov rcx, r9
+            0x4C, 0x8B, 0x45, 0x30,                         // mov r8, argument 5
+            0x4C, 0x8B, 0x4D, 0x38,                         // mov r9, argument 6
+            0x0F, 0x28, 0xC1,                               // movaps xmm0, xmm1
+            0x48, 0xB8
+        });
+        c.AddRange(BitConverter.GetBytes((long)target));
+        c.AddRange(new byte[] { 0xFF, 0xD0 });             // call rax
+        for (int i = 0; i < 10; i++) Xmm(0x6F, i);         // movdqu xmm(6+i), [rsp+0x10+16i]
+        c.AddRange(new byte[] { 0x48, 0x81, 0xC4, 0xB0, 0x00, 0x00, 0x00, 0x5E, 0x5F, 0x5D, 0xC3 });
+        return c.ToArray();
+    }
 
     private static readonly object LifecycleLock = new();
     private static readonly object StepQueueLock = new();
@@ -285,6 +429,10 @@ internal static unsafe class HavokMultithreading
         }
     }
 
+    // StepWorlds runs exclusively in the [PhysicsUpdate.OnStep] DCS phase while ClearContacts ([OnClearContacts])
+    // and OnUpdateBodyFlags ([OnUpdateFlags]) execute in separate sequential phases, so no other DCS job accesses
+    // ContactImpulseData during StepCollide/StepSolve. ContactCallbackLock therefore serializes all concurrent writes
+    // coming from Havok worker threads cleanly.
     private static void OnContactPrefix(ref bool __state)
     {
         if (!s_verifiedAndPatched) return;
@@ -438,9 +586,10 @@ internal static unsafe class HavokMultithreading
         }
 
         // 1. Allocate and construct hkDefaultTaskQueue via Havok's own allocator.
-        var hkAlloc = *(delegate* unmanaged[Cdecl]<int, ulong*, int, nint>*)(baseAddr + RvaHkGlobalAllocPtr);
-        var hkTag = *(delegate* unmanaged[Cdecl]<nint, nint, void>*)(baseAddr + RvaHkGlobalTagPtr);
-        var taskQueueCtor = (delegate* unmanaged[Cdecl]<nint, HkDefaultTaskQueueCinfo*, nint>)(baseAddr + RvaTaskQueueCtor);
+        var hkAlloc = (delegate* unmanaged[Cdecl]<int, ulong*, int, nint>)ToDll(*(nint*)(baseAddr + RvaHkGlobalAllocPtr));
+        nint hkTagTarget = *(nint*)(baseAddr + RvaHkGlobalTagPtr);
+        var hkTag = (delegate* unmanaged[Cdecl]<nint, nint, void>)(hkTagTarget == 0 ? 0 : ToDll(hkTagTarget));
+        var taskQueueCtor = (delegate* unmanaged[Cdecl]<nint, HkDefaultTaskQueueCinfo*, nint>)ToDll(baseAddr + RvaTaskQueueCtor);
 
         ulong allocSize = TaskQueueAllocBytes;
         nint queueObj = hkAlloc(0, &allocSize, 0);
@@ -479,11 +628,11 @@ internal static unsafe class HavokMultithreading
         s_hkTaskQueue = hkTaskQueue;
 
         s_taskQueueCtor = taskQueueCtor;
-        s_taskQueueClose = (delegate* unmanaged[Cdecl]<nint, void>)(baseAddr + RvaTaskQueueClose);
-        s_taskQueueReset = (delegate* unmanaged[Cdecl]<nint, void>)(baseAddr + RvaTaskQueueReset);
-        s_taskQueueJoin = (delegate* unmanaged[Cdecl]<nint, void>)(baseAddr + RvaTaskQueueJoin);
-        s_worldStepCollide = (delegate* unmanaged[Cdecl]<nint, HknpStepInput*, nint, void>)(baseAddr + RvaWorldStepCollide);
-        s_worldStepSolve = (delegate* unmanaged[Cdecl]<nint, nint, void>)(baseAddr + RvaWorldStepSolve);
+        s_taskQueueClose = (delegate* unmanaged[Cdecl]<nint, void>)ToDll(baseAddr + RvaTaskQueueClose);
+        s_taskQueueReset = (delegate* unmanaged[Cdecl]<nint, void>)ToDll(baseAddr + RvaTaskQueueReset);
+        s_taskQueueJoin = (delegate* unmanaged[Cdecl]<nint, void>)ToDll(baseAddr + RvaTaskQueueJoin);
+        s_worldStepCollide = (delegate* unmanaged[Cdecl]<nint, HknpStepInput*, nint, void>)ToDll(baseAddr + RvaWorldStepCollide);
+        s_worldStepSolve = (delegate* unmanaged[Cdecl]<nint, nint, void>)ToDll(baseAddr + RvaWorldStepSolve);
 
         // 2. Guard Keen custom hknpModifier virtual methods that mutate shared state across threads.
         if (!InstallModifierGuards(baseAddr, out string guardError))
@@ -500,8 +649,8 @@ internal static unsafe class HavokMultithreading
         s_savedStepCollideBytes = ReadBytes(baseAddr + RvaStepCollide, 14);
         s_savedStepSolveBytes = ReadBytes(baseAddr + RvaStepSolve, 14);
 
-        nint collideDetourPtr = (nint)(delegate* unmanaged[Cdecl]<nint, float, void>)&StepCollideDetour;
-        nint solveDetourPtr = (nint)(delegate* unmanaged[Cdecl]<nint, float, void>)&StepSolveDetour;
+        nint collideDetourPtr = FromDll((nint)(delegate* unmanaged[Cdecl]<nint, float, void>)&StepCollideDetour);
+        nint solveDetourPtr = FromDll((nint)(delegate* unmanaged[Cdecl]<nint, float, void>)&StepSolveDetour);
 
         if (!WriteAbsoluteJump(baseAddr + RvaStepCollide, collideDetourPtr))
         {
@@ -720,6 +869,10 @@ internal static unsafe class HavokMultithreading
             {
                 lock (StepQueueLock)
                 {
+                    // Even when live-disabled (s_enabled == false, 0 worker threads joined), an already-MT world
+                    // must still pass s_hkTaskQueue: hknpWorld::stepCollide/stepSolve invoke hkTaskGraph::execute
+                    // -> hkDefaultTaskQueue::processUntilFinished, where the calling main thread pops and runs all
+                    // tasks synchronously itself until graph completion without waiting on worker threads.
                     int mtThreads = s_enabled ? Math.Clamp(1 + Volatile.Read(ref s_workerCount), 1, 32) : 1;
                     HknpStepInput mtStepInput = new HknpStepInput
                     {
@@ -912,7 +1065,7 @@ internal static unsafe class HavokMultithreading
             return false;
         }
 
-        // Verify hkTaskQueue vtable slots and all 11 modifier vtable slot targets in .rdata.
+        // Verify hkTaskQueue vtable slots and all 14 modifier vtable slot targets across all 7 Keen modifiers in .rdata.
         (int VtRva, int Slot, int TargetRva, string Name)[] expectedSlots =
         {
             (RvaTaskQueueSubVtable, 11, RvaTaskQueueClose, "hkTaskQueue::close[11]"),
@@ -928,7 +1081,10 @@ internal static unsafe class HavokMultithreading
             (RvaVtCharacterModifier, 12, RvaCharSlot12, "HkCharacterModifier[12]"),
             (RvaVtCharacterModifier, 13, RvaCharSlot13, "HkCharacterModifier[13]"),
             (RvaVtRestitutionModifier, 12, RvaRestSlot12, "HkRestitutionIntegratorModifier[12]"),
-            (RvaVtRestitutionModifier, 13, RvaRestSlot13, "HkRestitutionIntegratorModifier[13]")
+            (RvaVtRestitutionModifier, 13, RvaRestSlot13, "HkRestitutionIntegratorModifier[13]"),
+            (RvaVtGravityModifier, 20, RvaGravitySlot20, "HkGravityModifier[20]"),
+            (RvaVtMassChangerModifier, 8, RvaMassChangerSlot8, "HkMassChangerModifier[8]"),
+            (RvaVtManifoldInertiaModifier, 8, RvaManifoldInertiaSlot8, "HkManifoldInertiaModifier[8]")
         };
 
         foreach (var check in expectedSlots)
@@ -948,30 +1104,32 @@ internal static unsafe class HavokMultithreading
 
     private static bool InstallModifierGuards(nint baseAddr, out string error)
     {
-        s_origBreakSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaBreakSlot7);
-        s_origBreakSlot9 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaBreakSlot9);
+        s_origBreakSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaBreakSlot7);
+        s_origBreakSlot9 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaBreakSlot9);
 
-        s_origContactSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaContactSlot7);
-        s_origContactSlot9 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaContactSlot9);
+        s_origContactSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaContactSlot7);
+        s_origContactSlot9 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaContactSlot9);
 
-        s_origCharSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaCharSlot7);
-        s_origCharSlot12 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaCharSlot12);
-        s_origCharSlot13 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)(baseAddr + RvaCharSlot13);
+        s_origCharSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaCharSlot7);
+        s_origCharSlot12 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaCharSlot12);
+        s_origCharSlot13 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaCharSlot13);
 
-        // Note: Break[12,13] and Restitution[12,13] run during stepSolve when m_manifolds is read-only/frozen
-        // and only access the caller's unique per-manifold entry or thread-local Jacobian output. Leaving them
-        // in native C++ avoids tens of thousands of Reverse-P/Invoke transitions and lock stalls on giant grids.
+        // Note: Break[12,13], Restitution[12,13], Gravity[20], MassChanger[8], and ManifoldInertia[8] are verified
+        // lock-free in VRage.Physics.Native.dll: during stepCollide/stepSolve they only perform read-only lookups
+        // (frozen tables / body properties) and write strictly to the caller's exclusive per-body, per-manifold, or
+        // thread-local Jacobian output. Leaving them in native C++ avoids tens of thousands of Reverse-P/Invoke
+        // transitions and lock stalls on giant grids.
         (nint SlotAddr, nint Replacement, string Name)[] patches =
         {
-            (baseAddr + RvaVtBreakHandler + 7 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&BreakSlot7Guard, "Break[7]"),
-            (baseAddr + RvaVtBreakHandler + 9 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&BreakSlot9Guard, "Break[9]"),
+            (baseAddr + RvaVtBreakHandler + 7 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&BreakSlot7Guard), "Break[7]"),
+            (baseAddr + RvaVtBreakHandler + 9 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&BreakSlot9Guard), "Break[9]"),
 
-            (baseAddr + RvaVtContactCollector + 7 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&ContactSlot7Guard, "Contact[7]"),
-            (baseAddr + RvaVtContactCollector + 9 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&ContactSlot9Guard, "Contact[9]"),
+            (baseAddr + RvaVtContactCollector + 7 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&ContactSlot7Guard), "Contact[7]"),
+            (baseAddr + RvaVtContactCollector + 9 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&ContactSlot9Guard), "Contact[9]"),
 
-            (baseAddr + RvaVtCharacterModifier + 7 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&CharSlot7Guard, "Character[7]"),
-            (baseAddr + RvaVtCharacterModifier + 12 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot12Guard, "Character[12]"),
-            (baseAddr + RvaVtCharacterModifier + 13 * 8, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot13Guard, "Character[13]")
+            (baseAddr + RvaVtCharacterModifier + 7 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&CharSlot7Guard), "Character[7]"),
+            (baseAddr + RvaVtCharacterModifier + 12 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot12Guard), "Character[12]"),
+            (baseAddr + RvaVtCharacterModifier + 13 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot13Guard), "Character[13]")
         };
 
         for (int i = 0; i < patches.Length; i++)
@@ -990,15 +1148,16 @@ internal static unsafe class HavokMultithreading
 
     private static void RestoreModifierGuards(nint baseAddr)
     {
-        if (s_origBreakSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtBreakHandler + 7 * 8, (nint)s_origBreakSlot7);
-        if (s_origBreakSlot9 != null) WritePointerReadOnlyData(baseAddr + RvaVtBreakHandler + 9 * 8, (nint)s_origBreakSlot9);
+        // The vtables get the DLL's own slot targets back, never a Linux thunk.
+        if (s_origBreakSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtBreakHandler + 7 * 8, baseAddr + RvaBreakSlot7);
+        if (s_origBreakSlot9 != null) WritePointerReadOnlyData(baseAddr + RvaVtBreakHandler + 9 * 8, baseAddr + RvaBreakSlot9);
 
-        if (s_origContactSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtContactCollector + 7 * 8, (nint)s_origContactSlot7);
-        if (s_origContactSlot9 != null) WritePointerReadOnlyData(baseAddr + RvaVtContactCollector + 9 * 8, (nint)s_origContactSlot9);
+        if (s_origContactSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtContactCollector + 7 * 8, baseAddr + RvaContactSlot7);
+        if (s_origContactSlot9 != null) WritePointerReadOnlyData(baseAddr + RvaVtContactCollector + 9 * 8, baseAddr + RvaContactSlot9);
 
-        if (s_origCharSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 7 * 8, (nint)s_origCharSlot7);
-        if (s_origCharSlot12 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 12 * 8, (nint)s_origCharSlot12);
-        if (s_origCharSlot13 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 13 * 8, (nint)s_origCharSlot13);
+        if (s_origCharSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 7 * 8, baseAddr + RvaCharSlot7);
+        if (s_origCharSlot12 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 12 * 8, baseAddr + RvaCharSlot12);
+        if (s_origCharSlot13 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 13 * 8, baseAddr + RvaCharSlot13);
     }
 
     private static bool SetAllocateWorldMultithreaded(bool multithreaded)
