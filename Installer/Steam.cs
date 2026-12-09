@@ -20,7 +20,8 @@ public sealed record SteamAccount(ulong SteamId, string Name, bool MostRecent, s
 /// <summary>Finds Steam, Space Engineers 2 and the Steam accounts, and reads or writes SE2's launch options.</summary>
 public static class Steam
 {
-    public const string AppId = "1133870";
+    // 1.0.0 targets the Space Engineers 2 Playtest app until 4.2 reaches the main app (1133870).
+    public const string AppId = "5568860";
     private const ulong AccountIdBase = 76561197960265728UL;
 
     public static string? Root()
@@ -47,7 +48,7 @@ public static class Steam
         {
             string apps = Path.Combine(library, "steamapps");
             string manifest = Path.Combine(apps, "appmanifest_" + AppId + ".acf");
-            string installDir = "SpaceEngineers2";
+            string installDir = "SpaceEngineers2Playtest";
             try { if (File.Exists(manifest)) installDir = KvNode.Parse(File.ReadAllText(manifest)).Text("installdir") ?? installDir; }
             catch (FormatException) { }
             string game = Path.Combine(apps, "common", installDir, "Game2");

@@ -280,7 +280,7 @@ internal static class HeadlessEngine
         void Set(string name, object value) => type.GetProperty(name).SetValue(ob, value);
         Set("IsDedicatedServer", true);
         Set("ApplicationName", "Space Engineers 2");
-        Set("ApplicationId", 1133870u);
+        Set("ApplicationId", Y51_SE2Online.Sync.WorldMods.SteamAppId);
         Set("ApplicationVersion", typeof(GameApp).Assembly.GetName().Version);
         Set("ApplicationGuid", new Guid("D02B4B3F-6D9F-4F70-8F0D-7F9F4C5C6B6A"));
         Set("DlcSteamIdToGuidMap", new Dictionary<Guid, uint>());

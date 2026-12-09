@@ -16,7 +16,8 @@ public static class WorldMods
 {
 	public const int MaxMods = 100;
 
-	public const uint SteamAppId = 1133870u;
+	// 1.0.0 runs on the Space Engineers 2 Playtest app until 4.2 reaches the main app (1133870).
+	public const uint SteamAppId = 5568860u;
 
 	public static void Write(WireWriter w, IReadOnlyList<WorldMod> mods)
 	{
