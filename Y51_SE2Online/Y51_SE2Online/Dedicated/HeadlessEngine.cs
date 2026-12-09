@@ -65,6 +65,20 @@ internal static class HeadlessEngine
             prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(GameBuilderPrefix)));
         harmony.Patch(AccessTools.Method(typeof(DedicatedServerGameAppAdapterComponent), "ShowDedicatedServerGameWindow"),
             prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(DiagnosticPrefix)));
+        harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Core.Worlds.DefaultWorldsComponent), "Init"),
+            prefix: new HarmonyMethod(typeof(HeadlessEngine), nameof(RegisterSaveContainers)));
+    }
+
+    // SE2 4.2 registers its save containers in Game2EngineComponent, which needs a window, so the headless engine leaves it
+    // out; the worlds component then fails to mount any save. Same registrations, without the window.
+    private static bool _saveContainersRegistered;
+    private static void RegisterSaveContainers()
+    {
+        if (!DedicatedRuntime.Headless || _saveContainersRegistered) return;
+        _saveContainersRegistered = true;
+        var appData = Keen.VRage.Library.Filesystem.FileSystem.AppData;
+        appData.RegisterContainerType<Keen.VRage.Core.Worlds.WorldSessionSaveGameMetaData>("SaveGames", singleton: false, new Keen.VRage.Library.Filesystem.StorageManagers.MaxCountBackupPolicy(5));
+        appData.RegisterContainerType<Keen.Game2.Bootstrap.Game.CloudWorld.Host.CloudSaveGameMetaData>("CloudWorldSaveGames", singleton: false, new Keen.VRage.Library.Filesystem.StorageManagers.MaxCountBackupPolicy(5));
     }
 
     // Headless servers have no F11 stats overlay; polling OS CPU/GC/JIT counters at 60 Hz costs ~1 ms/tick under Wine.
@@ -182,9 +196,18 @@ internal static class HeadlessEngine
         Add(engine, "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Physicss.DefaultPhysicsSettingsComponent");
         Extend(engine, "VRage.Physics", "Keen.VRage.Physics.Extensions.EngineBuilderExtensions", "AddPhysicsServer", (object)null);
         Extend(engine, "VRage.AI", "Keen.VRage.AI.Extensions.EngineBuilderExtensions", "AddAI");
-        Add(engine, "VRage.Platform.Windows", "Keen.VRage.Platform.Windows.EngineComponents.WinPlatformEngineComponent");
-        Add(engine, "VRage.Platform.Windows", "Keen.VRage.Platform.Windows.EngineComponents.WinSystemEngineComponent");
-        Add(engine, "VRage.Platform.Windows", "Keen.VRage.Platform.Windows.EngineComponents.WinMemoryEngineComponent");
+        if (OperatingSystem.IsLinux())
+        {
+            // LinuxCompat (loaded by the Linux runner) replaces the Win32 platform; WinPlatform only holds Windows profile optimization.
+            Add(engine, "LinuxCompat", "ClientPlugin.Platform.LinuxSystemEngineComponent");
+            Add(engine, "LinuxCompat", "ClientPlugin.Platform.LinuxMemoryEngineComponent");
+        }
+        else
+        {
+            Add(engine, "VRage.Platform.Windows", "Keen.VRage.Platform.Windows.EngineComponents.WinPlatformEngineComponent");
+            Add(engine, "VRage.Platform.Windows", "Keen.VRage.Platform.Windows.EngineComponents.WinSystemEngineComponent");
+            Add(engine, "VRage.Platform.Windows", "Keen.VRage.Platform.Windows.EngineComponents.WinMemoryEngineComponent");
+        }
         engine.Add<WallTimeProviderComponent>(__instance.ApplicationLoop);
         string maxPlayers = args.FirstOrDefault(a => a.StartsWith("-maxPlayers:", StringComparison.Ordinal));
         if (maxPlayers != null && int.TryParse(maxPlayers.Substring("-maxPlayers:".Length), out int max) && max >= 1)

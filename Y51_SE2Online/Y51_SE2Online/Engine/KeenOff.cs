@@ -106,6 +106,8 @@ internal static class KeenOff
 			?.CreateDelegate<Action<SessionBuilder, GameServiceUser>>() ?? throw new MissingMethodException(client.FullName, "ClaimLocalIdentity");
 		harmony.Patch(AccessTools.GetDeclaredMethods(typeof(Keen.Game2.Bootstrap.Game.NetworkClient.NetworkClientReconnectorComponent))
 			.First(m => m.Name.EndsWith("HandleConnectionLost")), prefix: Skip);
+		harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Bootstrap.Game.NetworkClient.NetworkClientLatestGameRecorderComponent), "Record"),
+			prefix: new HarmonyMethod(typeof(KeenOff), nameof(RecordLatestGamePrefix)));
 		var join = typeof(GameSessionClientComponent);
 		harmony.Patch(AccessTools.Method(join, "Init"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(JoinInitPrefix)));
 		harmony.Patch(AccessTools.Method(join, "Destroy"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(JoinDestroyPrefix)));
@@ -149,6 +151,11 @@ internal static class KeenOff
 	}
 
 	private static bool JoinDestroyPrefix(GameSessionClientComponent __instance) => !NetMode.Own;
+
+	// SE2 4.2 stores the last joined game in the options file for Continue; the options serializer cannot write SE2 Online's
+	// session id and crashed the game on the next options save.
+	private static bool RecordLatestGamePrefix(Keen.Game2.Bootstrap.Game.NetworkClient.NetworkClientLatestGameRecorderComponent __instance)
+		=> __instance._sessionId is not OwnSessionID;
 
 	// Nobody joins through the game's lobby: it stays private.
 	private static void LobbyInitPrefix(GameSessionHostComponentObjectBuilder ob) { if (NetMode.Own) ob.SessionType = JoinableSessionType.Private; }

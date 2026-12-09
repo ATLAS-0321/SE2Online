@@ -78,9 +78,10 @@ internal static class DedicatedRuntime
         {
             _statusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(selected.Substring(Argument.Length))), "dedicated-status.json");
             DedicatedConsoleLog.Initialize(Path.GetDirectoryName(_statusPath));
-            // SE2 4.0: the game's own dedicated server (Steam game server + network replication) needs this switch.
-            if (!args.Contains("-localDedicatedServer"))
-                throw new ArgumentException("SE2 4.0 dedicated hosting runs on the game's own dedicated server; start the game with -localDedicatedServer (the runner adds it).");
+            // The game's own dedicated server (Steam game server + network replication) needs this switch; SE2 4.2 maps
+            // the runner's -localDedicatedServer to -dedicatedServer before the plugin sees the arguments.
+            if (!args.Contains("-localDedicatedServer") && !args.Contains("-dedicatedServer"))
+                throw new ArgumentException("SE2 dedicated hosting runs on the game's own dedicated server; start the game with -dedicatedServer (the runner adds it).");
             Config = DedicatedConfig.Read(selected.Substring(Argument.Length));
             try
             {
