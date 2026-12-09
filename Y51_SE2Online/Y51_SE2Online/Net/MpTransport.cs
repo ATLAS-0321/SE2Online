@@ -789,7 +789,7 @@ public sealed class MpTransport : ITransport, IDisposable
 			}
 			var reader = new WireReader(payload);
 			string publicKey = reader.Str(), certificate = reader.Str(), signature = reader.Str();
-			p.Stats.RemoteOfficial = BuildSeal.Valid(hello.PluginVersion, p.Challenge, publicKey, certificate, signature);
+			p.Stats.RemoteOfficial = BuildSeal.Valid(hello.PluginVersion, p.Challenge, p.Stats.RemoteSteamId, _o.LocalId, publicKey, certificate, signature);
 			p.AwaitProof = null;
 			MarkReady(p, hello.Role, hello.Name, hello.PluginVersion, hello.GameVersion);
 			break;
@@ -998,7 +998,7 @@ public sealed class MpTransport : ITransport, IDisposable
 		}
 		if (challenge.Length > 0)
 		{
-			SendFrame(p, Channel.Control, FrameKind.Proof, new WireWriter(512).Str(BuildSeal.Own.PublicKey).Str(BuildSeal.Own.Certificate).Str(BuildSeal.Prove(challenge)).ToArray(), reliable: true);
+			SendFrame(p, Channel.Control, FrameKind.Proof, new WireWriter(512).Str(BuildSeal.Own.PublicKey).Str(BuildSeal.Own.Certificate).Str(BuildSeal.Prove(challenge, _o.LocalId, p.Stats.RemoteSteamId)).ToArray(), reliable: true);
 		}
 		if (sealTail && role == 0 && _o.Role != 0)
 		{
