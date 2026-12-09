@@ -22,6 +22,9 @@ public sealed class MpOptions
 
 	public bool Dedicated { get; internal set; }
 
+	/// <summary>Dedicated only: Steam Game Server Login Token from server.json; empty signs in anonymously.</summary>
+	public string SteamLoginToken { get; internal set; } = "";
+
 	/// <summary>SE2 4.0: the game's own join (invite, join code) already started the client; SE2 Online only rides along.</summary>
 	public bool KeenAttached { get; internal set; }
 

@@ -57,7 +57,9 @@ internal sealed class SteamDedicatedSession : IDisposable
         // A2S_INFO carries the limit in one byte; above 255 Steam's browser would show it wrapped.
         SteamGameServer.SetMaxPlayerCount(Math.Min(options.MaxPlayers, byte.MaxValue));
         SteamGameServer.SetAdvertiseServerActive(true);
-        SteamGameServer.LogOnAnonymous();
+        // A login token gives a persistent game-server Steam ID, so blocks and host tickets follow the server.
+        if (options.SteamLoginToken.Length > 0) SteamGameServer.LogOn(options.SteamLoginToken);
+        else SteamGameServer.LogOnAnonymous();
         SteamGameServerNetworkingUtils.InitRelayNetworkAccess();
         long started = MpClock.NowMs();
         while (!stopping())

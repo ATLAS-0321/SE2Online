@@ -114,6 +114,7 @@ internal static class DedicatedMods
 		Directory.CreateDirectory(root);
 		MpOptions options = config.Network.HostOptions(false);
 		options.Dedicated = true;
+		options.SteamLoginToken = config.SteamLoginToken?.Trim() ?? "";
 		long deadline = MpClock.NowMs() + TotalMs;
 		// Keep the Steam game-server session open so the host link adopts it once the world is up
 		// (calling GameServer.Shutdown() after BInitWorkshopForGameServer crashes steamclient64.dll under Wine).

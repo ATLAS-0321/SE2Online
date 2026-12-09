@@ -242,6 +242,7 @@ internal static class DedicatedRuntime
                 NativeDefinitionSettings.Finish();
                 var options = Config.Network.HostOptions(false);
                 options.Dedicated = true;
+        options.SteamLoginToken = Config.SteamLoginToken?.Trim() ?? "";
                 MpPlugin.Controller.Request(options, MpClock.NowMs());
                 _networkRequested = true;
                 System.Threading.Tasks.Task.Run(async () =>
