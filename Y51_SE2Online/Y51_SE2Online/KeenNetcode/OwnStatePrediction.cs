@@ -50,7 +50,7 @@ internal static class OwnStatePrediction
 		harmony.Patch(DampenerToggle, prefix: Hook(nameof(KeenTogglePrefix)));
 		harmony.Patch(AccessTools.Method(typeof(CharacterMovementServerComponent), nameof(CharacterMovementServerComponent.RequestCrouchToggleInternal)), prefix: Hook(nameof(KeenTogglePrefix)));
 		// The server's own calls of the jetpack toggle (leaving gravity, death) are not a player's request.
-		foreach (var own in new[] { AccessTools.Method(typeof(CharacterMovementServerComponent), "OnExitGravityAndSurface"), AccessTools.Method(typeof(CharacterDeathServerComponent), "OnCharacterDeathSignal") })
+		foreach (var own in new[] { AccessTools.Method(typeof(AutomaticRelativeDampenersServerComponent), "TurnOnJetpackOnLeavingSurface"), AccessTools.Method(typeof(CharacterDeathServerComponent), "OnCharacterDeathSignal") })
 			harmony.Patch(own, prefix: Hook(nameof(InternalEnter)), finalizer: Hook(nameof(InternalLeave)));
 		// Server diagnostic ("the jetpack turns itself back off"): who changed a predicting player's movement state.
 		harmony.Patch(AccessTools.PropertySetter(typeof(CharacterMovementComponent), nameof(CharacterMovementComponent.CurrentMovementState)), prefix: Hook(nameof(StateSetPrefix)));

@@ -91,7 +91,7 @@ internal static class AnimPlayout
 			Held.Add(entity, new Delta(__instance, floats.ToArray(), ints.ToArray(), strings.ToArray(), bools.ToArray()), MpClock.NowMs());
 			// In process the change belongs to the server frame after the newest sample seen (samples are recorded later in
 			// this frame); a joined player's game stamps it when that frame's samples are read (SampledPrefix, AfterInbound).
-			if (!_inbound) Held.Stamp(Math.Max(_newestSample, interpolation._newestServerTime.Ticks) + interpolation.FrameStep.Ticks);
+			if (!_inbound) Held.Stamp(Math.Max(_newestSample, interpolation.NewestServerTime.Ticks) + interpolation.FrameStep.Ticks);
 		}
 		return false;
 	}

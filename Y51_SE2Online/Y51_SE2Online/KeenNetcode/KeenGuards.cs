@@ -135,9 +135,9 @@ internal static class KeenGuards
 		});
 		Guard("havok nan body output", () =>
 		{
-			harmony.Patch(AccessTools.Method(typeof(HkWorld), nameof(HkWorld.GetBodiesInfo), new[] { typeof(HkBodyInfoUpdate*), typeof(int) }),
+			harmony.Patch(AccessTools.Method(typeof(VrWorld), nameof(VrWorld.GetBodiesInfo), new[] { typeof(VrBodyInfoUpdate*), typeof(int) }),
 				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(GetBodiesInfoPrefix)));
-			harmony.Patch(AccessTools.Method(typeof(HkWorld), nameof(HkWorld.GetMotionSharedBodiesInfo), new[] { typeof(HkPackedBodyInfoExtended*), typeof(int) }),
+			harmony.Patch(AccessTools.Method(typeof(VrWorld), nameof(VrWorld.GetMotionSharedBodiesInfo), new[] { typeof(VrPackedBodyInfoExtended*), typeof(int) }),
 				postfix: new HarmonyMethod(typeof(KeenGuards), nameof(GetMotionSharedBodiesInfoPostfix)));
 		});
 		Guard("mechanical constraint fallback", () =>
@@ -872,17 +872,17 @@ internal static class KeenGuards
 	// Runtime NaN prevention: if Havok outputs NaN/Inf position, orientation, or velocity for a dynamic body during a Klang
 	// spike, revert the body to its pre-step valid WorldTransform and zero its velocity in both DCS and native Havok so the
 	// simulation and save remain valid.
-	private static unsafe bool GetBodiesInfoPrefix(HkBodyInfoUpdate* update, int count)
+	private static unsafe bool GetBodiesInfoPrefix(VrBodyInfoUpdate* update, int count)
 	{
 		if (count <= 0 || update == null) return true;
 		if (HavokPhysicsNativeLogger.Enabled)
 			HavokPhysicsNativeLogger.Instance.LogGetBodiesInfo(update, count);
 
 		var inner = update->__Instance;
-		var bodies = (DEntity*)inner.Bodies;
-		var proxies = (BodyProxy*)inner.BodyProxies;
-		var transforms = (WorldTransform*)inner.WorldTransforms;
-		var rbData = (RigidBodyData*)inner.RigidBodyData;
+		var bodies = (DEntity*)inner.m_bodies;
+		var proxies = (BodyProxy*)inner.m_bodyProxies;
+		var transforms = (WorldTransform*)inner.m_worldTransforms;
+		var rbData = (RigidBodyData*)inner.m_rigidBodyData;
 
 		Span<WorldTransform> prevTransforms = count <= 64
 			? stackalloc WorldTransform[count]
@@ -890,7 +890,7 @@ internal static class KeenGuards
 		for (int i = 0; i < count; i++)
 			prevTransforms[i] = transforms[i];
 
-		HkWorld.__Internal.GetBodiesInfo(new IntPtr(update), count);
+		VrWorld.__Internal.GetBodiesInfo(new IntPtr(update), count);
 
 		for (int i = 0; i < count; i++)
 		{
@@ -912,23 +912,23 @@ internal static class KeenGuards
 		return false;
 	}
 
-	private static unsafe void GetMotionSharedBodiesInfoPostfix(HkPackedBodyInfoExtended* bodies, int count)
+	private static unsafe void GetMotionSharedBodiesInfoPostfix(VrPackedBodyInfoExtended* bodies, int count)
 	{
 		if (count <= 0 || bodies == null) return;
-		var raw = (HkPackedBodyInfoExtended.__Internal*)bodies;
+		var raw = (VrPackedBodyInfoExtended.__Internal*)bodies;
 		for (int i = 0; i < count; i++)
 		{
-			var wt = (WorldTransform*)(&raw[i].WorldTransform);
-			var rb = (RigidBodyData*)(&raw[i].RigidBodyData);
+			var wt = (WorldTransform*)(&raw[i].m_worldTransform);
+			var rb = (RigidBodyData*)(&raw[i].m_rigidBodyData);
 			if (!wt->IsValid())
 			{
 				*wt = SanitizeWorldTransform(in *wt);
-				GameLog.Instance.WarnOnce("havok-nan-shared-wt", $"keen guards: sanitized NaN/Inf shared-motion transform on body {raw[i].BodyId.m_value}");
+				GameLog.Instance.WarnOnce("havok-nan-shared-wt", $"keen guards: sanitized NaN/Inf shared-motion transform on body {raw[i].m_bodyId.m_value}");
 			}
 			if (!rb->LinearVelocity.IsValid() || !rb->AngularVelocity.IsValid())
 			{
 				*rb = default;
-				GameLog.Instance.WarnOnce("havok-nan-shared-rb", $"keen guards: zeroed NaN/Inf shared-motion velocity on body {raw[i].BodyId.m_value}");
+				GameLog.Instance.WarnOnce("havok-nan-shared-rb", $"keen guards: zeroed NaN/Inf shared-motion velocity on body {raw[i].m_bodyId.m_value}");
 			}
 		}
 	}

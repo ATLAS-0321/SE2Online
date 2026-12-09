@@ -63,12 +63,9 @@ internal static class AnimSyncProbe
 	{
 		if (!SelfTest.Requested) return;
 		harmony.Patch(AccessTools.Method(typeof(AnimationBlackboardComponent), "BlackboardReceive"), postfix: new HarmonyMethod(typeof(AnimSyncProbe), nameof(ReceivePostfix)));
-		if (AccessTools.TypeByName("Keen.VRage.Voxels.Client.Components.PlanetFloraClientComponent") is { } flora)
-		{
-			harmony.Patch(AccessTools.Method(flora, "OnCreateSectorPhysics"), prefix: new HarmonyMethod(typeof(AnimSyncProbe), nameof(SectorPhysicsPrefix)));
-			harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Voxels.Components.Flora.FloraSectorComponent), nameof(Keen.VRage.Voxels.Components.Flora.FloraSectorComponent.SetBuilder)),
-				prefix: new HarmonyMethod(typeof(AnimSyncProbe), nameof(SetBuilderPrefix)));
-		}
+		// SE2 4.2 has no flora sector physics signal any more (clients spawn the sector entity themselves).
+		harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Voxels.Components.Flora.FloraSectorComponent), nameof(Keen.VRage.Voxels.Components.Flora.FloraSectorComponent.SetBuilder)),
+			prefix: new HarmonyMethod(typeof(AnimSyncProbe), nameof(SetBuilderPrefix)));
 	}
 
 	private static int _sectorSignals, _sectorSignalsNoEntity, _sectorBuilds;
@@ -120,7 +117,7 @@ internal static class AnimSyncProbe
 		if (interpolation != null && Keen.VRage.Core.Game.Components.GameEntityExtensions.Get<Keen.VRage.Core.Game.GameSystems.GameTimes.IGameTime>(session) is { } time)
 		{
 			var game = time.CurrentGameTime;
-			var played = interpolation.Clock - interpolation.PreviousClock;
+			var played = interpolation.Cursor - interpolation.PreviousCursor;
 			if (_lastGame != default && time.DeltaTime > TimeSpan.Zero)
 			{
 				ClockRatio.Add((game - _lastGame) / time.DeltaTime);

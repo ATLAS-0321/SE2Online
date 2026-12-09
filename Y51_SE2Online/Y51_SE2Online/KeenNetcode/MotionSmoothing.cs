@@ -130,12 +130,12 @@ internal static class MotionSmoothing
 		{
 			_buffer = !MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "motionbuffer:off");
 			if (!_buffer) HoldFrames = 1;
-			harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem"), "EvaluateMotionState"),
+			harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Game.Multiplayer.MotionHistory).Assembly.GetType("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem"), "EvaluateMotionState"),
 				prefix: new HarmonyMethod(typeof(MotionSmoothing), nameof(EvaluatePrefix)) { priority = Priority.First });
 		}
 		if (on && !MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "blendcap:off"))
 		{
-			var system = AccessTools.TypeByName("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem");
+			var system = typeof(Keen.VRage.Game.Multiplayer.MotionHistory).Assembly.GetType("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem");
 			harmony.Patch(AccessTools.Method(system, "RecordMotionState"), postfix: new HarmonyMethod(typeof(MotionSmoothing), nameof(RecordPostfix)));
 			harmony.Patch(AccessTools.Method(system, "EvaluateMotionState"), prefix: new HarmonyMethod(typeof(MotionSmoothing), nameof(BlendEndPrefix)) { priority = Priority.Last });
 		}
@@ -456,9 +456,12 @@ internal static class MotionSmoothing
 	private static bool AdvanceClockPrefix(MotionInterpolationSessionComponent __instance)
 	{
 		if (!_haveNext || !ReferenceEquals(__instance, _playInterpolation)) return true;
-		__instance._previousClock = __instance._clock;
-		__instance._clock = TimeSpan.FromTicks(System.Threading.Interlocked.Read(ref _nextClock));
-		__instance._frameStep = TimeSpan.FromTicks(System.Threading.Interlocked.Read(ref _nextStep));
+		// 4.2 plays back from a pluggable clock: ours drives the estimated clock's fields and keeps it active.
+		var clock = __instance._estimated;
+		clock._previousClock = clock._clock;
+		clock._clock = TimeSpan.FromTicks(System.Threading.Interlocked.Read(ref _nextClock));
+		clock._frameStep = TimeSpan.FromTicks(System.Threading.Interlocked.Read(ref _nextStep));
+		__instance._active = clock;
 		return false;
 	}
 
@@ -633,7 +636,7 @@ internal static class MotionSmoothing
 	{
 		try
 		{
-			var method = AccessTools.Method(AccessTools.TypeByName("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem"), name);
+			var method = AccessTools.Method(typeof(Keen.VRage.Game.Multiplayer.MotionHistory).Assembly.GetType("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem"), name);
 			return method == null ? null : (T)System.Delegate.CreateDelegate(typeof(T), method);
 		}
 		catch (Exception ex)
@@ -646,7 +649,7 @@ internal static class MotionSmoothing
 	// The game asks the server for a body's motion parent (a character on a ship) when a sample names a parent link it
 	// does not have, again on later samples while it is missing. Held samples never reach that check after the first,
 	// so a link that missed its signal (a body streamed in before its ship) was never asked for again.
-	private static readonly Type? ParentLinks = AccessTools.TypeByName("Keen.VRage.Game.Multiplayer.MotionParentClientSessionComponent");
+	private static readonly Type? ParentLinks = typeof(Keen.VRage.Game.Multiplayer.MotionHistory).Assembly.GetType("Keen.VRage.Game.Multiplayer.MotionParentClientSessionComponent");
 	private static readonly System.Reflection.MethodInfo? RequestParent = ParentLinks == null ? null : AccessTools.Method(ParentLinks, "RequestParent");
 	private static readonly System.Reflection.MethodInfo? ClearRequest = ParentLinks == null ? null : AccessTools.Method(ParentLinks, "ClearRequest");
 	private static Session? _linksSession;

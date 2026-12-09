@@ -228,7 +228,7 @@ internal static class KeenCoop
 		// The game gives up on the server's hello after its timeout; the host's join check may wait for its world.
 		if (!__instance._readyForSnapshotRequest.Task.IsCompleted && Environment.TickCount64 - _clientSince < Sync.RejoinPolicy.HandshakeHoldMs
 			&& Sync.RejoinPolicy.HoldsHandshake(Y51_SE2Online.SyncEngine.ClientWorld.Progress.Stage))
-			__instance._handshakeStartTick = Environment.TickCount64;
+			__instance._handshakeElapsedMs = 0;
 		ClientComms = __instance._comms;
 		ClientServer = __instance._server;
 	}

@@ -30,7 +30,7 @@ internal sealed partial class HostWorld
     private static double SurfaceGravity(Session session, Entity planet)
     {
         var component = planet.Get<VoxelPlanetComponent>();
-        var at = planet.Data.GetWorldTransform().Position + new Vector3D(0, component.ZeroGroundRadius, 0);
+        var at = planet.Data.GetWorldTransform().Position + new Vector3D(0, component.ZeroAltimeterRadius, 0);
         try { return session.TryGet<IGravitySystem>()?.GetGravityForGeneratorAtPoint(planet, at).Length() ?? 0; }
         catch (Exception) { return 0; }
     }
@@ -43,7 +43,7 @@ internal sealed partial class HostWorld
         {
             var p = planet.Get<VoxelPlanetComponent>();
             var at = planet.Data.GetWorldTransform().Position;
-            rows.Add($"{p.Name} id {p.Id} generator {p.Generator.Guid} moon {p.Generator.IsMoon} radius {p.Radius:0} zero-ground {p.ZeroGroundRadius:0} atmosphere-radius {p.AtmosphereRadius:0} gravity {SurfaceGravity(session, planet):0.00} m/s2 air {AirDensity(planet):0.00} offers {string.Join("/", RespawnShips.ForPlanet(null, SurfaceGravity(session, planet), AirDensity(planet)).Select(s => s.Key))} at ({at.X:0},{at.Y:0},{at.Z:0})");
+            rows.Add($"{p.Name} id {p.Id} generator {p.Generator.Guid} moon {p.Generator.IsMoon} radius {p.Radius:0} zero-ground {p.ZeroAltimeterRadius:0} atmosphere-radius {p.MinHillRadius:0} gravity {SurfaceGravity(session, planet):0.00} m/s2 air {AirDensity(planet):0.00} offers {string.Join("/", RespawnShips.ForPlanet(null, SurfaceGravity(session, planet), AirDensity(planet)).Select(s => s.Key))} at ({at.X:0},{at.Y:0},{at.Z:0})");
         }
         return rows.Count == 0 ? "no planets" : string.Join("\n", rows);
     }

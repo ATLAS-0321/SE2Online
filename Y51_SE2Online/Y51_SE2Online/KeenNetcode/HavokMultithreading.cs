@@ -468,7 +468,7 @@ internal static unsafe class HavokMultithreading
         nint hkTaskQueue = constructed + TaskQueueSubObjectOffset;
         if (*(nint*)constructed != baseAddr + RvaDefaultTaskQueueVtable || *(nint*)hkTaskQueue != baseAddr + RvaTaskQueueSubVtable)
         {
-            HkMainSystem.HkRemoveReference(constructed);
+            VrMainSystem.HkRemoveReference(constructed);
             GameLog.Instance.Warn("havok-mt: hkDefaultTaskQueue vtable check failed; keeping single-threaded physics");
             return;
         }
@@ -488,7 +488,7 @@ internal static unsafe class HavokMultithreading
         // 2. Guard Keen custom hknpModifier virtual methods that mutate shared state across threads.
         if (!InstallModifierGuards(baseAddr, out string guardError))
         {
-            HkMainSystem.HkRemoveReference(s_taskQueueObj);
+            VrMainSystem.HkRemoveReference(s_taskQueueObj);
             s_taskQueueObj = 0;
             s_hkTaskQueue = 0;
             s_baseAddr = 0;
@@ -506,7 +506,7 @@ internal static unsafe class HavokMultithreading
         if (!WriteAbsoluteJump(baseAddr + RvaStepCollide, collideDetourPtr))
         {
             RestoreModifierGuards(baseAddr);
-            HkMainSystem.HkRemoveReference(s_taskQueueObj);
+            VrMainSystem.HkRemoveReference(s_taskQueueObj);
             s_taskQueueObj = 0;
             s_hkTaskQueue = 0;
             s_baseAddr = 0;
@@ -518,7 +518,7 @@ internal static unsafe class HavokMultithreading
         {
             WriteBytesExecutable(baseAddr + RvaStepCollide, s_savedStepCollideBytes);
             RestoreModifierGuards(baseAddr);
-            HkMainSystem.HkRemoveReference(s_taskQueueObj);
+            VrMainSystem.HkRemoveReference(s_taskQueueObj);
             s_taskQueueObj = 0;
             s_hkTaskQueue = 0;
             s_baseAddr = 0;
@@ -556,7 +556,7 @@ internal static unsafe class HavokMultithreading
 
         if (s_taskQueueObj != 0)
         {
-            HkMainSystem.HkRemoveReference(s_taskQueueObj);
+            VrMainSystem.HkRemoveReference(s_taskQueueObj);
             s_taskQueueObj = 0;
             s_hkTaskQueue = 0;
         }
@@ -681,7 +681,7 @@ internal static unsafe class HavokMultithreading
     {
         try
         {
-            HkMainSystem.HkSetDenormalFlushing(true);
+            VrMainSystem.HkSetDenormalFlushing(true);
         }
         catch { }
 

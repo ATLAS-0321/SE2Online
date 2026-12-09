@@ -187,7 +187,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("log noise: repeated not-serializable notes", () => KeenNetcode.LogNoise.Install(_harmony));
 		Optional("SE2 Online replication engine", () => Engine.Y51Replication.Install(_harmony));
 		Optional("co-op on the game's own connection", () => KeenCoop.Install(_harmony, GameLog.Instance));
-		Optional("antenna marker sync throttle", () => KeenNetcode.AntennaMarkerThrottle.Install(_harmony));
 		Optional("log of blocks switching on and off", () => KeenNetcode.WorkingFlipLog.Install(_harmony));
 		Optional("cockpit grid status HUD throttle", () => KeenNetcode.GridStatusHudThrottle.Install(_harmony));
 		Optional("death ragdolls on joined games", () => Engine.ClientRagdolls.Install(_harmony));
