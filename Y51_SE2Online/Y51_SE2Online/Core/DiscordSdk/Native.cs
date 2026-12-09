@@ -18,6 +18,10 @@ internal static class NativeLoader
 	/// <summary>Finds a verified library beside the plugin DLL or in the data folder, else downloads it once. Off the game thread.</summary>
 	public static Task<bool> LoadAsync() => _loading ??= Task.Run(async () =>
 	{
+#if PULSAR
+		// Hub builds load only a library whose publisher can be checked; the Linux build has no signature.
+		if (!OperatingSystem.IsWindows()) return false;
+#endif
 		string file = DiscordLibrary.FileName;
 		string beside = PluginPaths.DllDir == null ? null : Path.Combine(PluginPaths.DllDir, file);
 		string cached = Path.Combine(PluginPaths.DataDir, "native", file);
@@ -45,6 +49,8 @@ internal static class NativeLoader
 			string error = await DiscordLibrary.FetchAsync(DiscordLibrary.KrispUrl(file), sha, path, CommunityClient.UserAgent(MpPlugin.Version)).ConfigureAwait(false);
 			if (error != null) { GameLog.Instance.Warn("discord: noise suppression is off: " + file + ": " + error); return false; }
 		}
+		// The SDK loads discord_krisp.dll itself, so its publisher is checked here; the model files are data, pinned by hash.
+		if (!DiscordLibrary.DiscordSigned(Path.Combine(Dir, DiscordLibrary.Krisp[0].File))) { GameLog.Instance.Warn("discord: noise suppression is off: discord_krisp.dll is not signed by Discord Inc."); return false; }
 		return true;
 	}
 
@@ -58,6 +64,11 @@ internal static class NativeLoader
 			if (!DiscordLibrary.Matches(stream, DiscordLibrary.Sha256))
 			{
 				GameLog.Instance.Warn("discord: ignored " + path + ": its SHA-256 does not match the pinned SDK build");
+				return false;
+			}
+			if (OperatingSystem.IsWindows() && !DiscordLibrary.DiscordSigned(path))
+			{
+				GameLog.Instance.Warn("discord: ignored " + path + ": it is not signed by Discord Inc.");
 				return false;
 			}
 			IntPtr handle = NativeLibrary.Load(path);

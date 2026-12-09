@@ -20,6 +20,10 @@ public sealed class DedicatedConfig
     // The name (and SessionName's below) a server.json without the key has always run with: kept, so an older file keeps its
     // world. New servers get "Default SE2 Online World" / "Default SE2 Online Server" from server.example.json.
     public string WorldName { get; set; } = "Y51 Dedicated World";
+    /// <summary>Optional Steam Game Server Login Token (steamcommunity.com/dev/managegameservers, App ID 1133870). With it the
+    /// server keeps one Steam ID across restarts and machines, tied to the Steam account that made the token; empty signs
+    /// in anonymously with a new ID each start.</summary>
+    public string SteamLoginToken { get; set; } = "";
     public bool? EnableAutosave { get; set; } = true;
     public bool? PlayMission { get; set; }
     public int SaveIntervalSeconds { get; set; } = 300;
