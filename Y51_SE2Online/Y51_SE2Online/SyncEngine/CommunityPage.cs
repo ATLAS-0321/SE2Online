@@ -217,6 +217,10 @@ internal sealed partial class CommunityPage : UserControl
 
     private void LinkDiscord()
     {
+#if PULSAR
+        HubNotice.ShowDiscord();
+        return;
+#endif
         _status.Text = "Linking Discord: approve it in Discord or the browser...";
         DiscordPresence.Link(text => Dispatcher.UIThread.Post(() =>
         {
