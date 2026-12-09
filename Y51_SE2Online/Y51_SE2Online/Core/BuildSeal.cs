@@ -40,8 +40,10 @@ public static class BuildSeal
 
     private static void Load()
     {
-        if (PluginPaths.DllDir == null) return;
-        string path = Path.Combine(PluginPaths.DllDir, OperatingSystem.IsWindows() ? "y51seal.dll" : "liby51seal.so");
+        // Hub builds compile in memory and have no file location, and no signer either.
+        string dll = typeof(BuildSeal).Assembly.Location;
+        if (string.IsNullOrEmpty(dll)) return;
+        string path = Path.Combine(Path.GetDirectoryName(dll)!, OperatingSystem.IsWindows() ? "y51seal.dll" : "liby51seal.so");
         if (!File.Exists(path) || !NativeLibrary.TryLoad(path, out IntPtr lib)) return;
         try
         {
