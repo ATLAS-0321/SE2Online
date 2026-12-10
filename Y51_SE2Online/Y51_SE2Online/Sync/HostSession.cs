@@ -32,10 +32,20 @@ public sealed partial class HostSession : IStorySink
 
 		public string Name = "?";
 
+		/// <summary>It sent a JoinRequest; status lines before one are not logged.</summary>
+		public bool JoinAsked;
+
+		public long StatusWindowMs;
+
+		public int StatusLogs;
+
 		public ClientStatus Status;
 
 		/// <summary>This connection already asked for the world's session snapshot.</summary>
 		public bool SnapshotAsked;
+
+		/// <summary>This connection already asked for a join transfer slot at the menu (one reservation per connection).</summary>
+		public bool JoinSlotAsked;
 
 		/// <summary>The password it joined with: access is checked again when its game asks for the world.</summary>
 		public string JoinPassword = "";
@@ -423,9 +433,15 @@ public sealed partial class HostSession : IStorySink
 				var (phase, text) = TextMessage.Decode(data);
 				string name;
 				ushort clientId = 0;
+				bool log;
 				lock (_sync)
 				{
 					name = _clients.TryGetValue(peer, out RemoteClient client) ? client.Name : "?";
+					// Status lines are log text the player's game writes: none before it asks to join, and at most 30 a minute.
+					if (client == null || !client.JoinAsked) break;
+					long statusNow = _clock();
+					if (statusNow - client.StatusWindowMs > 60_000) (client.StatusWindowMs, client.StatusLogs) = (statusNow, 0);
+					log = ++client.StatusLogs <= 30;
 					if (client != null)
 					{
 						client.LastPhase = ((ClientPhase)phase).ToString();
@@ -439,7 +455,8 @@ public sealed partial class HostSession : IStorySink
 				{
 					_world.OnNotSeated(clientId);
 				}
-				string message = $"client {peer} '{name}': {(ClientPhase)phase}: {text}";
+				if (!log) break;
+				string message = $"client {peer} '{name}': {(ClientPhase)phase}: {(text.Length > 500 ? text[..500] + "..." : text)}";
 				if (phase == (byte)ClientPhase.Error)
 				{
 					_log.Error(message);
@@ -478,6 +495,7 @@ public sealed partial class HostSession : IStorySink
 			return;
 		}
 		client.Name = req.PlayerName;
+		client.JoinAsked = true;
 		client.JoinPassword = req.Password ?? "";
 		client.Patches = (req.Features & JoinRequest.RosterPatches) != 0;
 		client.TradeView = (req.Features & JoinRequest.TradeView) != 0;
@@ -1490,14 +1508,17 @@ public sealed partial class HostSession : IStorySink
 		_world.SnapshotRequested(peer, clientId);
 	}
 
+	// One menu join-slot reservation per connection (matching SnapshotAsked): prevents repeated JoinQueue messages
+	// from refreshing JoinSlotReserveMaxMs or spamming queue broadcasts to waiting peers.
 	private void OnJoinQueueRequest(PeerId peer, byte[] data)
 	{
 		if (!JoinQueueMessage.IsRequest(data)) return;
 		ushort clientId;
 		lock (_sync)
 		{
-			if (!_clients.TryGetValue(peer, out RemoteClient client) || client.Status != ClientStatus.Synced || client.Player == null || client.SnapshotAsked)
+			if (!_clients.TryGetValue(peer, out RemoteClient client) || client.Status != ClientStatus.Synced || client.Player == null || client.SnapshotAsked || client.JoinSlotAsked)
 				return;
+			client.JoinSlotAsked = true;
 			clientId = client.Player.ClientId;
 		}
 		_world.QueueRequested(peer, clientId);

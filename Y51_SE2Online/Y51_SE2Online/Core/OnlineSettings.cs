@@ -19,8 +19,18 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     // only new settings start public. FriendsOnly is left alone: a dedicated server.json that omits it must stay false.
     void System.Text.Json.Serialization.IJsonOnDeserializing.OnDeserializing() { Advertise = false; AdvertiseChosen = false; ResearchSharing = null; _sharedResearch = null; }
     // A file from before 0.18.3 has only SharedResearch: false there meant each player on their own.
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => ResearchSharing ??= _sharedResearch == false ? Sync.Sharing.Individual : Sync.Sharing.Everyone;
-    /// <summary>Asks se2-online.yellow51.dev for the newest release once per game start.</summary>
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        ResearchSharing ??= _sharedResearch == false ? Sync.Sharing.Individual : Sync.Sharing.Everyone;
+        ServersDirectory = MigrateDirectory(ServersDirectory, "https://se2-online-servers.yellow51.dev", DefaultServersDirectory);
+        SessionsDirectory = MigrateDirectory(SessionsDirectory, "https://se2-online-sessions.yellow51.dev", DefaultSessionsDirectory);
+    }
+
+    public const string DefaultServersDirectory = "https://list.se2.online/svrs", DefaultSessionsDirectory = "https://list.se2.online/p2ps";
+
+    /// <summary>A saved URL equal to an old default moves to the new default; custom URLs stay.</summary>
+    public static string MigrateDirectory(string saved, string oldDefault, string newDefault) => saved?.TrimEnd('/') == oldDefault ? newDefault : saved;
+    /// <summary>Asks se2.online for the newest release once per game start.</summary>
     public bool CheckForUpdates { get; set; } = true;
     /// <summary>Plain -plugins: installs download, verify and install a newer release themselves, then offer a restart.</summary>
     public bool AutoUpdate { get; set; } = true;
@@ -29,8 +39,8 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     public int ListenPort { get; set; } = 7742;
     /// <summary>Advanced override: the address the server is listed at. Empty lists the one the directory sees (see ListedAddress).</summary>
     public string PublicAddress { get; set; } = "";
-    public string ServersDirectory { get; set; } = "https://se2-online-servers.yellow51.dev";
-    public string SessionsDirectory { get; set; } = "https://se2-online-sessions.yellow51.dev";
+    public string ServersDirectory { get; set; } = DefaultServersDirectory;
+    public string SessionsDirectory { get; set; } = DefaultSessionsDirectory;
     public const int MinPlayers = 2, PlayerLimit = 384, StablePlayers = 64;
     public const string UnstablePlayersWarning = "More than 64 players may be unstable (lag, desync, long saves).";
     public static bool Unstable(int maxPlayers) => maxPlayers > StablePlayers;
@@ -57,6 +67,14 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     public double NametagRange { get; set; } = 200;
     public bool SpawnNearHost { get; set; }
     public bool AutoReconnect { get; set; } = true;
+    /// <summary>Rich Presence and Link Discord through the Discord Social SDK, once signed in to the Community.</summary>
+    public bool DiscordPresence { get; set; } = true;
+    /// <summary>Discord lobbies, DMs and lobby voice. Off by default: Discord caps them at 100 requests per 2 hours per app until it grants Comms Access.</summary>
+    public bool DiscordBeta { get; set; }
+    /// <summary>Admins: link the LFG lobby they are in to #se2-online-lfg on the SE2 Online Discord, so its chat mirrors there.</summary>
+    public bool DiscordLinkLobbies { get; set; }
+    /// <summary>Krisp noise suppression in Discord voice (Windows; downloads about 35 MB once).</summary>
+    public bool DiscordNoiseCancellation { get; set; }
     /// <summary>Joining: pace local character inputs to a slow server (&lt; 58 ticks/s) to reduce input queue lag and pullback; opt-in.</summary>
     public bool SlowServerPacing { get; set; }
     /// <summary>Runs Havok physics across multiple CPU cores when VRage.Physics.Native.dll matches the verified layout; applies when a world loads.</summary>
@@ -86,6 +104,12 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
         }
     }
     public string SkippedUpdate { get; set; } = "";
+    /// <summary>The last listed dedicated server joined (its directory favorite key), for "Recommend this server" and reviews.</summary>
+    public string LastServerKey { get; set; } = "";
+    public string LastServerName { get; set; } = "";
+    public string LastServerAddress { get; set; } = "";
+    public const int MaxJoinedServers = 200;
+    public List<string> JoinedServers { get; set; } = new();
     /// <summary>Joining: the most Workshop mod data, in GiB, this game downloads for one server; a server needing more is refused.</summary>
     public int MaxModDownloadGiB { get; set; } = ModDownloads.DefaultMaxGiB;
     /// <summary>Players can damage each other and turrets/sensors treat players outside your faction as enemies.</summary>

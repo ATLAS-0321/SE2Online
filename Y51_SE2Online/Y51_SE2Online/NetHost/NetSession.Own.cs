@@ -76,6 +76,7 @@ internal sealed partial class NetSession
 			link = steamLink;
 			SteamJoinStart(localId, name);
 			if (_o.Host && _o.Advertise) _directory = NewDirectory();
+			if (_o.Host) BuildTicket.Start(localId, _pluginVersion, _log);
 		}
 		else
 		{
@@ -100,7 +101,8 @@ internal sealed partial class NetSession
 				Role = !_o.Host ? (byte)1 : (byte)0,
 				LocalName = name,
 				PluginVersion = _pluginVersion,
-				GameVersion = _gameVersion
+				GameVersion = _gameVersion,
+				Dedicated = _o.Dedicated
 			}, _log);
 			var (host, client) = CreateSessions(transport, name, localId);
 			_client = client;
@@ -112,6 +114,7 @@ internal sealed partial class NetSession
 		{
 			try
 			{
+				BuildTicket.Stop();
 				_directory?.StopAsync().GetAwaiter().GetResult();
 				_advertiser?.Clear(_stopReason);
 				_friends?.Dispose();
@@ -142,7 +145,7 @@ internal sealed partial class NetSession
 			if (_steamReady.IsSet) return (SteamUser.GetSteamID().m_SteamID, SteamFriends.GetPersonaName());
 		}
 		catch (Exception) { }
-		return (0uL, Environment.UserName);
+		return (0uL, "Player");
 	}
 
 	// Steam: a few attempts 15 s apart (a minute, as the game's own join waited); a same-PC TCP host may still be starting.

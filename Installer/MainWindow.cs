@@ -20,7 +20,7 @@ namespace SE2OnlineInstaller;
 
 public sealed class MainWindow : Window
 {
-    private const string Site = "https://se2-online.yellow51.dev";
+    private const string Site = "https://se2.online";
 
     private readonly TextBlock _game = Hint("");
     private readonly TextBlock _release = Hint("Checking for the newest release...");

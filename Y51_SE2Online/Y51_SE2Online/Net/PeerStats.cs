@@ -8,6 +8,11 @@ public sealed class PeerStats
 
 	public string RemoteName = "";
 
+	/// <summary>The host answered this player's challenge with a key from a yellow51 release of the same version.</summary>
+	public bool RemoteOfficial;
+
+	public bool RemoteDedicated;
+
 	public ulong RemoteSteamId;
 
 	public string RemotePluginVersion = "";

@@ -82,9 +82,17 @@ internal static class PermissionHooks
 		catch (Exception) { }
 	}
 
-	private static bool PaintPrefix(PaintToolComponent __instance)
+	// The block or ship to paint comes from the player's game: paint only where that player may build (its own or a shared grid).
+	private static bool PaintPrefix(PaintToolComponent __instance, Keen.VRage.Multiplayer.Replications.FailureStrategies.SkipOnReplicationFail<Keen.VRage.DCS.Components.Entity> __0)
 	{
-		try { return !Denied((long)__instance._owner.Owner, "build.paint"); }
+		try
+		{
+			long painter = (long)__instance._owner.Owner;
+			if (Denied(painter, "build.paint")) return false;
+			if (!Server || __0.Value is not { } painted) return true;
+			var grid = painted.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>()?.Grid.Entity ?? painted;
+			return ServerAccess.MayUse(null, new IdentityId(painter), grid);
+		}
 		catch (Exception) { return true; }
 	}
 
