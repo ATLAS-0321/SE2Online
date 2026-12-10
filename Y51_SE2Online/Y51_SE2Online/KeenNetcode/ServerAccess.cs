@@ -46,9 +46,9 @@ internal static partial class ServerAccess
 		Patch(harmony, "respawn requests (home, closest)", AccessTools.Method(typeof(RespawnSessionComponent), "TryRespawnAtType"), prefix: nameof(RespawnAtTypePrefix), finalizer: nameof(RespawnAtTypeFinalizer));
 		Patch(harmony, "automatic home base", AccessTools.Method(typeof(RespawnPointTrackerSessionComponent), "AddRespawnPoint"), prefix: nameof(AutoHomePrefix), postfix: nameof(AutoHomePostfix));
 		var toolbar = typeof(Keen.Game2.Simulation.WorldObjects.CubeBlocks.Toolbar.BlockToolbarServerComponent);
-		Patch(harmony, "button panels", System.Linq.Enumerable.FirstOrDefault(AccessTools.GetDeclaredMethods(toolbar), m => m.Name == "ActivateTile" && m.GetParameters().Length == 3), prefix: nameof(ToolbarPrefix));
-		// A press arrives through the one-argument overload, which the JIT inlines the three-argument one into.
-		Patch(harmony, "button panel presses", System.Linq.Enumerable.FirstOrDefault(AccessTools.GetDeclaredMethods(toolbar), m => m.Name == "ActivateTile" && m.GetParameters().Length == 1), prefix: nameof(ToolbarPrefix));
+		Patch(harmony, "button panels", System.Linq.Enumerable.FirstOrDefault(AccessTools.GetDeclaredMethods(toolbar), m => m.Name == "ActivateTile" && m.GetParameters().Length == 4), prefix: nameof(ToolbarPrefix));
+		// A press arrives through the two-argument overload, which the JIT inlines the four-argument one into.
+		Patch(harmony, "button panel presses", System.Linq.Enumerable.FirstOrDefault(AccessTools.GetDeclaredMethods(toolbar), m => m.Name == "ActivateTile" && m.GetParameters().Length == 2), prefix: nameof(ToolbarPrefix));
 		Patch(harmony, "button panel edits", AccessTools.Method(toolbar, "ClearTile"), prefix: nameof(ToolbarPrefix));
 		foreach (var story in ToolbarStories())
 			Patch(harmony, "button panel requests", AccessTools.Method(story, "MoveNext"), prefix: nameof(ToolbarStoryPrefix), finalizer: nameof(ToolbarStoryFinalizer));
@@ -75,10 +75,10 @@ internal static partial class ServerAccess
 	// In an online world it goes to the player who set the step off, else to the first player who is connected.
 	private static bool MissionOwnerPrefix(Keen.Game2.Simulation.GameSystems.Missions.Triggers.ITriggerContext context,
 		Keen.Game2.Simulation.GameSystems.Missions.Triggers.Actions.SetEntityOwnershipActionObjectBuilder ____ob,
-		Keen.Game2.Simulation.GameSystems.Missions.MissionSessionComponent ____missions, IdentitiesSessionComponent ____identities, OwnershipSessionComponent ____ownership)
+		Keen.Game2.Simulation.GameSystems.Missions.MissionSessionComponent ____mission, IdentitiesSessionComponent ____identities, OwnershipSessionComponent ____ownership)
 	{
 		if (!Enforcing || ____ob.TargetOwnership != Keen.Game2.Simulation.GameSystems.Missions.Triggers.Actions.SetEntityOwnershipActionComponent.OwnershipType.Player) return true;
-		var entity = ____missions.TryGetEntityWithId(____ob.EntityId);
+		var entity = ____mission.TryGetEntityWithId(____ob.EntityId);
 		var ownership = entity?.TryGet<OwnershipComponent>();
 		if (entity == null || ownership == null) return true;
 		IdentityId who = default;

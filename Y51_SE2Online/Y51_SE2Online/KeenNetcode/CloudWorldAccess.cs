@@ -65,7 +65,17 @@ internal static class CloudWorldAccess
 		catch (Exception ex) { GameLog.Instance.Warn("persistent world: could not store the access file in the world: " + ex.Message); }
 	}
 
-	private static async void RemoveMember(ulong steamId)
+	/// <summary>The cloud world service and world id while this PC hosts a persistent world.</summary>
+	internal static bool TryHost(out Keen.VRage.Core.Services.CloudBasedWorlds.ICloudBasedWorldsService service, out Keen.VRage.Core.Services.CloudBasedWorlds.WorldId world)
+	{
+		service = null!;
+		world = default;
+		if (_host == null || !_host.TryGetTarget(out var host) || host.Lease is not { } lease || host._cbwService is not { } cbw) return false;
+		(service, world) = (cbw, lease.WorldId);
+		return true;
+	}
+
+	internal static async void RemoveMember(ulong steamId)
 	{
 		if (_host == null || !_host.TryGetTarget(out var host) || host.Lease is not { } lease || host._cbwService is not { } service) return;
 		try

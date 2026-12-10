@@ -112,7 +112,6 @@ internal sealed class ClientWorld
 				{
 					("client clock", ClientClock.Reset), ("animation timing", AnimPlayout.Reset), ("motion smoothing", MotionSmoothing.Reset), ("motion trace", MotionTrace.Reset),
 					("own motion", KeenNetcode.OwnMotion.ResetClient), ("replication transport", Y51_SE2Online.Engine.Y51Replication.ResetClient),
-					("flora colliders", FloraPhysicsRecovery.Reset),
 					("loading screen wait", KeenNetcode.LoadReadiness.Reset),
 					("client render flags", KeenNetcode.ClientRenderFlags.Reset),
 				})

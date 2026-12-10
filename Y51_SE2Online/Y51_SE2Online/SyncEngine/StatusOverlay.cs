@@ -19,18 +19,15 @@ internal static class StatusOverlay
 
 	public static void GameUpdatePrefix(Keen.VRage.Core.VRageCore __instance)
 	{
-		try
-		{
-			if (AppState.AppOf(__instance) is not { } app) return;
-			MpPlugin.Tick(app);
-			if (Y51_SE2Online.Dedicated.DedicatedRuntime.Headless) return;
-			MpMenu.Tick(app);
-			UpdateStats(MpClock.NowMs());
-		}
-		catch (Exception ex)
-		{
-			GameLog.Instance.WarnOnce("status-overlay", $"ui: multiplayer update failed ({ex.GetType().Name}: {ex.Message})");
-		}
+		// Each part on its own: one throwing every frame used to stop the menu's command queue and dialogs for good.
+		if (AppState.AppOf(__instance) is not { } app) return;
+		try { MpPlugin.Tick(app); }
+		catch (Exception ex) { GameLog.Instance.WarnOnce("status-overlay", $"ui: multiplayer update failed ({ex.GetType().Name}: {ex.Message})\n{ex.StackTrace}"); }
+		if (Y51_SE2Online.Dedicated.DedicatedRuntime.Headless) return;
+		try { MpMenu.Tick(app); }
+		catch (Exception ex) { GameLog.Instance.WarnOnce("status-overlay-menu", $"ui: menu update failed ({ex.GetType().Name}: {ex.Message})\n{ex.StackTrace}"); }
+		try { UpdateStats(MpClock.NowMs()); }
+		catch (Exception ex) { GameLog.Instance.WarnOnce("status-overlay-stats", $"ui: stats update failed ({ex.GetType().Name}: {ex.Message})"); }
 	}
 
 	private static void UpdateStats(long now)

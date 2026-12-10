@@ -164,7 +164,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("VSync held on", () => KeenNetcode.ForceVSync.Install(_harmony));
 		Optional("render flags reset on joined clients", () => KeenNetcode.ClientRenderFlags.Install(_harmony));
 		Optional("motion trace", () => KeenNetcode.MotionTrace.Install(_harmony));
-		Optional("flora collider recovery", () => KeenNetcode.FloraPhysicsRecovery.Install(_harmony));
 #if !PULSAR
 		Optional("hand drill claims log", () => KeenNetcode.DrillProbe.Install(_harmony));
 		Optional("swapped story answer probe", () => KeenNetcode.SwapStoryProbe.Install(_harmony));
@@ -174,6 +173,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("abandoned contracts deleted once", () => KeenNetcode.ContractDeleteGuard.Install(_harmony));
 		Optional("no Multiplayer Needed screen", () => KeenNetcode.MultiplayerNeededSkip.Install(_harmony));
 		Optional("persistent world bans drop membership", () => KeenNetcode.CloudWorldAccess.Install(_harmony));
+		Optional("SE2 Online groups on the game's Players screen", () => KeenNetcode.KeenSession.Install(_harmony));
 		Optional("hosted worlds keep running while the host is in a menu", () => KeenNetcode.HostPauseGuard.Install(_harmony));
 		Optional("turrets look past targets their own grid blocks", () => TurretRelations.InstallRetarget(_harmony));
 		Optional("missions and contracts for players", () => ClientWorld.InstallMissions(_harmony));
@@ -352,7 +352,8 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	private static void CoopHostTick(Keen.Game2.GameAppComponent app)
 	{
 		if (NetMode.Own || Controller is not { } controller || MpMenu.Settings == null) return;
-		if (app.ServerSession() is not { } server || app.ClientSession() == null || HostWorld.Current?.WorldLoaded != true || app.IsTransitioning()) return;
+		// HostWorld exists only once a mode is installed, so the world's own init (_observedWorld) says it loaded.
+		if (app.ServerSession() is not { } server || app.ClientSession() == null || _observedWorld == null || app.IsTransitioning()) return;
 		KeenCoop.ReadJoinCode(app);
 		if (ReferenceEquals(_coopHosted, server)) return;
 		_coopHosted = server;
@@ -387,7 +388,9 @@ public sealed class MpPlugin : IPlugin, IDisposable
 #endif
 		Instance?.AutoJoin(app);
 		Y51_SE2Online.Steam.SteamJoins.Tick();
-		CoopHostTick(app);
+		try { CoopHostTick(app); }
+		catch (Exception ex) { GameLog.Instance.WarnOnce("coop-host-tick", $"session: co-op hosting check failed ({ex.GetType().Name}: {ex.Message})"); }
+		KeenNetcode.KeenSession.Tick(MpClock.NowMs());
 		RunParkedJoin();
 #if !PULSAR
 		if (_steamReady) UiShots.Tick(app);

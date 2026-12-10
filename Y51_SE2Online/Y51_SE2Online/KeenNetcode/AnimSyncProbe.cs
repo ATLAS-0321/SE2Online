@@ -181,7 +181,7 @@ internal static class AnimSyncProbe
 		if (ClockRatio.Count > 0) GameLog.Instance.Info($"selftest: anim clock: per frame, animation (game) time {Describe(ClockRatio)} x frame time, {ClockRatio.Count(r => Math.Abs(r - 1) > 0.05)} of {ClockRatio.Count} frames off by more than 5%; body playback time {Describe(MotionRatio)} x, {MotionRatio.Count(r => Math.Abs(r - 1) > 0.05)} off by more than 5%; client clock last off the server's by {ClientClock.LastErrorMs:0} ms");
 		ClockRatio.Clear();
 		MotionRatio.Clear();
-		GameLog.Instance.Info($"selftest: anim {MotionSmoothing.Stats}; {FloraPhysicsRecovery.Stats}; flora physics signals {_sectorSignals} ({_sectorSignalsNoEntity} without entity), builds {_sectorBuilds}; flora sectors here: {session.GetEntitiesOfType<Keen.VRage.Voxels.Components.Flora.PlanetFloraSectorPhysicsComponent>().Count()} with physics ({FloraPhysicsRecovery.Built(session)} with colliders built), {session.GetEntitiesOfType<Keen.VRage.Voxels.Components.Flora.FloraSectorComponent>().Count()} logical");
+		GameLog.Instance.Info($"selftest: anim {MotionSmoothing.Stats}; flora physics signals {_sectorSignals} ({_sectorSignalsNoEntity} without entity), builds {_sectorBuilds}; flora sectors here: {session.GetEntitiesOfType<Keen.VRage.Voxels.Components.Flora.PlanetFloraSectorPhysicsComponent>().Count()} with physics,{session.GetEntitiesOfType<Keen.VRage.Voxels.Components.Flora.FloraSectorComponent>().Count()} logical");
 		foreach (var (key, w) in OwnWatch.ToList())
 		{
 			if (w.Frames == 0) continue;

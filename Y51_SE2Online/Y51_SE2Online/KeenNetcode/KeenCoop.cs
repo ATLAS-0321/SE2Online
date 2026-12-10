@@ -22,8 +22,18 @@ internal static class KeenCoop
 	/// <summary>The hosted co-op world's game join code (main thread writes, the sessions list reads); null until the game made one.</summary>
 	internal static volatile string? HostJoinCode;
 
+	/// <summary>The game service's invite dialog for this world's game session (the invite carries the world's lobby).</summary>
+	internal static bool OpenInviteDialog(Keen.VRage.Core.Game.Systems.Session client)
+	{
+		if (client.ExternalServices?.TryGet<Keen.VRage.Core.Services.GameSessions.IGameSessionProvider>() is not { } provider
+			|| !provider.GameSession.TryGetResult(out var session) || session is not Keen.VRage.Core.Services.GameSessions.IInvitableGameSession invitable) return false;
+		invitable.OpenInviteDialog();
+		return true;
+	}
+
+	// The game's GameSessionHostComponent sits on the core scene, not the server entity; it registers itself as a session service.
 	internal static void ReadJoinCode(Keen.Game2.GameAppComponent app)
-		=> HostJoinCode = app.Server()?.Entity.Get<Keen.Game2.Game.RuntimeSystems.GameSessions.GameSessionHostComponent>() is Keen.VRage.Core.Services.GameSessions.IHostedGameSessionProvider provider
+		=> HostJoinCode = app.ServerSession()?.ExternalServices?.TryGet<Keen.VRage.Core.Services.GameSessions.IHostedGameSessionProvider>() is { } provider
 			&& provider.HostedGameSession.TryGetResult(out var hosted) ? hosted.JoinCode?.ToString() : null;
 
 	private static GameServerNetworkingComponent? _server;

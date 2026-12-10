@@ -52,6 +52,12 @@ public sealed class PlayersScreen : ScreenView
     private readonly ComboBox _duration = new() { ItemsSource = Durations, SelectedIndex = 0, MinHeight = 48, MinWidth = 260, FontSize = 24 };
     private readonly OnlineToggle _whitelistOnly = new("Only whitelisted players and admins may join");
     private readonly Button _kick, _ban, _admin, _whitelistButton, _unban, _unlist, _addWhitelist, _invite, _refreshFriends, _adminPanel;
+    // The game's own 4.2 multiplayer, on the same screen: join code, invites, friends setting, persistent world members.
+    private readonly OnlineToggle _friendsCanJoin = new("Steam friends can join", "Friends see this world in Steam and join it without a code.");
+    private readonly TextBlock _joinCode = OnlineUi.Text("", "SubTitle", 30);
+    private readonly TextBlock _sessionNote = OnlineUi.Text("", "SubtleNotice", 22);
+    private readonly Button _copyCode, _newCode, _keenInvite, _removeMember;
+    private bool _syncingFriends;
     private readonly Button[] _tabs;
     private readonly Control[] _pages;
     private readonly ContentControl _page = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
@@ -80,6 +86,16 @@ public sealed class PlayersScreen : ScreenView
         _invite = OnlineUi.Button("Invite selected friend", () => { if (_friends.SelectedItem is FriendHost friend) MpMenu.Invite(friend.SteamId); }, "InviteFriend", true);
         _refreshFriends = OnlineUi.Button("Refresh friends", MpMenu.RefreshFriends, "RefreshInviteFriends");
         _whitelistOnly.IsCheckedChanged += (_, _) => { if (!_syncingToggle) MpMenu.Admin(new AdminRequest(AdminAction.WhitelistOnly, Value: _whitelistOnly.IsChecked)); };
+        _copyCode = OnlineUi.Button("Copy join code", () => { if (KeenNetcode.KeenSession.Current.JoinCode is { } code) TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(code); }, "CopyJoinCode");
+        _newCode = OnlineUi.Button("New join code", () => MpMenu.Queue(KeenNetcode.KeenSession.RegenerateJoinCode), "NewJoinCode");
+        _keenInvite = OnlineUi.Button("Invite friends", () => MpMenu.Queue(() => { if (!KeenNetcode.KeenSession.OpenInviteDialog()) MpMenu.InviteFriends(); }), "KeenInviteFriends");
+        _removeMember = OnlineUi.Button("Remove from world", () =>
+        {
+            if (Selected is not { } p) return;
+            SocialUi.Confirm("Remove from world", $"Remove {p.Name} from this persistent world's members? They can no longer host it or rejoin it unless invited again.",
+                () => MpMenu.Queue(() => KeenNetcode.KeenSession.RemoveMember(p.SteamId)));
+        }, "RemoveWorldMember");
+        _friendsCanJoin.IsCheckedChanged += (_, _) => { if (!_syncingFriends) { bool on = _friendsCanJoin.IsChecked; MpMenu.Queue(() => KeenNetcode.KeenSession.SetFriendsCanJoin(on)); } };
         _players.SelectionChanged += (_, _) => RefreshActions();
         _friends.SelectionChanged += (_, _) => RefreshActions();
         _bans.SelectionChanged += (_, _) => RefreshActions();
@@ -112,8 +128,11 @@ public sealed class PlayersScreen : ScreenView
         Grid.SetRow(inviteInfo, 3); friends.Children.Add(inviteInfo);
         Grid.SetRow(_invite, 4); friends.Children.Add(_invite);
 
-        _pages = new Control[] { moderation, banGrid, friends };
-        string[] names = { "Moderation", "Bans & whitelist", "Invite friends" };
+        var session = OnlineUi.Stack(OnlineUi.Text("JOIN CODE", "SubTitle", 30), _joinCode, OnlineUi.Row(_copyCode, _newCode), _friendsCanJoin,
+            OnlineUi.Row(_keenInvite), _sessionNote, OnlineUi.Row(_removeMember));
+        session.Spacing = 14;
+        _pages = new Control[] { moderation, banGrid, friends, session };
+        string[] names = { "Moderation", "Bans & whitelist", "Invite friends", "Session" };
         _tabs = new Button[names.Length];
         for (int i = 0; i < names.Length; i++) { int index = i; _tabs[i] = OnlineUi.Button(names[i], () => Select(index), "Players" + names[i].Replace(" ", "").Replace("&", "")); _tabs[i].Classes.Add("OnlineNavigation"); }
         Styles.Add(new Avalonia.Styling.Style(s => s.OfType<Button>().Class("OnlineNavigation").Class("Selected")) { Setters = { new Avalonia.Styling.Setter(Button.BorderThicknessProperty, new Thickness(3)), new Avalonia.Styling.Setter(Button.BorderBrushProperty, new Keen.VRage.UI.AvaloniaInterface.Utilities.VRageDynamicResource("Primary")), new Avalonia.Styling.Setter(Button.FontWeightProperty, Avalonia.Media.FontWeight.Bold) } });
@@ -208,6 +227,13 @@ public sealed class PlayersScreen : ScreenView
         _message.Text = new[] { MpPlugin.Controller?.Error, NetSession.Current?.Failure, _state.Message, MpMenu.Message }.FirstOrDefault(m => !string.IsNullOrWhiteSpace(m)) ?? "";
         _message.IsVisible = !string.IsNullOrWhiteSpace(_message.Text);
         var players = session ? _state.Players : ClientWorld.Current?.SessionPlayers.Select(p => new AccessPlayer(0, p.Name, OnlineRole.Player, p.Connected, -1)).ToArray() ?? Array.Empty<AccessPlayer>();
+        // One roster: players the game sees that SE2 Online does not (joined without it, or persistent world members away).
+        var keen = KeenNetcode.KeenSession.Current;
+        players = players.Select(p => p.PingMs < 0 && keen.Players.FirstOrDefault(k => k.SteamId == p.SteamId && p.SteamId != 0) is { PingMs: >= 0 } k ? p with { PingMs = k.PingMs } : p)
+            .Concat(keen.Players.Where(k => players.All(p => p.SteamId != k.SteamId))
+                .Select(k => new AccessPlayer(k.SteamId, k.Name, k.Host ? OnlineRole.Host : OnlineRole.Player, k.Connected, k.PingMs, k.Connected ? "Game only" : "World member")))
+            .ToArray();
+        RefreshSession(keen);
         string signature = string.Join("|", players.Select(p => p.SteamId + ":" + p.Name + ":" + p.Role + ":" + p.Group + p.Rank + ":" + p.Connected + ":" + p.PingMs / 10));
         if (signature != _signature)
         {
@@ -241,9 +267,25 @@ public sealed class PlayersScreen : ScreenView
         RefreshActions();
     }
 
+    private void RefreshSession(KeenNetcode.KeenSession.State keen)
+    {
+        _joinCode.Text = keen.JoinCode ?? (keen.Hosting ? "Not made yet" : "Only the host has a join code");
+        _copyCode.IsEnabled = keen.JoinCode != null;
+        _newCode.IsEnabled = _friendsCanJoin.IsEnabled = keen.Hosting;
+        _syncingFriends = true;
+        _friendsCanJoin.IsChecked = keen.FriendsCanJoin;
+        _syncingFriends = false;
+        _sessionNote.Text = keen.Persistent
+            ? "Persistent world: every player who joins becomes a member and can host it while you are away. Admins, bans and the whitelist go with the world when it is saved."
+            : keen.Hosting ? "Players join with the join code, a Steam invite, or SE2 Online's server browser while you host." : "";
+    }
+
     private void RefreshActions()
     {
         if (_kick == null) return;
+        var keen = KeenNetcode.KeenSession.Current;
+        _removeMember.IsVisible = keen.Persistent && keen.Hosting;
+        _removeMember.IsEnabled = Selected is { SteamId: not 0 } member && member.SteamId != (NetSession.Current?.LocalIdentity ?? 0) && member.Role != OnlineRole.Host;
         bool busy = MpMenu.Busy, hosting = AdminAccess.Hosting, admin = Admin;
         var p = Selected;
         bool canKick = admin && _state.Can("admin.players.kick"), canBan = admin && _state.Can("admin.players.ban"), canGroup = admin && _state.Can("admin.players.set_group");

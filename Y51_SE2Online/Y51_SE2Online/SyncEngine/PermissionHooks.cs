@@ -141,14 +141,14 @@ internal static class PermissionHooks
 		return true;
 	}
 
-	private static void FastTravelPostfix(object __instance, Keen.VRage.Multiplayer.ClientId client, object operation)
+	private static void FastTravelPostfix(object operation)
 	{
 		if (!Server) return;
 		try
 		{
-			var result = AccessTools.Property(operation.GetType(), "Result");
+			var result = AccessTools.Field(operation.GetType(), "Result");
 			if (result == null || !Equals(result.GetValue(operation), Keen.Game2.Simulation.GameSystems.FastTravel.FastTravelResult.Validated)) return;
-			long identity = (long)ServerAccess.IdentityOf(client);
+			long identity = (long)ServerAccess.IdentityOf((Keen.VRage.Multiplayer.ClientId)AccessTools.Field(operation.GetType(), "RootClient").GetValue(operation)!);
 			if (Denied(identity, "fasttravel.use")) result.SetValue(operation, Keen.Game2.Simulation.GameSystems.FastTravel.FastTravelResult.InvalidDestination);
 		}
 		catch (Exception ex) { GameLog.Instance.WarnOnce("fasttravel-permission", "permissions: fast travel check failed: " + ex.Message); }

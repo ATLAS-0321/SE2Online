@@ -349,7 +349,6 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 			ClientWorld.Current?.ClientSessionTick(__instance);
 			KeenNetcode.MotionTrace.BeforeClientWork(__instance);
 			KeenNetcode.MotionSmoothing.ClientTick(__instance);
-			KeenNetcode.FloraPhysicsRecovery.ClientTick(__instance);
 			try { KeenNetcode.OwnMotion.ClientTick(__instance); }
 			catch (Exception ex) { GameLog.Instance.WarnOnce("own-motion-client", "own motion: client tick failed: " + ex); }
 			try { KeenNetcode.LoadReadiness.ClientTick(__instance); }

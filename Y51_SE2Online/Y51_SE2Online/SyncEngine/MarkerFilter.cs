@@ -34,9 +34,9 @@ namespace Y51_SE2Online.SyncEngine;
 /// </summary>
 internal static class MarkerFilter
 {
-	// DrawBatch call sites in DrawHUDMarkers, in order: antennas, IGPSMarkersProvider components, ore detectors, own GPS, GPS groups.
-	private const int Sites = 5, ProviderSite = 1;
-	private static readonly MarkerCategory?[] SiteCategory = { MarkerCategory.Signals, null, MarkerCategory.Ore, MarkerCategory.Gps, MarkerCategory.Gps };
+	// DrawBatch call sites in DrawHUDMarkers, in order: IGPSMarkersProvider components (antennas among them since 4.2), ore detectors, own GPS, GPS groups.
+	private const int Sites = 4, ProviderSite = 0;
+	private static readonly MarkerCategory?[] SiteCategory = { null, MarkerCategory.Ore, MarkerCategory.Gps, MarkerCategory.Gps };
 	private static readonly int Categories = Enum.GetValues<MarkerCategory>().Length;
 
 	/// <summary>Null outside a multiplayer world: every marker passes.</summary>
@@ -71,7 +71,7 @@ internal static class MarkerFilter
 			var getters = Enumerable.Range(0, list.Count).Where(i => list[i].opcode == OpCodes.Callvirt && list[i].operand is MethodInfo m
 				&& m.Name == "get_Markers" && m.DeclaringType == typeof(IGPSMarkersProvider)).ToList();
 			bool shape = sites.Count == Sites && spans && getters.Count == 1 && sites.All(i => i > 0 && (list[i - 1].opcode == OpCodes.Ldloca_S || list[i - 1].opcode == OpCodes.Ldloca))
-				&& getters[0] > sites[0] && getters[0] < sites[ProviderSite];
+				&& getters[0] < sites[ProviderSite];
 			if (!shape)
 			{
 				GameLog.Instance.Warn($"markers: DrawHUDMarkers has {sites.Count} DrawBatch call(s) and {getters.Count} provider read(s), not the {Sites} and 1 this build knows; the marker filter leaves vanilla markers alone");
@@ -105,6 +105,7 @@ internal static class MarkerFilter
 		{
 			PingMarkerProvider => MarkerCategory.Pings,
 			NametagMarkerProvider => MarkerCategory.Players,
+			Keen.Game2.Client.GameSystems.GPS.AntennaMarkersClientSessionComponent => MarkerCategory.Signals,
 			ContractModelClientSessionComponent or ContractNotificationsSessionComponent or FastTravelClientSessionComponent => MarkerCategory.Quest,
 			// Blocks the player set to show on the HUD: their own choice, like a GPS marker.
 			BlockMarkersClientSessionComponent => MarkerCategory.Gps,

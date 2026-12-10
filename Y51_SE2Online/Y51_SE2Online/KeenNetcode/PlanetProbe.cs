@@ -504,7 +504,7 @@ internal static class PlanetProbe
 		if (log)
 		{
 			var game = Keen.VRage.Core.Game.Components.GameEntityExtensions.Get<Keen.VRage.Core.Game.GameSystems.GameTimes.IGameTime>(session)?.CurrentGameTime ?? default;
-			if (_serverLogMs != 0) GameLog.Instance.Info($"selftest: planet server: {_serverTicks} ticks and {(game - _serverGameTime).TotalSeconds:0.000} s of game time in {(now - _serverLogMs) / 1000.0:0.000} s; flora sectors {session.GetEntitiesOfType<Keen.VRage.Voxels.Components.Flora.PlanetFloraSectorPhysicsComponent>().Count()} with physics ({FloraPhysicsRecovery.Built(session)} with colliders built), {session.GetEntitiesOfType<Keen.VRage.Voxels.Components.Flora.FloraSectorComponent>().Count()} logical");
+			if (_serverLogMs != 0) GameLog.Instance.Info($"selftest: planet server: {_serverTicks} ticks and {(game - _serverGameTime).TotalSeconds:0.000} s of game time in {(now - _serverLogMs) / 1000.0:0.000} s; flora sectors {session.GetEntitiesOfType<Keen.VRage.Voxels.Components.Flora.PlanetFloraSectorPhysicsComponent>().Count()} with physics,{session.GetEntitiesOfType<Keen.VRage.Voxels.Components.Flora.FloraSectorComponent>().Count()} logical");
 			_serverGameTime = game;
 			_serverTicks = 0;
 			_serverLogMs = now;

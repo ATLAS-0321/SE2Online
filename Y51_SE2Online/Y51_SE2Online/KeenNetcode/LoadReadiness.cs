@@ -32,7 +32,7 @@ namespace Y51_SE2Online.KeenNetcode;
 /// </summary>
 internal static class LoadReadiness
 {
-	private const double GridMeters = 200, PreloadHalfMeters = 48, PreloadMoveMeters = 50, FloraMeters = 150;
+	private const double GridMeters = 200, PreloadHalfMeters = 48, PreloadMoveMeters = 50;
 	private const long IdleWithinMs = 1000, EmptyWorldMs = 5000;
 
 	/// <summary>Set by the main thread while the loading screen waits for the world (JoinStatusUi).</summary>
@@ -53,7 +53,7 @@ internal static class LoadReadiness
 	private static bool _preloadDone;
 	private static Vector3D _preloadAt;
 	private static bool _resourcesStarted, _resourcesDone;
-	// When everything near the player (world, character, grids, terrain, flora) was first ready, -1 while it is not.
+	// When everything near the player (world, character, grids, terrain) was first ready, -1 while it is not.
 	private static long _nearbyMs = -1;
 	private static bool _texturesLeft;
 	private static Vector3D? _frozenAt;
@@ -260,8 +260,6 @@ internal static class LoadReadiness
 
 	private static Probe Details(Session session, PlayerControllerComponent controller, Vector3D at, bool nearby, long now)
 	{
-		int flora = FloraPhysicsRecovery.PendingNear(at, FloraMeters);
-		nearby &= flora == 0;
 		if (!nearby) _nearbyMs = -1;
 		else if (_nearbyMs < 0) _nearbyMs = now;
 		if (!_resourcesStarted)
@@ -270,7 +268,7 @@ internal static class LoadReadiness
 			if (session.TryGet<IClientResourceLoading>() is { } loading) WatchResources(loading.AwaitAllResourcesLoaded(), controller, _gen, ++_resourcesNo).SkipWait();
 			else _resourcesDone = true;
 		}
-		if (_resourcesDone && flora == 0) return Probe.Done;
+		if (_resourcesDone) return Probe.Done;
 		// The game's resource wait also holds for optional distant textures (up to a minute; 21.6 s for two far terrain
 		// textures on record): once everything near the player is ready it gets only WorldReadiness.TextureWaitMs more.
 		if (nearby && !WorldReadiness.TexturesHeld(now - _nearbyMs))
@@ -279,7 +277,7 @@ internal static class LoadReadiness
 			_texturesLeft = true;
 			return Probe.Done;
 		}
-		return new Probe(false, _resourcesDone ? 0.75 : 0.25, flora > 0 ? $"{flora} flora sector{(flora == 1 ? "" : "s")} nearby" : "terrain detail and textures");
+		return new Probe(false, _resourcesDone ? 0.75 : 0.25, "terrain detail and textures");
 	}
 
 	private static async KTask WatchResources(KTask loading, object lifetime, int gen, int no)
