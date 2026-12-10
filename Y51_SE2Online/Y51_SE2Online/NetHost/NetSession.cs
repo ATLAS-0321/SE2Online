@@ -433,7 +433,9 @@ internal sealed partial class NetSession
 		{
 			if (_o.Host && HostWorld.Current != null)
 			{
-				var access = LoadAccess(AccessPath(_o.Dedicated));
+				string accessPath = AccessPath(_o.Dedicated);
+				if (!_o.Dedicated && CloudWorldAccess.WorldKey(HostWorld.Current?.ServerSession) != null) CloudWorldAccess.SeedAccess(accessPath);
+				var access = LoadAccess(accessPath);
 				var (permissions, permissionsFolder, playersFile) = LoadPermissions(access);
 				host = new HostSession(transport, _log, HostWorld.Current, HostWorld.Current.Keys, new HostSyncOptions
 				{

@@ -503,11 +503,12 @@ internal static class MpMenu
     {
         HostingWanted = true;
         NetMode.Kind = SessionKind.Coop;
+        GameLog.Instance.Info("menu: hosting on the game's co-op netcode");
+        // With no world yet, MpPlugin.CoopHostTick starts hosting when one loads: the host's admins and bans are per world.
+        if (!OpenHostedWorld()) { Report("Hosting is on. Load or create a world and players can join it."); return; }
         if (MpPlugin.Controller is { State: OnlineSessionState.Offline } controller) controller.Request(Settings.HostOptions(false), MpClock.NowMs());
         else NetSession.Current?.SetAdvertise(Settings.Advertise);
-        GameLog.Instance.Info("menu: hosting on the game's co-op netcode");
-        Report(OpenHostedWorld() ? "Your world is open to players. Its join code is on the game's Multiplayer screen."
-            : "Hosting is on. Load or create a world and players can join it.");
+        Report("Your world is open to players. Its join code is on the game's Multiplayer screen.");
     }
 
     /// <summary>Opens the loaded world to Steam friends and its join code; false when no world is loaded.</summary>

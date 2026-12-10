@@ -127,6 +127,8 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		IdentityCarryOver.Install(_harmony, _log);
 		_harmony.Patch(AccessTools.Method(typeof(Keen.Game2.GameAppComponent), nameof(Keen.Game2.GameAppComponent.LoadGameAsync)), prefix: M(nameof(LocalGamePrefix)));
 		_harmony.Patch(AccessTools.Method(typeof(Keen.Game2.GameAppComponent), nameof(Keen.Game2.GameAppComponent.LoadNetworkClientAsync)), prefix: M(nameof(KeenJoinPrefix)));
+		if (AccessTools.TypeByName("Keen.Game2.Bootstrap.Game.NetworkClient.NetworkClientSessionProviderComponent") is { } provider)
+			_harmony.Patch(AccessTools.Method(provider, "Init"), postfix: M(nameof(GameJoinProviderPostfix)));
 		_harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Core.Game.Systems.Session), "Update"), postfix: new HarmonyMethod(typeof(HostWorld), nameof(HostWorld.SessionUpdatePostfix)));
 		var bootstrap = new[]
 		{
@@ -171,6 +173,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("fresh grids kept from trash removal", () => KeenNetcode.FreshGridGuard.Install(_harmony));
 		Optional("abandoned contracts deleted once", () => KeenNetcode.ContractDeleteGuard.Install(_harmony));
 		Optional("no Multiplayer Needed screen", () => KeenNetcode.MultiplayerNeededSkip.Install(_harmony));
+		Optional("persistent world bans drop membership", () => KeenNetcode.CloudWorldAccess.Install(_harmony));
 		Optional("hosted worlds keep running while the host is in a menu", () => KeenNetcode.HostPauseGuard.Install(_harmony));
 		Optional("turrets look past targets their own grid blocks", () => TurretRelations.InstallRetarget(_harmony));
 		Optional("missions and contracts for players", () => ClientWorld.InstallMissions(_harmony));
@@ -490,6 +493,20 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		else RequestKeenJoin(sessionID);
 		__result = Keen.VRage.Library.Threading.TaskExtensions.StripResult(Keen.VRage.Library.Threading.Task.FromResult(true));
 		return false;
+	}
+
+	// A persistent (cloud) world whose lease another member holds is joined by the game's cloud world loader: it builds its
+	// network client straight from the host's lobby, past LoadNetworkClientAsync. SE2 Online rides that connection (the
+	// host's gate holds the game's hello until SE2 Online admits the player), without a second join of its own.
+	private static void GameJoinProviderPostfix(object ob)
+	{
+		if (DedicatedRuntime.Requested || Controller is not { State: OnlineSessionState.Offline, Current: null, Busy: false } controller || MpMenu.Settings == null) return;
+		if (Traverse.Create(ob).Property("SessionId").GetValue() is not Keen.VRage.Core.Services.GameSessions.GameSessionID session) return;
+		var options = MpMenu.Settings.KeenJoinOptions(session);
+		options.KeenSession = null;
+		NetMode.Kind = SessionKind.Coop;
+		GameLog.Instance.Info($"session: the game is joining {session} itself (persistent world); SE2 Online rides its connection");
+		controller.Request(options, MpClock.NowMs());
 	}
 
 	// Joins started by a launch option or by the game's own join screens carry the player's settings (name, name tags,

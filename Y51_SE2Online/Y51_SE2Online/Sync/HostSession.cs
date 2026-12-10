@@ -1957,6 +1957,9 @@ public sealed partial class HostSession : IStorySink
 	/// <summary>Network thread: a player's replication frame for the engine transport (Engine/Y51ServerTransport).</summary>
 	public static Func<PeerId, byte[], bool>? EngineUpstream;
 
+	/// <summary>Network thread: an admin banned this Steam account (KeenNetcode/CloudWorldAccess drops its world membership).</summary>
+	public static Action<ulong>? AccountBanned;
+
 	/// <summary>A replication frame or state message to one player (any thread); false if it is not synced.</summary>
 	public bool SendEngine(PeerId peer, byte[] message, bool state)
 	{

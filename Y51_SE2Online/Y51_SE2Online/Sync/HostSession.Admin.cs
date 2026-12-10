@@ -307,7 +307,11 @@ public sealed partial class HostSession
 			if (r.Action == AdminAction.Ban) result = _o.Access.Ban(account, name, r.Reason, r.Minutes, actorName, now);
 			else if (!Remove(r.Target, new RemovalNotice(false, SocialState.Clean(r.Reason, 200), null, actorName, _o.SessionName))) return "That player is not connected.";
 			else result = $"Kicked {name}.";
-			if (r.Action == AdminAction.Ban) RemoveAccount(account, new RemovalNotice(true, SocialState.Clean(r.Reason, 200), r.Minutes == 0 ? null : now + r.Minutes * 60000L, actorName, _o.SessionName));
+			if (r.Action == AdminAction.Ban)
+			{
+				RemoveAccount(account, new RemovalNotice(true, SocialState.Clean(r.Reason, 200), r.Minutes == 0 ? null : now + r.Minutes * 60000L, actorName, _o.SessionName));
+				AccountBanned?.Invoke(account);
+			}
 			string why = SocialState.Clean(r.Reason, 200);
 			Announce((r.Action == AdminAction.Ban ? $"{name} was banned {(r.Minutes == 0 ? "permanently" : "for " + AccessList.Remaining(r.Minutes * 60000L))}" : $"{name} was kicked")
 				+ $" by {actorName}." + (string.IsNullOrWhiteSpace(why) ? " No reason given." : " Reason: " + why));

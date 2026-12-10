@@ -158,7 +158,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 
 	public void SetWorldSession(WorldSessionComponent world) => _worldSession = world;
 
-	private Session? ServerSession => _worldSession?.OwnedSession;
+	internal Session? ServerSession => _worldSession?.OwnedSession;
 
 	// Own netcode: the accept carries the mod list and missions flag, so they must have been read for this world first.
 	// Co-op: the game's own server networking admits the player once SE2 Online's join check passed (KeenCoop).
@@ -182,7 +182,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	{
 		get
 		{
-			try { return MpPlugin.App?.SaveContainerId()?.ToString() ?? WorldName; }
+			try { return CloudWorldAccess.WorldKey(ServerSession) ?? MpPlugin.App?.SaveContainerId()?.ToString() ?? WorldName; }
 			catch (Exception) { return WorldName; }
 		}
 	}
