@@ -526,6 +526,8 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		}
 		public void StartMode(MpOptions options)
 		{
+			// Our browser or an IP join reaches a dedicated server on SE2 Online's own netcode; only a Keen invite or join code rides co-op.
+			if (options.Join && !DedicatedRuntime.Requested) NetMode.Kind = options.KeenAttached ? SessionKind.Coop : SessionKind.DedicatedClient;
 			try
 			{
 				_plugin.InstallMode(options);
