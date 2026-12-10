@@ -493,20 +493,30 @@ internal static class MpMenu
 
     public static void RefreshFriends() => Queue(() => _nextScan = 0);
 
-    // SE2 4.2 hosts every world a player loads (a hidden Steam session); hosting opens it to Steam friends and its join code.
+    /// <summary>Set by Start hosting, as in 0.18.19: the next world loaded (or the one open now) is opened to players and
+    /// listed. A world loaded without it still runs SE2 Online for the game's invites and join codes, unlisted.</summary>
+    public static volatile bool HostingWanted;
+
+    // SE2 4.2 hosts every world a player loads (a hidden Steam session) on its own co-op netcode; SE2 Online rides it.
     // SE2 Online's own host runs only on the dedicated runner (NetMode).
     private static void HostCoop()
     {
-        if ((MpPlugin.App?.ClientSession() is { } session ? Keen.VRage.Core.Game.Components.GameEntityExtensions.TryGet<Keen.Game2.Simulation.Replication.IGameHost>(session) : null) is not { } host)
-        {
-            Report("Load or start a world first, then host it: SE2 4.2 hosts the world you play.");
-            return;
-        }
+        HostingWanted = true;
         NetMode.Kind = SessionKind.Coop;
-        host.SetFriendsCanJoin(true);
         if (MpPlugin.Controller is { State: OnlineSessionState.Offline } controller) controller.Request(Settings.HostOptions(false), MpClock.NowMs());
-        GameLog.Instance.Info("menu: hosting this world for Steam friends with the game's co-op netcode");
-        Report("Your world is open to Steam friends. Its join code is on the game's Multiplayer screen.");
+        else NetSession.Current?.SetAdvertise(Settings.Advertise);
+        GameLog.Instance.Info("menu: hosting on the game's co-op netcode");
+        Report(OpenHostedWorld() ? "Your world is open to players. Its join code is on the game's Multiplayer screen."
+            : "Hosting is on. Load or create a world and players can join it.");
+    }
+
+    /// <summary>Opens the loaded world to Steam friends and its join code; false when no world is loaded.</summary>
+    internal static bool OpenHostedWorld()
+    {
+        if ((MpPlugin.App?.ClientSession() is { } session ? Keen.VRage.Core.Game.Components.GameEntityExtensions.TryGet<Keen.Game2.Simulation.Replication.IGameHost>(session) : null) is not { } host)
+            return false;
+        host.SetFriendsCanJoin(true);
+        return true;
     }
 
     public static void Activate(MpOptions options)
@@ -537,7 +547,7 @@ internal static class MpMenu
         MpPlugin.Controller.Request(options, MpClock.NowMs());
     }
 
-    public static void Leave() => Queue(() => { if (!Busy) Request(null); });
+    public static void Leave() => Queue(() => { if (!Busy) { HostingWanted = false; Request(null); } });
     /// <summary>Joins the last server again.</summary>
     public static void Retry() => RetryThen(null);
 

@@ -138,6 +138,15 @@ internal static class KeenCoop
 			Reject(__instance, peer);
 			return false;
 		}
+		// Same rule as the host's own Steam link: the allow list and friends-only setting refuse before any join check.
+		ulong joiner = steamId.Value;
+		if (MpPlugin.Controller?.Current is { Host: true } hosting && !((hosting.Allow.Count == 0 || hosting.Allow.Contains(joiner))
+			&& (!hosting.FriendsOnly || Steamworks.SteamFriends.GetFriendRelationship(new Steamworks.CSteamID(joiner)) == Steamworks.EFriendRelationship.k_EFriendRelationshipFriend)))
+		{
+			_log.Info($"co-op gate: refusing {joiner}: not on the host's allow list or not a Steam friend (friends only)");
+			Reject(__instance, peer);
+			return false;
+		}
 		lock (Held)
 		{
 			if (!Held.ContainsKey(peer)) _log.Info($"co-op gate: holding {steamId} until SE2 Online admits it");
@@ -149,6 +158,8 @@ internal static class KeenCoop
 	private static void ServerPollPostfix(GameServerNetworkingComponent __instance)
 	{
 		if (NetMode.Own) return;
+		// The game caps a co-op world at GameCoreConfiguration.MaxPlayers (4) with the host; SE2 Online's player limit applies.
+		if (MpPlugin.Controller?.Current is { Host: true } hosting) __instance._maxRemotePlayers = Math.Max(1, hosting.MaxPlayers - 1);
 		if (!ReferenceEquals(_server, __instance))
 		{
 			_server = __instance;

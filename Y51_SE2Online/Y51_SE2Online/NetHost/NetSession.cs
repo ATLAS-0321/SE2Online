@@ -118,13 +118,16 @@ internal sealed partial class NetSession
 
 	public void Disconnect(PeerId peer, int code, string reason) => _transport?.Disconnect(peer, code, reason);
 
+	/// <summary>Start hosting on a co-op world SE2 Online already hosts unlisted: the server browser follows it on the net thread.</summary>
+	public void SetAdvertise(bool on) => _o.Advertise = on;
+
 	/// <summary>A listen host saved settings while hosting: listing, join and world rules change without restarting hosting.</summary>
 	public void ApplyHostSettings(OnlineSettings before, OnlineSettings after, IReadOnlyList<string> changes)
 	{
 		if (!_o.Host || _o.Dedicated) return;
 		_o.MaxPlayers = after.MaxPlayers;
 		_o.FriendsOnly = after.FriendsOnly;
-		_o.Advertise = after.Advertise;
+		_o.Advertise = after.Advertise && (NetMode.Own || MpMenu.HostingWanted);
 		_o.SessionName = after.SessionName.Trim();
 		_o.Description = after.Description.Trim();
 		_o.PublicAddress = after.PublishedAddress;

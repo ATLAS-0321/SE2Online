@@ -344,16 +344,21 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	private static object? _coopHosted;
 
 	// SE2 4.2 hosts every world a player loads (a hidden Steam session players join by invite or join code), so SE2 Online
-	// hosts it too, once per world: the join check, admin, chat and the rest then cover every co-op player.
+	// hosts it too, once per world: the join check, admin, chat and the rest then cover every co-op player. Only a world
+	// the player chose to host (Start hosting, as in 0.18.19) is opened to friends and listed in the server browser.
 	private static void CoopHostTick(Keen.Game2.GameAppComponent app)
 	{
-		if (NetMode.Own || Controller is not { State: OnlineSessionState.Offline } controller || MpMenu.Settings == null) return;
+		if (NetMode.Own || Controller is not { } controller || MpMenu.Settings == null) return;
 		if (app.ServerSession() is not { } server || app.ClientSession() == null || HostWorld.Current?.WorldLoaded != true || app.IsTransitioning()) return;
 		KeenCoop.ReadJoinCode(app);
 		if (ReferenceEquals(_coopHosted, server)) return;
 		_coopHosted = server;
-		GameLog.Instance.Info("session: hosting this co-op world with SE2 Online on the game's own connection");
-		controller.Request(MpMenu.Settings.HostOptions(false), MpClock.NowMs());
+		if (MpMenu.HostingWanted) MpMenu.OpenHostedWorld();
+		if (controller.State != OnlineSessionState.Offline) return;
+		var options = MpMenu.Settings.HostOptions(false);
+		if (!MpMenu.HostingWanted) options.Advertise = false;
+		GameLog.Instance.Info("session: hosting this co-op world with SE2 Online on the game's own connection" + (MpMenu.HostingWanted ? "" : " (unlisted: Start hosting lists it)"));
+		controller.Request(options, MpClock.NowMs());
 	}
 
 	public static void Tick(Keen.Game2.GameAppComponent app)
