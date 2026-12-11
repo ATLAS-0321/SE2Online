@@ -493,9 +493,9 @@ internal static class MpMenu
 
     public static void RefreshFriends() => Queue(() => _nextScan = 0);
 
-    /// <summary>Set by Start hosting, as in 0.18.19: the next world loaded (or the one open now) is opened to players and
-    /// listed. A world loaded without it still runs SE2 Online for the game's invites and join codes, unlisted.</summary>
-    public static volatile bool HostingWanted;
+    /// <summary>A world's Multiplayer Enabled/Disabled button (on by default): every world loaded is opened to players and
+    /// listed with the host settings. Disabled, a world still runs SE2 Online for the game's invites, unlisted.</summary>
+    public static volatile bool HostingWanted = true;
 
     // SE2 4.2 hosts every world a player loads (a hidden Steam session) on its own co-op netcode; SE2 Online rides it.
     // SE2 Online's own host runs only on the dedicated runner (NetMode).
@@ -514,7 +514,7 @@ internal static class MpMenu
     /// <summary>A world's "Host with SE2 Online" switch (load and new game details): on arms hosting for the world it starts.</summary>
     public static void WantHosting(bool on) => Queue(() =>
     {
-        if (!on) { HostingWanted = false; return; }
+        if (!on) { HostingWanted = false; NetSession.Current?.SetAdvertise(false); return; }
         if (Settings != null) Activate(Settings.HostOptions(false));
     });
 
@@ -562,7 +562,7 @@ internal static class MpMenu
         MpPlugin.Controller.Request(options, MpClock.NowMs());
     }
 
-    public static void Leave() => Queue(() => { if (!Busy) { HostingWanted = false; Request(null); } });
+    public static void Leave() => Queue(() => { if (!Busy) Request(null); });
     /// <summary>Joins the last server again.</summary>
     public static void Retry() => RetryThen(null);
 
