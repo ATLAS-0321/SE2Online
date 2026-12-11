@@ -66,7 +66,20 @@ internal static class AnimSyncProbe
 		// SE2 4.2 has no flora sector physics signal any more (clients spawn the sector entity themselves).
 		harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Voxels.Components.Flora.FloraSectorComponent), nameof(Keen.VRage.Voxels.Components.Flora.FloraSectorComponent.SetBuilder)),
 			prefix: new HarmonyMethod(typeof(AnimSyncProbe), nameof(SetBuilderPrefix)));
+		// SE2 4.2 no longer sends tool, gun and reload keys in the blackboard: each game feeds them from the tool's replicated state.
+		foreach (var name in FeederEvents)
+			harmony.Patch(AccessTools.Method(typeof(CharacterAnimationFeederComponent), name), postfix: new HarmonyMethod(typeof(AnimSyncProbe), nameof(FeederPostfix)));
 	}
+
+	private static readonly string[] FeederEvents = ["OnToolCreated", "OnToolActiveChanged", "OnToolWorkingChanged", "OnAimingDownSightsChanged", "OnReloadingChanged", "OnShotFired"];
+	private static readonly List<(Entity Entity, int Event)> FeederSeen = new();
+
+	private static void FeederPostfix(Component __instance, System.Reflection.MethodBase __originalMethod)
+	{
+		lock (Sync) FeederSeen.Add((__instance.Entity, Array.IndexOf(FeederEvents, __originalMethod.Name)));
+	}
+
+	private static string Feeds(int[] n) => string.Join(", ", FeederEvents.Select((e, i) => $"{e[2..]} {n[i]}"));
 
 	private static int _sectorSignals, _sectorSignalsNoEntity, _sectorBuilds;
 
@@ -173,6 +186,13 @@ internal static class AnimSyncProbe
 		string nearest = me is { } at && others.Count > 0 ? $"{others.Min(o => Vector3D.Distance(o, at)):0} m" : "-";
 		GameLog.Instance.Info($"selftest: anim scene: {others.Count} other animated entities (nearest {nearest}), {_remoteFrames} remote character frames, {_remoteEvents} remote blackboard changes, motion playback {(interpolation == null ? "absent (in-process scene)" : MotionInterpolationSettings.Instance.Interpolate ? "on" : "off")}");
 		_remoteFrames = _remoteEvents = 0;
+		int[] remoteFeeds = new int[FeederEvents.Length], ownFeeds = new int[FeederEvents.Length];
+		lock (Sync)
+		{
+			foreach (var (entity, feed) in FeederSeen) (own.Contains(entity) ? ownFeeds : remoteFeeds)[feed]++;
+			FeederSeen.Clear();
+		}
+		GameLog.Instance.Info($"selftest: anim tool feed: remote characters {Feeds(remoteFeeds)}; own {Feeds(ownFeeds)}");
 		foreach (var (category, s) in ByCategory.ToList())
 		{
 			GameLog.Instance.Info($"selftest: anim {category}: {s.Events} blackboard changes ({s.OwnStamp} stamped by the character's own sample, {s.HeldEvents} held to the body), animation ahead of body {Describe(s.Lead)} ms; body behind newest sample {Describe(s.Behind)} ms; body vs server {Describe(s.Error, 100)} cm over {s.Error.Count} frames ({s.Late} unresolved, {s.Held} blending), client frame {Describe(FrameSteps)} ms");
