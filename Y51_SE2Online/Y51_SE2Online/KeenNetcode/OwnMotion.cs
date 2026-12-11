@@ -188,8 +188,7 @@ internal static class OwnMotion
 	private static SessionIds? _clientIds;
 	private static Session? _idsSession;
 	private static long _nextScanMs, _statsLogMs, _ackedMs, _vanillaUntilMs, _ackCount, _errorLogMs;
-	// When the newest ack of this epoch arrived, matched or not (only the log tells the two fallbacks apart). Starts over
-	// with each server and each epoch: an ack of the last one is no answer to this one's inputs.
+	// The newest ack of this server and epoch, matched or not (only the fallback's log line reads it).
 	private static long _anyAckMs = NoAckYet;
 	private const long NoAckYet = long.MinValue / 4;
 
@@ -1039,11 +1038,8 @@ internal static class OwnMotion
 	// Reference model (both sides alike): dampers that are on brake against the frame, the ship while it is the frame, space
 	// otherwise. The game keeps the target of relative dampers (RelativeDampeningData.Target) on the server only, so a
 	// player's game braked against space while the server braked against the ship (5-9 m/s apart in a flying ship). Each
-	// side sets the target from its own frame each tick; dampers off lose it.
-	// Set and cleared the way Keen's own RequestRelativeDampenerSetInternal does: the character's movement component
-	// watches the scene for the target's removal and lets go of it then. Set bare, a target that left the scene stayed:
-	// Keen's UpdateTargetDistances (every tick, both sides) and DampeningComponent.Serialize (each save, server) read it
-	// through Entity.FromDataEntity without a null check (KeenGuards guards the first too).
+	// side sets the target from its own frame each tick; dampers off lose it. Set with Keen's removal watch (LockBrake):
+	// UpdateTargetDistances and DampeningComponent.Serialize read the target without a null check.
 	private static void BrakeAgainstFrame(Entity character, uint frameId, SessionIds ids)
 	{
 		Entity? ship = DampersOn(character) && frameId != 0 && ids.TryGet(frameId, out Entity frame) && !EngineCodec.IsDead(frame) ? frame : null;
@@ -1056,9 +1052,8 @@ internal static class OwnMotion
 			LockBrake(character, ship);
 	}
 
-	// Keen's set: clear (which drops the removal watch of the last target, if any), watch again, set. Its watch is a
-	// plain list (Keen.VRage.Library.Utils.EventCore): every set adds one entry and every clear removes one, so the two
-	// stay paired only if every set goes through a clear first.
+	// As Keen's RequestRelativeDampenerSetInternal: clear, watch, set. The watch is a plain list (EventCore), so every set
+	// must go through a clear first or the entries pile up.
 	private static void LockBrake(Entity character, Entity ship)
 	{
 		if (character.TryGet<CharacterMovementComponent>() is not { } movement)
@@ -1077,11 +1072,8 @@ internal static class OwnMotion
 		else character.Data.TryRemove<RelativeDampeningData>();
 	}
 
-	// Player's game: the target above is this game's own (Keen never sends it to a client), renewed only on the ticks this
-	// game drives the character. Left behind when it stops (a lost step, a seat, the setting off), nobody renews it: it is
-	// dropped here, and a target that leaves the scene before that is dropped by the removal watch (LockBrake).
-	// The server keeps its target when it stops driving: a body the server moves (a player away, Keen's movement after
-	// a lost step) brakes against the ship it stands in, and the removal watch covers it if that ship goes.
+	// Player's game, when it stops driving: nothing renews its own target after that. The server keeps its target instead:
+	// a body it moves (a player away, Keen's movement) still brakes against its ship, and the removal watch covers it.
 	private static void ReleaseBrake(Entity? character)
 	{
 		if (character != null && !EngineCodec.IsDead(character) && character.Data.Has<RelativeDampeningData>())

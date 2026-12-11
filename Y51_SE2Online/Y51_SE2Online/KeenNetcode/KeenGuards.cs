@@ -161,14 +161,9 @@ internal static class KeenGuards
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
-	// CharacterMovementComponent.UpdateTargetDistances (a rigid body job on both sides) reads the entity of
-	// RelativeDampeningData.Target without a check. Keen clears that data when the target leaves the world only for a target
-	// it set itself (RequestRelativeDampenerSetInternal subscribes OnEntityRemoved). In 0.18.19 OwnMotion.BrakeAgainstFrame
-	// set it directly on both sides, with no subscription, so a ship that left this world (ground down, split, merged,
-	// streamed out, removed) while the character still braked against it threw NullReferenceException every tick: the
-	// player's game crashed 4 times, each a few seconds into the 10 s the server moves the character after a lost step, the
-	// only time this game stops renewing the target. OwnMotion now subscribes as Keen does (LockBrake); this stays for any
-	// target set without one (another mod, a future path). Cleared here as Keen clears a target out of range.
+	// CharacterMovementComponent.UpdateTargetDistances (both sides, every tick) reads RelativeDampeningData.Target's entity
+	// without a null check: a target that left the scene without Keen's removal watch (OwnMotion.LockBrake) threw every
+	// tick. Released here as Keen releases a target out of range.
 	private static bool TargetDistancesPrefix(Keen.Game2.Simulation.WorldObjects.Characters.CharacterMovementComponent __instance,
 		in Keen.Game2.Simulation.WorldObjects.Movement.RelativeDampeningData relativeData)
 	{
