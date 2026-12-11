@@ -1364,7 +1364,10 @@ internal static class OwnMotion
 		public Entity? SeatGrid;
 		public byte Expected;
 		public uint AppliedSeq;
-		public long Resyncs, LogMs, ResyncMs, RealMs, RealSeen, HeldSinceMs;
+		// The applied tick ran on a guess not settled yet (Sync.OwnInputBuffer.Provisional), and since when acks are held
+		// back for it (GuessAcks).
+		public bool AppliedProvisional, HoldingAcks;
+		public long Resyncs, LogMs, ResyncMs, RealMs, RealSeen, HeldSinceMs, AcksHeldSinceMs, AcksHeldTotal;
 		public int DepthPeak, SkipsToAsk;
 		public readonly SkipAsker Asker = new();
 		// The picture time (the server time its game showed, 100 ns ticks) each recent input was worked out with (under Gate).
@@ -1555,13 +1558,26 @@ internal static class OwnMotion
 				double lagMs = RefModel ? ShownLagMs(player, player.AppliedSeq) : double.NaN;
 				var pose = PoseOf(character, player.AppliedSeq, player.Epoch, ids, player.Toggles, double.IsNaN(lagMs) ? 0f : (float)((lagMs + ShownLagExtraMs) / 1000.0));
 				if (pose.State is byte after && OwnState.ForcedBy(player.Expected, after, player.BoostHeld)) pose = pose with { State = (byte)(after | OwnState.Forced) };
-				// Skips ride one per ack; a lost ack loses its skip, and the queue asks again later.
-				if (player.SkipsToAsk > 0 && pose.State is byte asked)
+				// Not sent while the pose rests on a guessed input: the player's game eased its view toward the guess's turn and
+				// back when the real input landed (a flutter on every stall). Acks are unreliable, so a held one is a lost one to
+				// every version of the game; after GuessAckHoldMs they go out again, inside its 1.5 s fallback whatever this
+				// server's tick rate.
+				if (!GuessAcksOff && player.AppliedProvisional && (!player.HoldingAcks || now - player.AcksHeldSinceMs < GuessAckHoldMs))
 				{
-					pose = pose with { State = (byte)(asked | OwnState.Skip) };
-					player.SkipsToAsk--;
+					if (!player.HoldingAcks) { player.HoldingAcks = true; player.AcksHeldSinceMs = now; }
+					player.AcksHeldTotal++;
 				}
-				host.SendOwnMotion(clientId, pose, reliable: false);
+				else
+				{
+					if (!player.AppliedProvisional) player.HoldingAcks = false;
+					// Skips ride one per ack; a lost ack loses its skip, and the queue asks again later.
+					if (player.SkipsToAsk > 0 && pose.State is byte asked)
+					{
+						pose = pose with { State = (byte)(asked | OwnState.Skip) };
+						player.SkipsToAsk--;
+					}
+					host.SendOwnMotion(clientId, pose, reliable: false);
+				}
 				player.AppliedSeq = 0;
 			}
 			if (player.ResyncHeld)
@@ -1627,6 +1643,7 @@ internal static class OwnMotion
 			player.AppliedSeq = take.Ack;
 			lock (player.Gate)
 			{
+				player.AppliedProvisional = player.Inputs.Provisional;
 				player.DepthPeak = Math.Max(player.DepthPeak, player.Inputs.Depth);
 				if (player.Paced && player.Toggles) player.SkipsToAsk += player.Asker.Observe(player.Inputs.Surplus, player.Inputs.Depth, now);
 			}
@@ -1639,7 +1656,7 @@ internal static class OwnMotion
 				var b = player.Inputs;
 				lock (player.Gate)
 				{
-					GameLog.Instance.Info($"own motion: ClientId {clientId}: {b.Applied} ticks, {b.Real} of the player's inputs applied, {b.Depth} waiting, {b.Guessed} guessed ({b.Late} late, {b.Rewound} turned into extra ticks), {b.Skipped} idle skipped, {b.Merged} merged ({b.PutOff} ticks put off while fast), deepest queue {player.DepthPeak} since the last report, {player.Asker.Asked} tick skips asked{(player.Paced ? "" : " (its game does not skip)")}, {player.Dropped} over the rate, {player.Resyncs} resyncs, catch-up ticks waited for input {_inputWaits} times ({_inputWaitsServed} got it), {_holdRuns} catch-ups held still for {_heldTicks} ticks; {OwnStatePrediction.Blocked} of Keen's own toggle requests left to the inputs (all players)");
+					GameLog.Instance.Info($"own motion: ClientId {clientId}: {b.Applied} ticks, {b.Real} of the player's inputs applied, {b.Depth} waiting, {b.Guessed} guessed ({b.Late} late, {b.Rewound} turned into extra ticks), {b.Skipped} idle skipped, {b.Merged} merged ({b.PutOff} ticks put off while fast), deepest queue {player.DepthPeak} since the last report, {player.Asker.Asked} tick skips asked{(player.Paced ? "" : " (its game does not skip)")}, {player.Dropped} over the rate, {player.Resyncs} resyncs, {player.AcksHeldTotal} acks held back on a guess, catch-up ticks waited for input {_inputWaits} times ({_inputWaitsServed} got it), {_holdRuns} catch-ups held still for {_heldTicks} ticks; {OwnStatePrediction.Blocked} of Keen's own toggle requests left to the inputs (all players)");
 					player.DepthPeak = 0;
 				}
 			}
@@ -1812,6 +1829,10 @@ internal static class OwnMotion
 	private const long CatchUpMs = 8, InputWaitMs = 4;
 
 	private static readonly bool SlowMergeOff = System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "slowmerge:off");
+
+	// -y51online:guessacks:off (server): acks of ticks that ran on a guessed input are sent as before.
+	private static readonly bool GuessAcksOff = System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "guessacks:off");
+	private const long GuessAckHoldMs = 1000;
 
 	private static float RelativeSpeed(Entity character, in RigidBodyData body)
 		=> Parent(character) is { } support && !EngineCodec.IsDead(support) && support.Data.TryGet<RigidBodyData>(out var under)

@@ -304,6 +304,22 @@ public sealed class OwnInputBuffer
 	/// <summary>The input for the next tick is here (no guess needed).</summary>
 	public bool HasNext => _started && _queued.ContainsKey(_next);
 
+	/// <summary>A guessed tick in the last <see cref="SettleTicks"/> whose real input may still arrive: the character's
+	/// pose includes the guess (the last turn repeated), so an ack now shows the player's game a facing the server takes
+	/// back once the input lands. Each input message repeats the last <see cref="OwnInputs.Redundancy"/> inputs, so once a
+	/// real input that many newer is here, the guessed one was lost for good and no longer counts.</summary>
+	public bool Provisional
+	{
+		get
+		{
+			foreach (uint seq in _guessed.Keys)
+				if (!Seq.Newer(seq, _next) && Seq.Diff(_next, seq) <= SettleTicks && Seq.Diff(_lastReal, seq) < OwnInputs.Redundancy) return true;
+			return false;
+		}
+	}
+
+	public const int SettleTicks = 60;
+
 	/// <summary>Ticks of input waiting, holes included.</summary>
 	public int Depth => _started && !Seq.Newer(_next, _newest) ? Seq.Diff(_newest, _next) + 1 : 0;
 
@@ -347,6 +363,9 @@ public sealed class OwnInputBuffer
 				_jumpOwed |= input.Jump && !guess.Jump;
 				_togglesOwed ^= input.Toggles;
 				Late++;
+				// Settled: that tick now counts as run on the real input. Packets of a stall arrive out of order; one carrying an
+				// older input then rewound to it and ran this one a second time (its turn twice: the facing stayed off for good).
+				if (Seq.Newer(seq, _lastReal)) _lastReal = seq;
 			}
 			return;
 		}
