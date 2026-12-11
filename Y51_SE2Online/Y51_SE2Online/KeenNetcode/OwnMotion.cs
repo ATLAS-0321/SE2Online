@@ -141,6 +141,7 @@ internal static class OwnMotion
 		harmony.Patch(AccessTools.Method(sync, "SyncMotionState"), prefix: Hook(nameof(SyncMotionPrefix)));
 		harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Physics.Components.CharacterPhysicsComponent), "UpdateOrientationConstraint"), prefix: Hook(nameof(OrientationConstraintPrefix)));
 		harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Physics.Havok.HavokSessionComponent), "CollectDataForCharacters"), prefix: Hook(nameof(CollectCharacterPrefix)));
+		harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Game.Multiplayer.Prediction.EntityMotionPredictionComponent), nameof(Keen.VRage.Game.Multiplayer.Prediction.EntityMotionPredictionComponent.SetRequested)), prefix: Hook(nameof(KeenPredictionPrefix)));
 		// SE2 4.2 runs CharacterMovementComponent.SnapOrientationForGroundedYaw on a predicting client too; snapping here as well
 		// turned a grounded character twice per tick and the server's ack turned it back.
 		if (!System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "ownyaw:off")
@@ -695,6 +696,18 @@ internal static class OwnMotion
 	/// <summary>Camera diagnostic (<see cref="CameraCreep"/>): eased shifts so far, and how far the last one moved the body.</summary>
 	internal static long Shifts => _shifts;
 	internal static volatile float LastShiftMeters;
+
+	// SE2 4.2 predicts the character the local player controls by itself (CharacterMotionPredictionComponent, fully or only its
+	// orientation), from commands its transport never sends here. Each tick it turned the character back to the facing it had
+	// captured before this game's correction, so the server's facing was never taken, and on the jetpack its boost prediction
+	// pushed on top of OwnStatePrediction's. The game's prediction stays unrequested while this one runs.
+	// A piloted ship (GridMotionPredictionComponent) is played back from the server's samples here, so the game's grid
+	// prediction would simulate it ahead of that playback from commands the server never gets: also left unrequested.
+	private static void KeenPredictionPrefix(Keen.VRage.Game.Multiplayer.Prediction.EntityMotionPredictionComponent __instance, ref Keen.VRage.Multiplayer.Prediction.MotionPredictionDefinition? tuning)
+	{
+		if (NetMode.Own && ClientEnabled && __instance is Keen.Game2.Client.WorldObjects.Character.Prediction.CharacterMotionPredictionComponent) tuning = null;
+		if (NetMode.Own && MpPlugin.App?.ServerSession() == null && NetSession.Current?.Client != null && __instance is Keen.Game2.Client.WorldObjects.CubeGrids.Prediction.GridMotionPredictionComponent) tuning = null;
+	}
 
 	private static void OrientationConstraintPrefix(ref WorldTransform wt, in SoftTransform st, in TransformChangeTypeData tcd)
 	{
