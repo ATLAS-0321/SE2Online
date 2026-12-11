@@ -141,7 +141,10 @@ internal static class OwnMotion
 		harmony.Patch(AccessTools.Method(sync, "SyncMotionState"), prefix: Hook(nameof(SyncMotionPrefix)));
 		harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Physics.Components.CharacterPhysicsComponent), "UpdateOrientationConstraint"), prefix: Hook(nameof(OrientationConstraintPrefix)));
 		harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Physics.Havok.HavokSessionComponent), "CollectDataForCharacters"), prefix: Hook(nameof(CollectCharacterPrefix)));
-		if (!System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "ownyaw:off"))
+		// SE2 4.2 runs CharacterMovementComponent.SnapOrientationForGroundedYaw on a predicting client too; snapping here as well
+		// turned a grounded character twice per tick and the server's ack turned it back.
+		if (!System.Linq.Enumerable.Contains(MpPlugin.LaunchArgs, MpOptions.Prefix + "ownyaw:off")
+			&& AccessTools.Method(typeof(CharacterMovementComponent), "SnapOrientationForGroundedYaw") == null)
 			harmony.Patch(AccessTools.Method(typeof(CharacterMovementComponent), "ApplyControlData"), postfix: Hook(nameof(GroundYawPostfix)));
 		OwnStatePrediction.Install(harmony);
 		if (!VoxelCutOff && AccessTools.Method(typeof(Keen.VRage.Voxels.Components.VoxelPhysicsComponent), "OnVoxelPhysicsChunkChanged") is { } chunkChanged)

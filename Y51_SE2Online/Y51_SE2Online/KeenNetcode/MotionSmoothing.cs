@@ -400,8 +400,8 @@ internal static class MotionSmoothing
 	{
 		if (KeenLerp == null) return double.PositiveInfinity;
 		var com = Keen.VRage.Library.Mathematics.Vector3D.Zero;
-		var old = KeenLerp(in a, in b, (float)fa, com).Transform;
-		var now = KeenLerp(in c, in d, (float)fc, com).Transform;
+		var old = KeenLerp(in a, in b, (float)fa, com, default).Transform;
+		var now = KeenLerp(in c, in d, (float)fc, com, default).Transform;
 		// Turned apart by more than half a degree: blended, whatever the distance (a spinning body).
 		float dot = Math.Abs(Keen.VRage.Library.Mathematics.Quaternion.Dot(old.Orientation, now.Orientation));
 		if (dot < 0.99999f) return double.PositiveInfinity;
@@ -544,9 +544,9 @@ internal static class MotionSmoothing
 						var com = CentreOfMass(entity);
 						var configuration = interpolation.Configuration;
 						var cursorAt = TimeSpan.FromTicks(at);
-						var pose = KeenEvaluate(history.Previous, history.Newest, cursorAt, com, configuration, out _, true);
+						var pose = KeenEvaluate(history.Previous, history.Newest, cursorAt, com, configuration, out _, true, null);
 						if (history.BlendDuration != TimeSpan.Zero)
-							pose = KeenLerp(in pose, KeenEvaluate(in history.BlendA, in history.BlendB, cursorAt, com, configuration, out _, true), 1f - (float)((cursorAt - history.BlendStart) / history.BlendDuration), com);
+							pose = KeenLerp(in pose, KeenEvaluate(in history.BlendA, in history.BlendB, cursorAt, com, configuration, out _, true, null), 1f - (float)((cursorAt - history.BlendStart) / history.BlendDuration), com, default);
 						_deckNext = pose.Transform;
 						_deckNextBody = pose.Body;
 						_deckNextCentre = Keen.VRage.Core.WorldTransform.Transform(in com, in pose.Transform);
@@ -627,8 +627,8 @@ internal static class MotionSmoothing
 		}
 	}
 
-	private delegate EntityMotionState EvaluateFn(in EntityMotionState previous, in EntityMotionState newest, TimeSpan cursor, Keen.VRage.Library.Mathematics.Vector3D centerOfMass, MotionInterpolationConfiguration configuration, out TimeSpan exactAt, bool holdAtLimit);
-	private delegate EntityMotionState LerpFn(in EntityMotionState a, in EntityMotionState b, float factor, Keen.VRage.Library.Mathematics.Vector3D centerOfMass);
+	private delegate EntityMotionState EvaluateFn(in EntityMotionState previous, in EntityMotionState newest, TimeSpan cursor, Keen.VRage.Library.Mathematics.Vector3D centerOfMass, MotionInterpolationConfiguration configuration, out TimeSpan exactAt, bool holdAtLimit, Keen.VRage.Library.Mathematics.Vector3? turn);
+	private delegate EntityMotionState LerpFn(in EntityMotionState a, in EntityMotionState b, float factor, Keen.VRage.Library.Mathematics.Vector3D centerOfMass, Keen.VRage.Library.Mathematics.Vector3 turn);
 	private static readonly EvaluateFn? KeenEvaluate = KeenDelegate<EvaluateFn>("Evaluate");
 	private static readonly LerpFn? KeenLerp = KeenDelegate<LerpFn>("Lerp");
 
