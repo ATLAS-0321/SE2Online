@@ -34,7 +34,6 @@ internal static class MpMenu
     private static readonly ConcurrentQueue<Action> Commands = new();
     private static readonly string SettingsPath = PluginPaths.Data("Y51_SE2Online.settings.json");
     private static IObservableDisposable _screen;
-    private static IObservableDisposable _playersScreen;
     private static long _nextDirectory;
     private static readonly string FavoritesPath = PluginPaths.Data("Y51_SE2Online.favorites.json");
     private static readonly HashSet<string> Favorites = LoadFavorites();
@@ -171,13 +170,15 @@ internal static class MpMenu
     {
         if (_communityButton != null) _communityButton.Content = CommunityPage.Unread > 0 ? $"Community ({CommunityPage.Unread})" : "Community";
     }
+    /// <summary>The game's Players screen (terminal, Multiplayer > Players), which carries SE2 Online's players panel.</summary>
     public static void OpenPlayers() => Queue(() =>
     {
-        if (_playersScreen != null) return;
-        var shared = JoinStatusUi.FindShared(MpPlugin.App);
-        if (shared == null) return;
-        _playersScreen = shared.CreateScreen<PlayersScreen>(new PlayersScreenViewModel(), showCursor: true, ScreenLayer.Top);
-        _playersScreen.OnDisposed += _ => _playersScreen = null;
+        if (MpPlugin.App?.ClientSession() is not { } session) { Message = "Join or load a world to see its players."; return; }
+        var ui = session.ExternalServices?.TryGet<Keen.Game2.Client.UI.InGame.InGameUI>();
+        var controller = session.SessionComponents.TryGet<Keen.Game2.Client.GameSystems.PlayerControl.ClientPlayersSessionComponent>()?.LocalPlayerController;
+        if (ui == null || controller == null) { Message = "Press F3 for the players."; return; }
+        ui.OpenTerminalScreen(new Keen.Game2.Simulation.StreamedUI.Terminal.InteractionInfo { InteractorEntity = controller.GetTopObservableEntity() },
+            Keen.Game2.Client.UI.TerminalScreen.TerminalScreenId.From(Keen.Game2.Client.UI.TerminalScreen.MultiplayerScreenMode.Players));
     });
     public static void JoinAddress(string address) => Activate(Settings.JoinAddressOptions(address));
 
@@ -341,7 +342,7 @@ internal static class MpMenu
             }
             catch (Exception ex) when (ex is System.Net.Sockets.SocketException or InvalidOperationException) { GameLog.Instance.WarnOnce("server-ping", "server browser: live ping is off: " + ex.Message); _nextPing = long.MaxValue; }
         }
-        if ((_screen == null && _playersScreen == null) || now < _nextScan) return;
+        if ((_screen == null && PlayersPanel.OpenCount == 0) || now < _nextScan) return;
         _nextScan = now + 3000;
         try
         {
@@ -395,15 +396,12 @@ internal static class MpMenu
         EmoteMenu.Tick(AdminAccess.InSession && !ChatUi.InputOpen && (free || EmoteMenu.IsOpen));
         if (chat && free && AdminAccess.InSession && !ChatUi.InputOpen) ChatUi.OpenInput(shared);
         if (AdminAccess.InSession) SuitBroadcast(app, broadcast && free && !ChatUi.InputOpen);
-        if (players)
-        {
-            if (_playersScreen != null) _playersScreen.Dispose();
-            else if (free) OpenPlayers();
-        }
+        // F3 opens the game's own Players screen, which carries SE2 Online's (KeenPlayersPanel); another bound key opens it too.
+        if (players && free && !string.Equals(Settings.PlayersKey, "F3", StringComparison.OrdinalIgnoreCase)) OpenPlayers();
         if (admin)
         {
             if (_adminScreen != null) _adminScreen.Dispose();
-            else ShowAdmin(shared, free || _playersScreen != null, "key " + Settings.AdminKey);
+            else ShowAdmin(shared, free, "key " + Settings.AdminKey);
         }
     }
 
@@ -423,7 +421,6 @@ internal static class MpMenu
             + (!free ? "not opened, another screen has the input (" + shared.TryGetTopScreenNeedingInput()?.GetType().Name + ")" : refusal != null ? "refused" : "opened"));
         if (!free) return;
         if (refusal != null) { AdminAccess.Notice(shared, "Admin panel", refusal); return; }
-        _playersScreen?.Dispose();
         _adminScreen = shared.CreateScreen<AdminScreen>(new AdminScreenViewModel(), showCursor: true, ScreenLayer.Top);
         _adminScreen.OnDisposed += _ => _adminScreen = null;
     }
@@ -705,8 +702,6 @@ internal static class MpMenu
         _finder = null;
         _screen?.Dispose();
         _screen = null;
-        _playersScreen?.Dispose();
-        _playersScreen = null;
         _adminScreen?.Dispose();
         _adminScreen = null;
         _communityScreen?.Dispose();

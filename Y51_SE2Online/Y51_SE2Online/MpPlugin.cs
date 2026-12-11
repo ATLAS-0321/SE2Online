@@ -175,6 +175,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("persistent world bans drop membership", () => KeenNetcode.CloudWorldAccess.Install(_harmony));
 		Optional("SE2 Online groups on the game's Players screen", () => KeenNetcode.KeenSession.Install(_harmony));
 		Optional("hosting on every world's details page", () => SyncEngine.WorldDetailsHosting.Install(_harmony));
+		Optional("SE2 Online moderation on the game's Players screen (F3)", () => SyncEngine.KeenPlayersPanel.Install(_harmony));
 		Optional("hosted worlds keep running while the host is in a menu", () => KeenNetcode.HostPauseGuard.Install(_harmony));
 		Optional("turrets look past targets their own grid blocks", () => TurretRelations.InstallRetarget(_harmony));
 		Optional("missions and contracts for players", () => ClientWorld.InstallMissions(_harmony));

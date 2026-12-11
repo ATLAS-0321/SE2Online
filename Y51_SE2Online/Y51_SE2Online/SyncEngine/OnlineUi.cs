@@ -186,7 +186,6 @@ internal static class OnlineUi
         body.Margin = new Thickness(72, 0, 72, 18); Grid.SetRow(body, 3); layout.Children.Add(body);
         var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), MinHeight = 68, Margin = new Thickness(72, 0, 72, 20) };
         var back = Back(screen, () => (screen.DataContext as OnlineScreenViewModel)?.Close());
-        if (screen is PlayersScreen) back = Back(screen, () => (screen.DataContext as PlayersScreenViewModel)?.Close());
         if (screen is FactionsScreen || screen is GridOwnershipScreen || screen is GpsShareScreen || screen is TradeScreen || screen is PlayerOptionsScreen) back = Back(screen, () => (screen.DataContext as SocialScreenViewModel)?.Close());
         if (screen is AdminScreen) back = Back(screen, () => (screen.DataContext as AdminScreenViewModel)?.Close());
         if (screen is RespawnScreen) back.IsVisible = false;
