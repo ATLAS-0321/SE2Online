@@ -116,6 +116,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		RegisterMetadata();
 		Instance = this;
 		LaunchArgs = host.Args ?? Array.Empty<string>();
+		CrashReportRedirect.Install();
 		_options = new MpOptions();
 		host.OnBeforeProjectsLoaded += OnBeforeProjectsLoaded;
 		host.OnBeforeEngineInstantiated += OnBeforeEngineInstantiated;
