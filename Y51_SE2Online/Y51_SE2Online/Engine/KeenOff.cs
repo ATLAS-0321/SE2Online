@@ -105,6 +105,12 @@ internal static class KeenOff
 		harmony.Patch(AccessTools.Method(server, "Poll"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(ServerPollPrefix)));
 		harmony.Patch(AccessTools.Method(server, "Destroy"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(ServerDestroyPrefix)));
 		harmony.Patch(AccessTools.Method(client, "Poll"), prefix: Skip);
+		// 4.2's client sends its hello from Init and holds the loading transition until its own connection reports the
+		// world's data (GameConstructorClientConnectionObserverComponent). On SE2 Online's netcode neither happens, and a
+		// joiner sat on the loading screen with the world already running behind it.
+		if (AccessTools.Method(client, "SendHello") is { } hello) harmony.Patch(hello, prefix: new HarmonyMethod(typeof(KeenOff), nameof(Never)));
+		if (AccessTools.TypeByName("Keen.Game2.Bootstrap.Game.Utils.GameConstructor.GameConstructorClientConnectionObserverComponent") is { } observer)
+			harmony.Patch(AccessTools.GetDeclaredMethods(observer).First(m => m.Name.EndsWith("WaitForTransitionBegin")), prefix: new HarmonyMethod(typeof(KeenOff), nameof(TransitionBeginPrefix)));
 		harmony.Patch(AccessTools.Method(client, nameof(GameClientNetworkingComponent.PullDataFromServerAsync)), prefix: new HarmonyMethod(typeof(KeenOff), nameof(PullPrefix)));
 		_claim = AccessTools.GetDeclaredMethods(client).FirstOrDefault(m => m.IsStatic && m.Name.Contains("ClaimLocalIdentity"))
 			?.CreateDelegate<Action<SessionBuilder, GameServiceUser>>() ?? throw new MissingMethodException(client.FullName, "ClaimLocalIdentity");
@@ -157,6 +163,13 @@ internal static class KeenOff
 	private static bool JoinDestroyPrefix(GameSessionClientComponent __instance) => !NetMode.Own;
 
 	private static bool RefreshPingPrefix(Keen.VRage.Core.Services.Networking.IPeerToPeerSession comms) => comms != null;
+
+	private static bool TransitionBeginPrefix(ref KTask __result)
+	{
+		if (!NetMode.Own) return true;
+		__result = Keen.VRage.Library.Threading.TaskExtensions.StripResult(KTask.FromResult(true));
+		return false;
+	}
 
 	// SE2 4.2 stores the last joined game in the options file for Continue; the options serializer cannot write SE2 Online's
 	// session id and crashed the game on the next options save.
