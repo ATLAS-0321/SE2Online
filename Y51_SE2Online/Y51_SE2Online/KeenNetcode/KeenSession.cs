@@ -78,6 +78,8 @@ internal static class KeenSession
 	public static IReadOnlyList<Player> Players(long now)
 	{
 		var players = new List<Player>();
+		// On SE2 Online's own netcode the game's connected users are SE2 Online's players again (a second "Game only" row).
+		if (NetMode.Own) return players;
 		if (Client?.SessionComponents.TryGet<ConnectedUsersSessionComponent>()?.ConnectedUsers is { } task && task.TryGetResult(out var list) && list.Users is { } users)
 			foreach (var user in users)
 				if (SteamUsers.SteamIdOf(user.GameServiceUser) is ulong id)

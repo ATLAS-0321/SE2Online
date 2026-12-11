@@ -105,6 +105,10 @@ internal static class KeenOff
 		harmony.Patch(AccessTools.Method(server, "Poll"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(ServerPollPrefix)));
 		harmony.Patch(AccessTools.Method(server, "Destroy"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(ServerDestroyPrefix)));
 		harmony.Patch(AccessTools.Method(client, "Poll"), prefix: Skip);
+		// 4.2 tells the server about every UI screen a player opens with a network story; one opened while a joiner's session
+		// was still being built (no story narrator yet) threw and the crash handler closed the game.
+		harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.UI.ScreenOpeningSessionComponent), "ReportScreenOpened"),
+			finalizer: new HarmonyMethod(typeof(KeenOff), nameof(ScreenReportFinalizer)));
 		// 4.2's client sends its hello from Init and holds the loading transition until its own connection reports the
 		// world's data (GameConstructorClientConnectionObserverComponent). On SE2 Online's netcode neither happens, and a
 		// joiner sat on the loading screen with the world already running behind it.
@@ -145,8 +149,17 @@ internal static class KeenOff
 	private static bool PullPrefix(GameClientNetworkingComponent __instance, SessionBuilder clientSession, ref KTask __result)
 	{
 		if (!NetMode.Own) return true;
-		__result = OwnNet.Pull(__instance, clientSession, __instance._gameService?.User ?? GameServiceUser.Invalid, _claim!);
+		__result = PullAfterInit(__instance, clientSession);
 		return false;
+	}
+
+	// 4.2's client sets its connection in an async Init the game's own pull waits for (through the handshake); a slower
+	// game (a second instance) built the session before it, and the session components' init threw on the null '_comms'.
+	private static async KTask PullAfterInit(GameClientNetworkingComponent client, SessionBuilder clientSession)
+	{
+		await KTask.SetLifetime(client);
+		for (int i = 0; client._comms == null && i < 3000; i++) await KTask.Delay(TimeSpan.FromMilliseconds(10));
+		await OwnNet.Pull(client, clientSession, client._gameService?.User ?? GameServiceUser.Invalid, _claim!);
 	}
 
 	// The game's client world asks its session component for the server's session: SE2 Online's link is already connected to
@@ -163,6 +176,12 @@ internal static class KeenOff
 	private static bool JoinDestroyPrefix(GameSessionClientComponent __instance) => !NetMode.Own;
 
 	private static bool RefreshPingPrefix(Keen.VRage.Core.Services.Networking.IPeerToPeerSession comms) => comms != null;
+
+	private static Exception? ScreenReportFinalizer(Exception? __exception)
+	{
+		if (__exception != null) GameLog.Instance.WarnOnce("screen-report", "keen: a screen opened before the session could report it (" + __exception.GetType().Name + "); skipped");
+		return null;
+	}
 
 	private static bool TransitionBeginPrefix(ref KTask __result)
 	{
