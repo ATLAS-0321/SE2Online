@@ -354,8 +354,9 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	private static void CoopHostTick(Keen.Game2.GameAppComponent app)
 	{
 		if (NetMode.Own || Controller is not { } controller || MpMenu.Settings == null) return;
-		// HostWorld exists only once a mode is installed, so the world's own init (_observedWorld) says it loaded.
-		if (app.ServerSession() is not { } server || app.ClientSession() == null || _observedWorld == null || app.IsTransitioning()) return;
+		// A loaded world: both sessions exist and the game's load finished (HostWorld exists only once a mode is installed, and
+		// _observedWorld is cleared on load ticks without a server, so neither can say it).
+		if (app.ServerSession() is not { } server || app.ClientSession() == null || app.IsTransitioning()) return;
 		KeenCoop.ReadJoinCode(app);
 		if (ReferenceEquals(_coopHosted, server)) return;
 		_coopHosted = server;

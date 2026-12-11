@@ -628,7 +628,9 @@ internal sealed partial class NetSession
 	{
 		try
 		{
-			if (_o.HostSteam && !_o.Dedicated)
+			// A co-op host's join line is the game's own (its lobby, invites and join code); SE2 Online's would send friends to a
+			// link nobody listens on.
+			if (_o.HostSteam && !_o.Dedicated && NetMode.Own)
 			{
 				_advertiser = new HostAdvertiser(_log, me, _o.VirtualPort, SyncProtocol.Version, _pluginVersion);
 			}

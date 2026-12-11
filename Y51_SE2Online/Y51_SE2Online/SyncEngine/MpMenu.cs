@@ -184,8 +184,9 @@ internal static class MpMenu
 
     public static void JoinCode(string code)
     {
-        try { Activate(Settings.JoinCodeOptions(code)); }
-        catch (ArgumentException ex) { Report(ex.Message); }
+        // A 4.2 join code is the game's own: the game's co-op join carries it and SE2 Online rides that connection.
+        if (!Keen.VRage.Core.Services.GameSessions.SessionJoinCode.TryParse(code?.Trim(), out var parsed)) { Report("A join code is 8 letters and digits, like ABCD-1234."); return; }
+        MpPlugin.RequestKeenJoin(new Keen.VRage.Core.Services.GameSessions.GameSessionJoinCode(parsed));
     }
 
     internal static bool SameEndpoint(System.Net.IPEndPoint current, string address)
@@ -605,6 +606,8 @@ internal static class MpMenu
     {
         // The game's lobby is private and its invites join nothing; the invite carries SE2 Online's connect line.
         if (NetSession.Current?.IsHost != true || MpPlugin.Controller.Current?.HostIp != null) return;
+        // A co-op world is joined through the game's lobby: its own invite carries it.
+        if (!NetMode.Own) { if (!KeenNetcode.KeenSession.OpenInviteDialog()) Message = "Use the join code on the Players screen (F3)."; return; }
         var hostId = NetSession.Current.LocalIdentity;
         bool sent = SteamFriends.InviteUserToGame(new CSteamID(id), ConnectString.Build(hostId, MpPlugin.Controller.Current.VirtualPort));
         Message = sent ? "Invitation sent." : "Steam could not send the invitation.";
