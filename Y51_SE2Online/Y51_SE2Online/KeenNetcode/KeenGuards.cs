@@ -156,7 +156,26 @@ internal static class KeenGuards
 			foreach (string method in new[] { "ToggleConstraintMotor", "UpdateMotorTargetPosition", "UpdateMotors" })
 				harmony.Patch(AccessTools.Method(hingeType, method), finalizer: motorFinalizer);
 		});
+		Guard("relative dampers target", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.Characters.CharacterMovementComponent), "UpdateTargetDistances"),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(TargetDistancesPrefix))));
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
+	}
+
+	// CharacterMovementComponent.UpdateTargetDistances (a rigid body job on both sides) reads the entity of
+	// RelativeDampeningData.Target without a check. Keen clears that data when the target leaves the world only for a target
+	// it set itself (RequestRelativeDampenerSetInternal subscribes OnEntityRemoved). In 0.18.19 OwnMotion.BrakeAgainstFrame
+	// set it directly on both sides, with no subscription, so a ship that left this world (ground down, split, merged,
+	// streamed out, removed) while the character still braked against it threw NullReferenceException every tick: the
+	// player's game crashed 4 times, each a few seconds into the 10 s the server moves the character after a lost step, the
+	// only time this game stops renewing the target. OwnMotion now subscribes as Keen does (LockBrake); this stays for any
+	// target set without one (another mod, a future path). Cleared here as Keen clears a target out of range.
+	private static bool TargetDistancesPrefix(Keen.Game2.Simulation.WorldObjects.Characters.CharacterMovementComponent __instance,
+		in Keen.Game2.Simulation.WorldObjects.Movement.RelativeDampeningData relativeData)
+	{
+		if (Keen.VRage.DCS.Components.Entity.TryGetFromDataEntity(new DEntityContext(__instance.Entity.Scene, relativeData.Target)) != null) return true;
+		GameLog.Instance.WarnOnce("relative-dampers-target", $"keen guards: a character's relative dampers named an entity no longer in this world ({__instance.Entity}); dampers released from it");
+		__instance.RequestRelativeDampenerClearInternal();
+		return false;
 	}
 
 	// The client's impact job reads the hit entity, projectile and material of every queued request without a check; a

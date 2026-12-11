@@ -188,6 +188,10 @@ internal static class OwnMotion
 	private static SessionIds? _clientIds;
 	private static Session? _idsSession;
 	private static long _nextScanMs, _statsLogMs, _ackedMs, _vanillaUntilMs, _ackCount, _errorLogMs;
+	// When the newest ack of this epoch arrived, matched or not (only the log tells the two fallbacks apart). Starts over
+	// with each server and each epoch: an ack of the last one is no answer to this one's inputs.
+	private static long _anyAckMs = NoAckYet;
+	private const long NoAckYet = long.MinValue / 4;
 
 	// An ack this far off is logged (at most once a second): what the character did when prediction went wrong.
 	private const double ErrorLogMeters = 0.3;
@@ -360,6 +364,7 @@ internal static class OwnMotion
 			_epoch = 0;
 			_logged = false;
 			_ackedMs = MpClock.NowMs();
+			_anyAckMs = NoAckYet;
 			_answered = false;
 			_serverStates = false;
 			Pace.Reset();
@@ -377,6 +382,7 @@ internal static class OwnMotion
 		}
 		if (!ClientEnabled || client == null)
 		{
+			if (_driving && RefModel) ReleaseBrake(_ownEntity);
 			_driving = false;
 			return;
 		}
@@ -412,6 +418,7 @@ internal static class OwnMotion
 				_skipFrozen = null;
 				_vanillaUntilMs = 0;
 				_ackedMs = MpClock.NowMs();
+				_anyAckMs = NoAckYet;
 				_answered = false;
 				Recent.Clear();
 				Correction.Reset();
@@ -436,11 +443,13 @@ internal static class OwnMotion
 			if (pose.Epoch == _epoch && pose.Seq != 0 && (ack is not { } newest || Net.Seq.Newer(pose.Seq, newest.Seq))) ack = pose;
 		}
 		long now = MpClock.NowMs();
+		if (ack != null) _anyAckMs = now;
 		if (drive && now < _vanillaUntilMs) drive = false;
 		if (!drive)
 		{
 			_ackedMs = now;
 			if (own != null && !Seated(own) && now >= _vanillaUntilMs) GameLog.Instance.WarnOnce("own-motion-sim", "own motion: this player's character kept the client physics definition; the server moves it");
+			if (RefModel) ReleaseBrake(own);
 			_driving = false;
 			_deckWas = null;
 			MotionSmoothing.Deck = null;
@@ -516,11 +525,16 @@ internal static class OwnMotion
 			_vanillaUntilMs = now + VanillaMs;
 			_answered = false;
 			_driving = false;
+			if (RefModel) ReleaseBrake(own);
 			Recent.Clear();
 			Correction.Reset();
 			StateCheck.Reset();
 			OwnStatePrediction.Reset();
-			GameLog.Instance.Warn($"own motion: no answer from the server to this game's inputs for {now - _ackedMs} ms; the server moves this character for {VanillaMs / 1000} s, then prediction retries");
+			// Acks whose frame disagrees with this game's are not counted (OwnCorrection.Measure), so a character both sides
+			// keep in different frames (rebased every 30 acks and back again) ends here too, with the server answering.
+			GameLog.Instance.Warn(now - _anyAckMs < NoAckMs
+				? $"own motion: the server answers, but none of its acks matched this game's frame for {now - _ackedMs} ms ({Correction.Rebases} rebases so far); the server moves this character for {VanillaMs / 1000} s, then prediction retries"
+				: $"own motion: no answer from the server to this game's inputs for {now - _ackedMs} ms; the server moves this character for {VanillaMs / 1000} s, then prediction retries");
 			return;
 		}
 
@@ -1026,16 +1040,52 @@ internal static class OwnMotion
 	// otherwise. The game keeps the target of relative dampers (RelativeDampeningData.Target) on the server only, so a
 	// player's game braked against space while the server braked against the ship (5-9 m/s apart in a flying ship). Each
 	// side sets the target from its own frame each tick; dampers off lose it.
+	// Set and cleared the way Keen's own RequestRelativeDampenerSetInternal does: the character's movement component
+	// watches the scene for the target's removal and lets go of it then. Set bare, a target that left the scene stayed:
+	// Keen's UpdateTargetDistances (every tick, both sides) and DampeningComponent.Serialize (each save, server) read it
+	// through Entity.FromDataEntity without a null check (KeenGuards guards the first too).
 	private static void BrakeAgainstFrame(Entity character, uint frameId, SessionIds ids)
 	{
 		Entity? ship = DampersOn(character) && frameId != 0 && ids.TryGet(frameId, out Entity frame) && !EngineCodec.IsDead(frame) ? frame : null;
 		bool held = character.Data.TryGet<RelativeDampeningData>(out var relative);
 		if (ship == null)
 		{
-			if (held) character.Data.TryRemove<RelativeDampeningData>();
+			if (held) ClearBrake(character);
 		}
 		else if (!held || !relative.Target.Equals(ship.DEntity))
+			LockBrake(character, ship);
+	}
+
+	// Keen's set: clear (which drops the removal watch of the last target, if any), watch again, set. Its watch is a
+	// plain list (Keen.VRage.Library.Utils.EventCore): every set adds one entry and every clear removes one, so the two
+	// stay paired only if every set goes through a clear first.
+	private static void LockBrake(Entity character, Entity ship)
+	{
+		if (character.TryGet<CharacterMovementComponent>() is not { } movement)
+		{
 			character.Data.Set(new RelativeDampeningData { Target = ship.DEntity });
+			return;
+		}
+		movement.RequestRelativeDampenerClearInternal();
+		movement.RelativeRampenerSet(ship);
+		character.Data.Set(new RelativeDampeningData { Target = ship.DEntity });
+	}
+
+	private static void ClearBrake(Entity character)
+	{
+		if (character.TryGet<CharacterMovementComponent>() is { } movement) movement.RequestRelativeDampenerClearInternal();
+		else character.Data.TryRemove<RelativeDampeningData>();
+	}
+
+	// Player's game: the target above is this game's own (Keen never sends it to a client), renewed only on the ticks this
+	// game drives the character. Left behind when it stops (a lost step, a seat, the setting off), nobody renews it: it is
+	// dropped here, and a target that leaves the scene before that is dropped by the removal watch (LockBrake).
+	// The server keeps its target when it stops driving: a body the server moves (a player away, Keen's movement after
+	// a lost step) brakes against the ship it stands in, and the removal watch covers it if that ship goes.
+	private static void ReleaseBrake(Entity? character)
+	{
+		if (character != null && !EngineCodec.IsDead(character) && character.Data.Has<RelativeDampeningData>())
+			ClearBrake(character);
 	}
 
 	private static readonly ConcurrentDictionary<(bool Server, DEntity Character), bool> DampersWereOn = new();
