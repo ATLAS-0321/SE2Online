@@ -240,6 +240,10 @@ internal sealed class Y51ServerTransport : Y51PeerTransport, IServerPeerTranspor
 
 	public bool IsReplicated(object instance) => _tracker.IsReplicated(instance) && !_tracker.IsPendingRemoval(instance);
 
+	// 4.2's subset streaming holds back a root that re-enters a player's range until its destroy is confirmed; the
+	// interface default (false) made it re-send the root over a copy the player was still removing.
+	public bool IsPendingRemoval(object instance) => _tracker.IsPendingRemoval(instance);
+
 	public void FlushReplicationQueues() { }
 
 	void IServerPeerTransport.BuildContexts(ref ServiceLocatorContext.Builder services) => services.Add(TargetContext);
