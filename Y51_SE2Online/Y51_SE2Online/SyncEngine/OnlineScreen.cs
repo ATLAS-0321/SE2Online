@@ -142,6 +142,10 @@ public sealed partial class OnlineScreen : ScreenView
     private OnlineScreenViewModel _model;
     private bool _closed;
 
+    /// <summary>Page the next Online screen opens on (3 = Host, from a world's Multiplayer Settings button).</summary>
+    internal static int StartPage;
+    internal const int HostPageIndex = 3;
+
     /// <summary>The open Online screen (test screenshots).</summary>
     internal static OnlineScreen Last => _last != null && _last.TryGetTarget(out var screen) && !screen._closed ? screen : null;
     private static WeakReference<OnlineScreen> _last;
@@ -232,7 +236,12 @@ public sealed partial class OnlineScreen : ScreenView
             Grid.SetRow(_version, 4);
             frame.Children.Add(_version);
         }
-        SelectPage(0);
+        // Hosting moved to each world's details page: Multiplayer opens on joining (Servers, Sessions, Direct connect), a
+        // world's Multiplayer Settings button on Host, Settings and Rules.
+        int start = System.Threading.Interlocked.Exchange(ref StartPage, 0);
+        bool hostPages = start >= HostPageIndex;
+        for (int i = 0; i < _navigation.Length; i++) _navigation[i].IsVisible = (i >= HostPageIndex) == hostPages;
+        SelectPage(start);
         RefreshControls();
     }
 

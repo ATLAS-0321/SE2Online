@@ -511,6 +511,20 @@ internal static class MpMenu
         Report("Your world is open to players. Its join code is on the game's Multiplayer screen.");
     }
 
+    /// <summary>A world's "Host with SE2 Online" switch (load and new game details): on arms hosting for the world it starts.</summary>
+    public static void WantHosting(bool on) => Queue(() =>
+    {
+        if (!on) { HostingWanted = false; return; }
+        if (Settings != null) Activate(Settings.HostOptions(false));
+    });
+
+    /// <summary>The world details' Multiplayer Settings button: SE2 Online's Host page (with Settings and Rules beside it).</summary>
+    public static void OpenHostSettings()
+    {
+        OnlineScreen.StartPage = OnlineScreen.HostPageIndex;
+        Open();
+    }
+
     /// <summary>Opens the loaded world to Steam friends and its join code; false when no world is loaded.</summary>
     internal static bool OpenHostedWorld()
     {
