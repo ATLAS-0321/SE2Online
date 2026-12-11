@@ -11,7 +11,8 @@ using Y51_SE2Online.Sync;
 // Columns: ease ticks / eased deg (the player's view eased toward the server's facing), flutters (an easing followed by
 // one the other way within 0.5 s), max/mean off (the view against where the mouse put it), server drift (the server's
 // facing against the mouse's total at the end: turn lost or applied twice), ack gap (the longest the player's game went
-// without an ack; its fallback starts at 1500 ms).
+// without an ack; its fallback starts at 1500 ms), stuck ms / fallbacks (the longest time inputs kept arriving but none
+// was applied as real, and how often that passed the server's 1 s watchdog, which hands the player to Keen's movement).
 // Not modelled: Keen's physics (yaw only), the player's game skipping a tick when the server asks (Freeze/Thaw), and
 // the server waiting for input while it catches up.
 // Usage: dotnet run --project Tests/FacingJitterChecks -c Release
@@ -29,11 +30,14 @@ var scenarios = new (string Name, Func<Link> Up, Func<Link> Down, double ServerH
 	("one 1.4 s upstream stall, server 60 ticks/s", () => Link.OneStall(15, 1400), () => Link.Steady(15), 60),
 	("one 2.5 s upstream stall, server 60 ticks/s", () => Link.OneStall(15, 2500), () => Link.Steady(15), 60),
 	("one 2.5 s upstream stall, server 40 ticks/s", () => Link.OneStall(15, 2500), () => Link.Steady(15), 40),
+	("same network, server 60.05 ticks/s", () => Link.Steady(0.5), () => Link.Steady(0.5), 60.05),
+	("same network, server 60.2 ticks/s", () => Link.Steady(0.5), () => Link.Steady(0.5), 60.2),
+	("same network, jitter, server 60.05 ticks/s", () => Link.Jittery(0.5, seed: 11), () => Link.Jittery(0.5, seed: 12), 60.05),
 	("10% packet loss both ways, server 60 ticks/s", () => Link.Steady(15).Lossy(0.10), () => Link.Steady(15).Lossy(0.10), 60),
 	("30% packet loss both ways, server 60 ticks/s", () => Link.Steady(15).Lossy(0.30), () => Link.Steady(15).Lossy(0.30), 60),
 };
 
-Console.WriteLine($"{"run",-48} {"guessed",7} {"late",5} {"rewound",7} {"merged",6} | {"ease ticks",10} {"eased deg",9} {"flutters",8} {"max off",7} {"mean off",8} {"server drift",12} {"ack gap ms",10}");
+Console.WriteLine($"{"run",-48} {"guessed",7} {"late",5} {"rewound",7} {"merged",6} | {"ease ticks",10} {"eased deg",9} {"flutters",8} {"max off",7} {"mean off",8} {"server drift",12} {"ack gap ms",10} {"stuck ms",8} {"fallbacks",9}");
 int traced = int.TryParse(Environment.GetEnvironmentVariable("FACING_TRACE"), out int n) ? n : 0, run = 0;
 foreach (var s in scenarios)
 foreach (bool hold in new[] { false, true })
@@ -41,7 +45,7 @@ foreach (bool hold in new[] { false, true })
 	var sim = new TurnSimulation(mouse, s.Up(), s.Down(), s.ServerHz) { Trace = ++run == traced, HoldGuessAcks = hold };
 	var r = sim.Run();
 	string name = hold ? $"  + guessed acks held ({r.Held} held)" : s.Name;
-	Console.WriteLine($"{name,-48} {r.Guessed,7} {r.Late,5} {r.Rewound,7} {r.Merged,6} | {r.EaseTicks,10} {r.EasedDegrees,9:0.0} {r.Flutters,8} {r.MaxOffDegrees,7:0.00} {r.MeanOffDegrees,8:0.000} {r.ServerDriftDegrees,12:0.00} {r.MaxAckGapMs,10:0}");
+	Console.WriteLine($"{name,-48} {r.Guessed,7} {r.Late,5} {r.Rewound,7} {r.Merged,6} | {r.EaseTicks,10} {r.EasedDegrees,9:0.0} {r.Flutters,8} {r.MaxOffDegrees,7:0.00} {r.MeanOffDegrees,8:0.000} {r.ServerDriftDegrees,12:0.00} {r.MaxAckGapMs,10:0} {r.MaxStuckMs,8:0} {r.Fallbacks,9}");
 }
 
 /// <summary>Per client tick, the mouse yaw delta in radians: turns of varying speed and pauses.</summary>
@@ -129,7 +133,7 @@ internal sealed class Link
 }
 
 internal sealed record TurnResult(long Guessed, long Late, long Rewound, long Merged, int Held, int EaseTicks, double EasedDegrees,
-	int Flutters, double MaxOffDegrees, double MeanOffDegrees, double ServerDriftDegrees, double MaxAckGapMs);
+	int Flutters, double MaxOffDegrees, double MeanOffDegrees, double ServerDriftDegrees, double MaxAckGapMs, double MaxStuckMs, int Fallbacks);
 
 /// <summary>The player's game and the server, ticking on one clock, with the links between them.</summary>
 internal sealed class TurnSimulation
@@ -169,6 +173,11 @@ internal sealed class TurnSimulation
 	private int _easeTicks, _flutters, _offSamples, _lastEaseSign;
 	private double _eased, _maxOff, _offSum, _lastEaseMs = double.NegativeInfinity;
 	private double _mouseDeg, _viewDeg, _serverDeg, _serverDrift, _nextTraceMs, _lastAckMs = -1, _maxAckGapMs;
+	// The server's own watchdog (OwnMotion.ServerTick, NoRealInputMs): inputs arriving but none applied as real for 1 s.
+	private long _realSeen = -1;
+	private double _realMs, _lastInputMs = double.NegativeInfinity, _maxStuckMs;
+	private int _fallbacks;
+	private bool _fellBack;
 
 	public TurnSimulation(MouseScript mouse, Link up, Link down, double serverHz)
 	{
@@ -196,7 +205,7 @@ internal sealed class TurnSimulation
 			}
 		}
 		return new TurnResult(_buffer.Guessed, _buffer.Late, _buffer.Rewound, _buffer.Merged, _heldTotal, _easeTicks, _eased, _flutters, _maxOff,
-			_offSamples == 0 ? 0 : _offSum / _offSamples, _serverDrift, _maxAckGapMs);
+			_offSamples == 0 ? 0 : _offSum / _offSamples, _serverDrift, _maxAckGapMs, _maxStuckMs, _fallbacks);
 	}
 
 	// As OwnMotion.ClientTick: the tick's input already turned the body; acks are measured, the prediction recorded, the
@@ -253,6 +262,13 @@ internal sealed class TurnSimulation
 			if (events && packet.Newest >= EventsFrom && packet.Newest - 5 <= EventsFrom + 25)
 				Console.WriteLine($"    t={now / 1000:0.000} packet {packet.Newest - 5}..{packet.Newest} arrives; late {_buffer.Late} rewound {_buffer.Rewound}");
 			for (int i = packet.NewestFirst.Length - 1; i >= 0; i--) _buffer.Offer(packet.Newest - (uint)i, packet.NewestFirst[i]);
+			_lastInputMs = now;
+		}
+		if (_buffer.Real != _realSeen) { _realSeen = _buffer.Real; _realMs = now; _fellBack = false; }
+		else if (now - _lastInputMs < 250)
+		{
+			_maxStuckMs = Math.Max(_maxStuckMs, now - _realMs);
+			if (now - _realMs > 1000 && !_fellBack) { _fallbacks++; _fellBack = true; }
 		}
 		long guessedBefore = _buffer.Guessed;
 		if (_buffer.Take(resting: false, speed: 4, paced: true) is not { } take) return;
