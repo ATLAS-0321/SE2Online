@@ -98,6 +98,10 @@ internal static class KeenOff
 		var server = typeof(GameServerNetworkingComponent);
 		var client = typeof(GameClientNetworkingComponent);
 		harmony.Patch(AccessTools.Method(server, "Init"), prefix: Skip);
+		// 4.2 refreshes every connected user's ping through the game's own connection, which SE2 Online's netcode leaves
+		// null: the first player to join threw there and stopped the dedicated server.
+		if (AccessTools.TypeByName("Keen.Game2.Simulation.GameSystems.ConnectedUsers.ConnectedUsersServerSessionComponent+ConnectedUserModelServer") is { } user)
+			harmony.Patch(AccessTools.Method(user, "RefreshPing"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(RefreshPingPrefix)));
 		harmony.Patch(AccessTools.Method(server, "Poll"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(ServerPollPrefix)));
 		harmony.Patch(AccessTools.Method(server, "Destroy"), prefix: new HarmonyMethod(typeof(KeenOff), nameof(ServerDestroyPrefix)));
 		harmony.Patch(AccessTools.Method(client, "Poll"), prefix: Skip);
@@ -151,6 +155,8 @@ internal static class KeenOff
 	}
 
 	private static bool JoinDestroyPrefix(GameSessionClientComponent __instance) => !NetMode.Own;
+
+	private static bool RefreshPingPrefix(Keen.VRage.Core.Services.Networking.IPeerToPeerSession comms) => comms != null;
 
 	// SE2 4.2 stores the last joined game in the options file for Continue; the options serializer cannot write SE2 Online's
 	// session id and crashed the game on the next options save.
