@@ -35,8 +35,6 @@ internal sealed partial class NetSession
 	private volatile bool _stop;
 
 	private string _stopReason = "stopped";
-
-	private HostAdvertiser? _advertiser;
 	private DirectoryPublisher _directory;
 	private ulong _localIdentity;
 	private long _nextDirectoryMs;
@@ -47,8 +45,6 @@ internal sealed partial class NetSession
 	private ulong _joinTarget;
 
 	private long _nextFriendScanMs;
-
-	private long _nextPresenceMs;
 
 	private string _lastFriendsLine = "";
 
@@ -73,8 +69,6 @@ internal sealed partial class NetSession
 	private Action<string> _rejoinHandler;
 
 	private const int FriendScanMs = 10000;
-
-	private const int PresenceUpdateMs = 2000;
 
 	private long _lastNoHostLogMs;
 
@@ -447,7 +441,7 @@ internal sealed partial class NetSession
 					IsClientInput = EngineCodec.IsClientInput,
 					CheckSignal = CommandLayouts.Check,
 					// The game's own netcode moves characters and replicates the world: neither SE2 Online setting applies.
-					Settings = new HostSettings(_o.Identities, _o.Grids, _o.Research, _o.WaterSync, false, false, !_o.Progression),
+					Settings = new HostSettings(_o.Identities, _o.Grids, _o.Research, _o.WaterSync, !_o.Progression),
 					HostName = name,
 					LookTotals = _o.Predict,
 					MaxPlayers = _o.MaxPlayers,
@@ -713,13 +707,6 @@ internal sealed partial class NetSession
 	{
 		try
 		{
-			if (_advertiser != null && now >= _nextPresenceMs)
-			{
-				_nextPresenceMs = now + PresenceUpdateMs;
-				HostWorld world = HostWorld.Current;
-				bool worldLoaded = world?.WorldLoaded ?? true;
-				_advertiser.Update(worldLoaded, world?.WorldName ?? "?");
-			}
 			FriendFinder friends = _friends;
 			if (friends == null)
 			{

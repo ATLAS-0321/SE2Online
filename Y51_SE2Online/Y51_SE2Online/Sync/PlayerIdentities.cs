@@ -25,7 +25,7 @@ public static class PlayerIdentities
 
 	public static string KeyFor(PeerId peer, string recordKey)
 	{
-		if (!TcpLink.IsSyntheticId(peer.Value) && peer.Value != 0L)
+		if (peer.Value != 0L)
 		{
 			return "steam:" + peer.Value.ToString(CultureInfo.InvariantCulture);
 		}

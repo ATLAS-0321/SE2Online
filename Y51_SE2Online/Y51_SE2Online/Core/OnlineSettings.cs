@@ -127,10 +127,6 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
     public double StreamingRadiusMeters { get; set; }
     /// <summary>Experimental: mirrors debug-menu water to joiners. Costs bandwidth and performance; not meant for full-time use yet.</summary>
     public bool WaterSync { get; set; }
-    /// <summary>Hosting: each player's own game predicts their character on foot and by jetpack, so it responds at once at any ping and while the server lags; the server still simulates it from the player's inputs and has the last word.</summary>
-    public bool ClientMovement { get; set; } = true;
-    /// <summary>Hosting: SE2 Online's own replication engine carries the world to players (ordering, lanes, motion timing); off falls back to the game's own netcode. Players need the same setting from the host, which they get on joining.</summary>
-    public bool OwnReplication { get; set; } = true;
     /// <summary>Hosting: only the player who sat down first in one of a ship's control seats flies it; others in its seats are passengers.</summary>
     public bool OnePilot { get; set; } = true;
     /// <summary>Hosting: every 5 s the server checks each player's world against its own and logs what stays different.</summary>
@@ -347,8 +343,6 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
         options.SunPeriodMinutes = SunPeriodMinutes;
         options.StreamingRadiusMeters = StreamingRadiusMeters;
         options.WaterSync = WaterSync;
-        options.ClientMovement = ClientMovement;
-        options.OwnReplication = OwnReplication;
         options.OnePilot = OnePilot;
         options.DesyncChecks = DesyncChecks;
         options.HavokMultithreading = HavokMultithreading;

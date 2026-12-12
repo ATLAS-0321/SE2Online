@@ -109,7 +109,7 @@ public sealed partial class OnlineScreen
             choices.Children.Add(button);
         }
 
-        foreach (var toggle in new[] { _directIp, _waterSync, _buildGhosts, _clientMovement, _ownReplication, _onePilot }) toggle.ColumnDefinitions = new ColumnDefinitions("*,24,200");
+        foreach (var toggle in new[] { _directIp, _waterSync, _buildGhosts, _onePilot }) toggle.ColumnDefinitions = new ColumnDefinitions("*,24,200");
         var session = OnlineUi.Section("SESSION",
             OnlineUi.Field("Session name", _sessionName, null, null, 420), OnlineUi.Field("Description", _description, null, null, 420),
             OnlineUi.Field("Maximum players", _limit.Row, $"{OnlineSettings.MinPlayers}-{OnlineSettings.PlayerLimit}, including you", _limitWarning, 420),
@@ -123,9 +123,7 @@ public sealed partial class OnlineScreen
         var direct = OnlineUi.Section("DIRECT IP", _directIp,
             OnlineUi.Field("Bind address", _bind, "0.0.0.0 listens on every IPv4 network", null, 300), OnlineUi.Field("Listen port", _port, "UDP; forward it on your router", null, 300),
             _advancedAddress, _publicAddressField);
-        var sync = OnlineUi.Section("SYNC", _ownReplication, _clientMovement, _onePilot, _buildGhosts, _waterSync);
-        // SE2 Online's own netcode always carries the world.
-        _ownReplication.IsVisible = false;
+        var sync = OnlineUi.Section("SYNC", _onePilot, _buildGhosts, _waterSync);
         var columns = new Grid { ColumnDefinitions = new ColumnDefinitions("*,24,*") };
         var leftColumn = OnlineUi.Stack(session, motd);
         var rightColumn = OnlineUi.Stack(direct, sync, BuildCleanupSection());

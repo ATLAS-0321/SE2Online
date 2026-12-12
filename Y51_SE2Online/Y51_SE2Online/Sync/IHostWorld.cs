@@ -13,8 +13,6 @@ public interface IHostWorld
 	/// <summary>Network thread: a checked ping (right, rate, label); the world checks its range and sends it on.</summary>
 	void OnPing(ushort fromClientId, string fromName, PingSend ping) { }
 	void OnPunch(ushort fromClientId, ushort targetClientId) { }
-	/// <summary>Network thread: a player's own character inputs (<see cref="OwnInputs"/>).</summary>
-	void OnOwnMotion(ushort clientId, byte[] inputs) { }
 	void OnTrade(ushort clientId, byte[] data) { }
 	void OnNotSeated(ushort clientId) { }
 	void OnPossessed(ushort clientId) { }

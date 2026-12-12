@@ -41,14 +41,6 @@ internal static class SteamPing
         catch (Exception) { return ""; }
     }
 
-    /// <summary>A ping location cut to whole relay entries within Steam rich presence's 255 bytes.</summary>
-    public static string ForPresence(string location)
-    {
-        if (Encoding.UTF8.GetByteCount(location) <= 255) return location;
-        int cut = location.LastIndexOf(',', 255);
-        return cut > 0 ? location.Substring(0, cut) : "";
-    }
-
     /// <summary>Estimated round trip in ms from this game to a published location, or -1 when unknown. UI thread only.</summary>
     public static int Estimate(string location, long nowMs)
     {

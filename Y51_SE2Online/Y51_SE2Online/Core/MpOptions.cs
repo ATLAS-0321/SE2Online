@@ -62,8 +62,6 @@ public sealed class MpOptions
 
 	public double StreamingRadiusMeters { get; internal set; }
 	public bool WaterSync { get; internal set; }
-	public bool ClientMovement { get; internal set; }
-	public bool OwnReplication { get; internal set; } = true;
 	public double VoiceRadiusMeters { get; internal set; }
 	public Y51_SE2Online.Sync.PingSettings Pings { get; internal set; } = Y51_SE2Online.Sync.PingSettings.Default;
 	public Y51_SE2Online.Sync.MarkerDefaults MarkerDefaults { get; internal set; } = new();
@@ -268,6 +266,42 @@ public sealed class MpOptions
 	private static bool IsLoopback(IPAddress address) =>
 		IPAddress.IsLoopback(address) || (address.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(address.MapToIPv4()));
 
+	private static IPEndPoint ParseEndpoint(string text, IPAddress defaultAddress)
+	{
+		text = text.Trim();
+		if (int.TryParse(text, out var port))
+		{
+			return new IPEndPoint(defaultAddress, CheckPort(port));
+		}
+		if (IPEndPoint.TryParse(text, out var parsed) && parsed.Port != 0)
+		{
+			return new IPEndPoint(parsed.Address, CheckPort(parsed.Port));
+		}
+		int colon = text.LastIndexOf(':');
+		if (colon > 0 && int.TryParse(text.AsSpan(colon + 1), out var hostPort))
+		{
+			string host = text.Substring(0, colon);
+			if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+			{
+				return new IPEndPoint(IPAddress.Loopback, CheckPort(hostPort));
+			}
+			if (IPAddress.TryParse(host, out var address))
+			{
+				return new IPEndPoint(address, CheckPort(hostPort));
+			}
+		}
+		throw new FormatException($"'{text}' is not <port>, <ipv4>:<port> or localhost:<port>");
+	}
+
+	private static int CheckPort(int p)
+	{
+		if (p <= 0 || p > 65535)
+		{
+			throw new FormatException($"port {p} out of range");
+		}
+		return p;
+	}
+
 	private bool Apply(string key, string? value)
 	{
 		switch (key)
@@ -287,7 +321,7 @@ public sealed class MpOptions
 			HostSteam = true;
 			return true;
 		case "host-ip":
-			HostIp = value is null ? new IPEndPoint(IPAddress.Loopback, 7742) : TcpLink.ParseEndpoint(value, IPAddress.Loopback);
+			HostIp = value is null ? new IPEndPoint(IPAddress.Loopback, 7742) : ParseEndpoint(value, IPAddress.Loopback);
 			return true;
 		case "join":
 			if (value is not null && value.Equals("friends", StringComparison.OrdinalIgnoreCase))
@@ -314,7 +348,7 @@ public sealed class MpOptions
 			JoinSteamId = ParseSteamId(value);
 			return true;
 		case "join-ip":
-			JoinIp = value is null ? new IPEndPoint(IPAddress.Loopback, 7742) : TcpLink.ParseEndpoint(value, IPAddress.Loopback);
+			JoinIp = value is null ? new IPEndPoint(IPAddress.Loopback, 7742) : ParseEndpoint(value, IPAddress.Loopback);
 			if (JoinIp.Address.Equals(IPAddress.Any))
 			{
 				throw new FormatException("join address 0.0.0.0 is not connectable; use 127.0.0.1 or the host's LAN address");

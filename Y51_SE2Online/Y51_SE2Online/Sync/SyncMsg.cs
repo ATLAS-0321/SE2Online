@@ -54,8 +54,8 @@ public enum SyncMsg : byte
 	Punch = 86,
 	FightLock = 87,
 	WaterGrids = 88,
-	// A player's own character inputs up, where the server has it down (OwnMotion.cs).
-	OwnMotion = 89,
+	// Reserved: 0.18.x hosts sent their own predicted-movement messages here.
+	Reserved89 = 89,
 	// Our own replication transport (Engine/*): sequenced reliable frames down, unreliable sampled state down, frames up.
 	EngineFrame = 90,
 	EngineState = 91,

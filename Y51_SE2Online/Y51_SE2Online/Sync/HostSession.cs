@@ -403,7 +403,6 @@ public sealed partial class HostSession : IStorySink
 			case SyncMsg.GpsShare:
 			case SyncMsg.PingSend:
 			case SyncMsg.Punch:
-			case SyncMsg.OwnMotion:
 			case SyncMsg.ServerInfo:
 			case SyncMsg.VoiceUp:
 			case SyncMsg.BuildGhost:
@@ -813,9 +812,6 @@ public sealed partial class HostSession : IStorySink
 			break;
 		case SyncMsg.Punch:
 			if (client.Status == ClientStatus.Synced && data.Length <= 64) _world.OnPunch(client.Player.ClientId, SocialMessage.Decode<PunchRequest>(data).Target);
-			break;
-		case SyncMsg.OwnMotion:
-			if (client.Status == ClientStatus.Synced && _o.Settings.ClientMovement) _world.OnOwnMotion(client.Player.ClientId, data);
 			break;
 		case SyncMsg.VoiceUp:
 			HandleVoice(client, data);

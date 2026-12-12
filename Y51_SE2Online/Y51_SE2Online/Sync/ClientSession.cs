@@ -148,13 +148,6 @@ public sealed class ClientSession
 			_t.Send(Host.Value, Channel.Control, data);
 	}
 
-	/// <summary>This tick's input and the few before it (<see cref="OwnInputs"/>); unreliable, the next one repeats them.</summary>
-	public void SendOwnInputs(byte[] inputs)
-	{
-		if (Host.HasValue && CurrentPhase == Phase.Accepted)
-			_t.Send(Host.Value, Channel.State, inputs);
-	}
-
 	/// <summary>Network thread: a replication frame or state message from the host for the engine transport (Engine/Y51ClientTransport).</summary>
 	public static Action<ClientSession, byte[]>? EngineDownstream;
 
@@ -736,9 +729,6 @@ public sealed class ClientSession
 		}
 		case SyncMsg.WaterGrids:
 			WaterGridsMessage.Receive(data);
-			break;
-		case SyncMsg.OwnMotion:
-			if (OwnPose.Decode(data) is { } pose) OwnMotionInbox.Poses.Enqueue(pose);
 			break;
 		case SyncMsg.FightLock:
 			if (data.Length <= 64) FightLockState.Set(SocialMessage.Decode<FightLockMessage>(data).Locked);

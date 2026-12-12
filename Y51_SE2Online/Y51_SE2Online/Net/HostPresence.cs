@@ -10,19 +10,6 @@ public sealed record HostPresence(ushort SyncVersion, string PluginVersion, int 
 
 	public const string Tag = "y51online1";
 
-	public const int MaxValueBytes = 255;
-
-	public string Encode()
-	{
-		string head = $"{Tag};{SyncVersion.ToString(CultureInfo.InvariantCulture)};{VirtualPort.ToString(CultureInfo.InvariantCulture)};{Clean(PluginVersion, 32).Replace(';', ',')};";
-		string world = Clean(WorldName, 200);
-		while (world.Length > 0 && Encoding.UTF8.GetByteCount(head + world) > MaxValueBytes)
-		{
-			world = world.Substring(0, world.Length - 1);
-		}
-		return head + world;
-	}
-
 	public static bool TryDecode(string? value, out HostPresence presence)
 	{
 		presence = null;
