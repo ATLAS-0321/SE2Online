@@ -13,7 +13,7 @@ namespace Y51_SE2Online.SyncEngine;
 /// <summary>Release check against the main site, and the native dialogs for new releases and version refusals.</summary>
 internal static class UpdatePrompt
 {
-    public const string VersionUrl = "https://se2.online/version.php";
+    public const string VersionUrl = AutoUpdate.VersionUrl;
     private static bool _checked, _pulsarNoticed;
     private static volatile string _available;
 

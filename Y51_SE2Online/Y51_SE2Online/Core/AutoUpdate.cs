@@ -48,7 +48,8 @@ public sealed record UpdateManifest(string Version, UpdatePackage? Client, Updat
 /// </summary>
 public static class AutoUpdate
 {
-    public const string VersionUrl = "https://se2.online/version.php";
+    // 1.0.0 is a Playtest-only beta: its own feed, so stable 0.18.x players are never offered it.
+    public const string VersionUrl = "https://se2.online/version.php?channel=beta";
 
     /// <summary>SubjectPublicKeyInfo of the release signing key. The private half lives outside every repo and package.</summary>
     public const string PublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEd3WDb0i090jfItWxPg5ZtAtacH7TL0zeW/BM++2ugFdQeR4hKtKvGtDFsRs36jt+8+dEIEiLhU5UOVTxjSAemQ==";

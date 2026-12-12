@@ -44,7 +44,7 @@ public sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "Space Engineers 2 Online Installer";
+        Title = "Space Engineers 2 Online 1.0.0 Beta Installer (needs the Space Engineers 2 Playtest)";
         Width = 1180; Height = 880; CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://SE2OnlineInstaller/Assets/icon.png")));
@@ -112,7 +112,7 @@ public sealed class MainWindow : Window
         site.Click += (_, _) => Open(Site);
         var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         footer.Children.Add(site);
-        var version = new TextBlock { Text = "SE2 Online Installer " + typeof(MainWindow).Assembly.GetName().Version!.ToString(3), Foreground = (IBrush)Application.Current!.Resources["Se2Amber"]!, FontSize = 14, VerticalAlignment = VerticalAlignment.Bottom };
+        var version = new TextBlock { Text = "SE2 Online Beta Installer " + typeof(MainWindow).Assembly.GetName().Version!.ToString(3), Foreground = (IBrush)Application.Current!.Resources["Se2Amber"]!, FontSize = 14, VerticalAlignment = VerticalAlignment.Bottom };
         Grid.SetColumn(version, 2); footer.Children.Add(version);
 
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 18 };
@@ -120,7 +120,7 @@ public sealed class MainWindow : Window
         titleRow.Children.Add(new TextBlock { Text = "Multiplayer", Classes = { "title" }, VerticalAlignment = VerticalAlignment.Center });
         var header = new StackPanel { Spacing = 10 };
         header.Children.Add(titleRow);
-        header.Children.Add(new TextBlock { Text = "Space Engineers 2 Online / Install the multiplayer plugin", Classes = { "crumb" } });
+        header.Children.Add(new TextBlock { Text = "Space Engineers 2 Online 1.0.0 beta / Install the multiplayer plugin into the Space Engineers 2 Playtest", Classes = { "crumb" } });
 
         var page = new Grid { RowDefinitions = new RowDefinitions("Auto,24,*,20,Auto"), Margin = new Thickness(56, 34, 56, 26) };
         page.Children.Add(header);
