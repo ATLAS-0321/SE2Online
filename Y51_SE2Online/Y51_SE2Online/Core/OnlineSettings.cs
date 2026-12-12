@@ -104,6 +104,8 @@ public sealed class OnlineSettings : System.Text.Json.Serialization.IJsonOnDeser
         }
     }
     public string SkippedUpdate { get; set; } = "";
+    /// <summary>The Pulsar build's one-time notice (no crash reporting, analytics or telemetry) was shown.</summary>
+    public bool PulsarNoticeShown { get; set; }
     /// <summary>The last listed dedicated server joined (its directory favorite key), for "Recommend this server" and reviews.</summary>
     public string LastServerKey { get; set; } = "";
     public string LastServerName { get; set; } = "";

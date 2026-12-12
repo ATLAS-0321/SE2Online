@@ -14,7 +14,7 @@ namespace Y51_SE2Online.SyncEngine;
 internal static class UpdatePrompt
 {
     public const string VersionUrl = "https://se2.online/version.php";
-    private static bool _checked;
+    private static bool _checked, _pulsarNoticed;
     private static volatile string _available;
 
     /// <summary>The newest release the site reported this game start; null until the check answers (or with checks off).</summary>
@@ -57,6 +57,16 @@ internal static class UpdatePrompt
             });
         }
         AutoUpdateClient.Tick(shared, atMainMenu);
+        if (!_pulsarNoticed && shared != null && atMainMenu && PulsarBuild.ShowNotice(PulsarBuild.Is, MpMenu.Settings.PulsarNoticeShown))
+        {
+            _pulsarNoticed = true;
+            MpMenu.RememberPulsarNotice();
+            shared.ShowDialog(new OneOptionDialogViewModel(new OneOptionDialogDefinition
+            {
+                Title = OnlineUi.Raw(PulsarBuild.NoticeTitle), Content = OnlineUi.Raw(PulsarBuild.NoticeText), ConfirmOption = OnlineUi.Raw("OK")
+            }));
+            return;
+        }
         string available = _available;
         if (available == null || shared == null || !atMainMenu) return;
         _available = null;
