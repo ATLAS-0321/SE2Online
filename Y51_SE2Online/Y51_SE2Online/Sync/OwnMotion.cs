@@ -287,6 +287,8 @@ public sealed class OwnInputBuffer
 
 	private readonly Dictionary<uint, OwnInput> _queued = new();
 	private readonly Dictionary<uint, OwnInput> _guessed = new();
+	// Guessed ticks whose real input came late and was settled through _turnOwed: a rewind runs them again.
+	private readonly Dictionary<uint, OwnInput> _settled = new();
 	private bool _started;
 	private uint _next, _newest, _lastReal;
 	private int _guessRun, _drainTicks;
@@ -304,6 +306,22 @@ public sealed class OwnInputBuffer
 	/// <summary>The input for the next tick is here (no guess needed).</summary>
 	public bool HasNext => _started && _queued.ContainsKey(_next);
 
+	/// <summary>A guessed tick in the last <see cref="SettleTicks"/> whose real input may still arrive: the character's
+	/// pose includes the guess (the last turn repeated), so an ack now shows the player's game a facing the server takes
+	/// back once the input lands. Each input message repeats the last <see cref="OwnInputs.Redundancy"/> inputs, so once a
+	/// real input that many newer is here, the guessed one was lost for good and no longer counts.</summary>
+	public bool Provisional
+	{
+		get
+		{
+			foreach (uint seq in _guessed.Keys)
+				if (!Seq.Newer(seq, _next) && Seq.Diff(_next, seq) <= SettleTicks && Seq.Diff(_lastReal, seq) < OwnInputs.Redundancy) return true;
+			return false;
+		}
+	}
+
+	public const int SettleTicks = 60;
+
 	/// <summary>Ticks of input waiting, holes included.</summary>
 	public int Depth => _started && !Seq.Newer(_next, _newest) ? Seq.Diff(_newest, _next) + 1 : 0;
 
@@ -311,6 +329,7 @@ public sealed class OwnInputBuffer
 	{
 		_queued.Clear();
 		_guessed.Clear();
+		_settled.Clear();
 		_started = false;
 		_guessRun = 0;
 		_last = default;
@@ -336,6 +355,14 @@ public sealed class OwnInputBuffer
 					_turnOwed -= guess.Rotation;
 					Rewound++;
 				}
+				// Settled late, its whole turn is already applied or owed, and it runs again below: taken back and queued, or a
+				// stall's packets arriving out of order ran it twice (its turn twice: the facing stayed off for good).
+				else if (_settled.Remove(s, out var settled))
+				{
+					_turnOwed -= settled.Rotation;
+					_togglesOwed ^= settled.Toggles;
+					_queued.TryAdd(s, settled);
+				}
 			_next = _newest = seq;
 			_guessRun = 0;
 		}
@@ -347,6 +374,7 @@ public sealed class OwnInputBuffer
 				_jumpOwed |= input.Jump && !guess.Jump;
 				_togglesOwed ^= input.Toggles;
 				Late++;
+				_settled[seq] = input;
 			}
 			return;
 		}
@@ -421,6 +449,7 @@ public sealed class OwnInputBuffer
 			Guessed++;
 		}
 		if (!Seq.Newer(_newest, _next)) _newest = _next;
+		_settled.Remove(_next - Window);
 		_last = input;
 		_next++;
 		return input;
