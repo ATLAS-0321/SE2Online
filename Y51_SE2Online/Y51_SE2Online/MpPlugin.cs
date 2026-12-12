@@ -246,7 +246,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 			Optional("map guard", () => MapGuard.Install(_harmony));
 			Optional("turret direct control", () => TurretControl.Install(_harmony));
 			Optional("build sounds at the block", () => BuildAudio.Install(_harmony));
-			Optional("other players' cockpit and landing gear sounds", () => PlayerAudio.Install(_harmony));
+			Optional("other players' cockpit, landing gear, mag boot, crouch and thruster warning sounds", () => PlayerAudio.Install(_harmony));
 		}
 		_log.Info(DedicatedRuntime.Headless ? "Y51_SE2Online dedicated bootstrap installed" : "Y51_SE2Online ready: use Multiplayer in the main or pause menu");
 	}
