@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Keen.VRage.DCS.Builders;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Threading;
 using Keen.VRage.Library.UI;
@@ -31,6 +32,11 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 	private int _building;
 	public long EntityBatchesBuilt;
 	private readonly HashSet<Entity> _staged = new();
+	// Serialize Entity create/destroy batches in arrival order so later Entity batches never build against uninitialized
+	// stubs from an earlier Entity batch (non-Entity batches such as blobs stay concurrent so RequiredReplicationTasks
+	// can finish without deadlocking).
+	private bool _hasLastEntityOp;
+	private KTask _lastEntityOp;
 
 	public int Building => System.Threading.Volatile.Read(ref _building);
 
@@ -99,6 +105,7 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 
 	private void Create<TObject, TPayload>(ulong batch, OwnUnits.Stub[] stubs, byte[] unit, int archiveAt) where TObject : class
 	{
+		bool isEntityBatch = typeof(TObject) == typeof(Entity);
 		var objects = new TObject[stubs.Length];
 		var fresh = new List<(object Instance, NetworkId Id)>();
 		for (int i = 0; i < stubs.Length; i++)
@@ -117,33 +124,84 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 			Host.MapToReplay(stub);
 			fresh.Add((stub, id));
 		}
-		object? payload;
-		try
+		if (!TryReadPayload<TObject, TPayload>(batch, stubs.Length, unit, archiveAt, fresh, out TPayload? payload)) return;
+		if (isEntityBatch && _hasLastEntityOp && !_lastEntityOp.IsCompleted)
 		{
-			payload = OwnUnits.ReadPayload(unit, archiveAt, Contexts());
-			if (payload is not TPayload) throw new InvalidOperationException($"the payload read as {payload?.GetType().Name ?? "nothing"}, not {typeof(TPayload).Name}");
-		}
-		catch (Exception ex) when (ex.CanHandle())
-		{
-			// Nothing of the batch is built: its objects stay unknown here (references to them fail cleanly instead of
-			// landing on empty stubs), and the server is told so it does not hold staged spawns for this player.
-			foreach (var (instance, id) in fresh)
-			{
-				Host.Ids.Remove(id);
-				Host.UnmapFromReplay(instance);
-			}
-			BatchesUnreadable++;
-			KeenNetcode.UnitFailureLog.NoteError("object batch unreadable", typeof(TObject).Name + " batch", ex);
-			GameLog.Instance.Warn($"engine {Name}: object batch #{batch} ({stubs.Length} {typeof(TObject).Name}) could not be read ({OwnArchive.Innermost(ex)}); those objects are missing in this game until it rejoins");
-			Acknowledge(batch);
+			System.Threading.Interlocked.Increment(ref _building);
+			KTask previous = _lastEntityOp;
+			KTask chained = ConfirmCreateAfterAsync(previous, batch, objects, payload!, fresh);
+			_lastEntityOp = chained;
+			_hasLastEntityOp = true;
+			chained.SkipWait();
 			return;
 		}
 		Creations++;
 		System.Threading.Interlocked.Increment(ref _building);
 		KTask operation;
-		try { operation = _client.GetHandler<TObject, TPayload>().InitializeObjectsAsync(objects, (TPayload)payload!); }
-		catch { System.Threading.Interlocked.Decrement(ref _building); throw; }
-		Confirm(operation, batch, objects as Entity[]).SkipWait();
+		try { operation = _client.GetHandler<TObject, TPayload>().InitializeObjectsAsync(objects, payload!); }
+		catch (Exception ex) when (ex is not OperationCanceledException && ex.CanHandle())
+		{
+			operation = KTask.FromException(ex);
+		}
+		catch
+		{
+			System.Threading.Interlocked.Decrement(ref _building);
+			throw;
+		}
+		KTask confirmTask = Confirm(operation, batch, objects as Entity[], fresh, typeof(TObject).Name);
+		confirmTask.SkipWait();
+		if (isEntityBatch) TrackEntityOp(confirmTask);
+	}
+
+	private bool TryReadPayload<TObject, TPayload>(ulong batch, int stubCount, byte[] unit, int archiveAt,
+		List<(object Instance, NetworkId Id)> fresh, out TPayload? payload) where TObject : class
+	{
+		try
+		{
+			object? raw = OwnUnits.ReadPayload(unit, archiveAt, Contexts());
+			if (raw is not TPayload typed)
+				throw new InvalidOperationException($"the payload read as {raw?.GetType().Name ?? "nothing"}, not {typeof(TPayload).Name}");
+			payload = typed;
+			return true;
+		}
+		catch (Exception ex) when (ex.CanHandle())
+		{
+			// Nothing of the batch is built: its objects stay unknown here (references to them fail cleanly instead of
+			// landing on empty stubs), and the server is told so it does not hold staged spawns for this player.
+			CleanupFreshObjects(fresh, stubsOnly: false);
+			BatchesUnreadable++;
+			KeenNetcode.UnitFailureLog.NoteError("object batch unreadable", typeof(TObject).Name + " batch", ex);
+			GameLog.Instance.Warn($"engine {Name}: object batch #{batch} ({stubCount} {typeof(TObject).Name}) could not be read ({OwnArchive.Innermost(ex)}); those objects are missing in this game until it rejoins");
+			Acknowledge(batch);
+			payload = default;
+			return false;
+		}
+	}
+
+	private void CleanupFreshObjects(List<(object Instance, NetworkId Id)>? fresh, bool stubsOnly)
+	{
+		if (fresh == null) return;
+		foreach (var (instance, id) in fresh)
+		{
+			if (stubsOnly && (instance is not Entity entity || !EntityAllocator.IsStub(entity))) continue;
+			if (Host.Ids.TryGetObject(id) is { } current && ReferenceEquals(current, instance))
+				Host.Ids.Remove(id);
+			Host.UnmapFromReplay(instance);
+		}
+	}
+
+	private void TrackEntityOp(KTask task)
+	{
+		if (task.IsCompleted)
+		{
+			_lastEntityOp = default;
+			_hasLastEntityOp = false;
+		}
+		else
+		{
+			_lastEntityOp = task;
+			_hasLastEntityOp = true;
+		}
 	}
 
 	private object AllocateStub(OwnUnits.Stub stub)
@@ -171,6 +229,7 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 
 	private void Destroy<TObject>(ulong batch, ulong[] ids) where TObject : class
 	{
+		bool isEntityDestroy = typeof(TObject) == typeof(Entity);
 		var objects = new List<TObject>(ids.Length);
 		foreach (ulong raw in ids)
 		{
@@ -180,19 +239,105 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 			if (Host.Ids.BeginDestroy<TObject>(id, RetireAtOnce) is { } instance) objects.Add(instance);
 			ForgetHeld(raw);
 		}
+		if (isEntityDestroy && _hasLastEntityOp && !_lastEntityOp.IsCompleted)
+		{
+			System.Threading.Interlocked.Increment(ref _building);
+			KTask previous = _lastEntityOp;
+			KTask chained = ConfirmDestroyAfterAsync(previous, batch, objects);
+			_lastEntityOp = chained;
+			_hasLastEntityOp = true;
+			chained.SkipWait();
+			return;
+		}
 		Destructions++;
-		var operation = objects.Count > 0 ? _client.GetHandler<TObject>().DestroyObjectsAsync(objects.ToArray()) : default;
 		System.Threading.Interlocked.Increment(ref _building);
-		Confirm(operation, batch, null).SkipWait();
+		KTask operation;
+		try { operation = StartDestroyObjects(objects); }
+		catch (Exception ex) when (ex is not OperationCanceledException && ex.CanHandle())
+		{
+			operation = KTask.FromException(ex);
+		}
+		catch
+		{
+			System.Threading.Interlocked.Decrement(ref _building);
+			throw;
+		}
+		KTask confirmTask = Confirm(operation, batch, null, null, typeof(TObject).Name);
+		confirmTask.SkipWait();
+		if (isEntityDestroy) TrackEntityOp(confirmTask);
 	}
 
-	private async KTask Confirm(KTask operation, ulong batch, Entity[]? entities)
+	private KTask StartDestroyObjects<TObject>(List<TObject> objects) where TObject : class
 	{
-		try { await ConfirmCore(operation, batch, entities); }
+		if (typeof(TObject) == typeof(Entity) && objects.Count > 0)
+			objects.RemoveAll(o => o is Entity e && EntityAllocator.IsStub(e));
+		return objects.Count > 0 ? _client.GetHandler<TObject>().DestroyObjectsAsync(objects.ToArray()) : default;
+	}
+
+	private async KTask ConfirmCreateAfterAsync<TObject, TPayload>(KTask previous, ulong batch, TObject[] objects,
+		TPayload payload, List<(object Instance, NetworkId Id)> fresh) where TObject : class
+	{
+		try
+		{
+			await KTask.SetLifetime(_client);
+			try { await previous; }
+			catch (Exception ex) when (ex is not OperationCanceledException && ex.CanHandle())
+			{
+				// Predecessor failure was already logged by ConfirmCore; continue with subsequent batches.
+			}
+			Creations++;
+			KTask operation;
+			try { operation = _client.GetHandler<TObject, TPayload>().InitializeObjectsAsync(objects, payload); }
+			catch (Exception ex) when (ex is not OperationCanceledException && ex.CanHandle())
+			{
+				operation = KTask.FromException(ex);
+			}
+			await ConfirmCore(operation, batch, objects as Entity[], fresh, typeof(TObject).Name);
+		}
+		finally
+		{
+			System.Threading.Interlocked.Decrement(ref _building);
+		}
+	}
+
+	private async KTask ConfirmDestroyAfterAsync<TObject>(KTask previous, ulong batch, List<TObject> objects) where TObject : class
+	{
+		try
+		{
+			await KTask.SetLifetime(_client);
+			try { await previous; }
+			catch (Exception ex) when (ex is not OperationCanceledException && ex.CanHandle())
+			{
+				// Predecessor failure was already logged by ConfirmCore; continue with subsequent batches.
+			}
+			Destructions++;
+			KTask operation;
+			try { operation = StartDestroyObjects(objects); }
+			catch (Exception ex) when (ex is not OperationCanceledException && ex.CanHandle())
+			{
+				operation = KTask.FromException(ex);
+			}
+			await ConfirmCore(operation, batch, null, null, typeof(TObject).Name);
+		}
+		finally
+		{
+			System.Threading.Interlocked.Decrement(ref _building);
+		}
+	}
+
+	private async KTask Confirm(KTask operation, ulong batch, Entity[]? entities,
+		List<(object Instance, NetworkId Id)>? fresh, string batchKind)
+	{
+		try
+		{
+			await KTask.SetLifetime(_client);
+			await ConfirmCore(operation, batch, entities, fresh, batchKind);
+		}
 		finally { System.Threading.Interlocked.Decrement(ref _building); }
 	}
 
-	private async KTask ConfirmCore(KTask operation, ulong batch, Entity[]? entities)
+	private async KTask ConfirmCore(KTask operation, ulong batch, Entity[]? entities,
+		List<(object Instance, NetworkId Id)>? fresh, string batchKind)
 	{
 		await KTask.SetLifetime(_client);
 		// Confirmed even when building it failed: the server holds staged spawns (world areas, a fast travel destination)
@@ -200,6 +345,8 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 		try { await operation; }
 		catch (Exception ex) when (Keen.VRage.Library.Utils.ExceptionUnrollHelper.CanHandle(ex))
 		{
+			CleanupFreshObjects(fresh, stubsOnly: true);
+			KeenNetcode.UnitFailureLog.NoteError("object batch build failed", batchKind + " batch", ex);
 			GameLog.Instance.Warn($"engine {Name}: building object batch #{batch} failed ({ex.GetType().Name}: {ex.Message}); confirmed anyway so the server does not wait for it; those objects are missing in this game until it rejoins");
 		}
 		if (entities != null)
