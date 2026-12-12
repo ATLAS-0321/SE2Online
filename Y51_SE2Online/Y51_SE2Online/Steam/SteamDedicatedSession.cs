@@ -13,6 +13,30 @@ internal sealed class SteamDedicatedSession : IDisposable
     private bool _initialized;
     public ulong SteamId { get; private set; }
 
+    /// <summary>True when <paramref name="steamId"/> is a valid Steam ID with a non-zero AccountID (excludes blank AnonGameServer IDs such as 90071992547409920).</summary>
+    internal static bool HasAssignedAccount(ulong steamId)
+    {
+        if (steamId == 0) return false;
+        var id = new CSteamID(steamId);
+        return id.IsValid() && id.GetAccountID().m_AccountID != 0;
+    }
+
+    /// <summary>Current assigned SteamID64 of the live dedicated game server, or 0 when unavailable.</summary>
+    internal static ulong LiveSteamId()
+    {
+        if (!_live) return 0;
+        try
+        {
+            if (!SteamGameServer.BLoggedOn()) return 0;
+            ulong id = SteamGameServer.GetSteamID().m_SteamID;
+            return HasAssignedAccount(id) ? id : 0;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            return 0;
+        }
+    }
+
     /// <summary>Keeps an already signed-in session open for the host link to adopt without calling GameServer.Shutdown() in between (which crashes steamclient64.dll under Wine after Workshop UGC init).</summary>
     public static void Park(SteamDedicatedSession session)
     {
@@ -34,7 +58,7 @@ internal sealed class SteamDedicatedSession : IDisposable
             parked = _parked;
             _parked = null;
         }
-        if (parked != null && parked._initialized && parked.SteamId != 0)
+        if (parked != null && parked._initialized && HasAssignedAccount(parked.SteamId))
         {
             parked._initialized = false;
             _initialized = true;
@@ -45,6 +69,7 @@ internal sealed class SteamDedicatedSession : IDisposable
             SteamGameServer.SetAdvertiseServerActive(true);
             return;
         }
+        parked?.Dispose();
         ushort gamePort = (ushort)(options.SteamListenIp?.Port ?? MpOptions.DefaultIpPort);
         ushort queryPort = (ushort)(gamePort == 65535 ? 65534 : gamePort + 1);
         if (!GameServer.Init(0, gamePort, queryPort, EServerMode.eServerModeAuthenticationAndSecure, gameVersion)) throw new InvalidOperationException("Steam game-server initialization failed. Check Steam and the game/query ports.");
@@ -65,8 +90,8 @@ internal sealed class SteamDedicatedSession : IDisposable
         while (!stopping())
         {
             GameServer.RunCallbacks();
-            SteamId = SteamGameServer.GetSteamID().m_SteamID;
-            if (SteamGameServer.BLoggedOn() && SteamId != 0) { _live = true; return; }
+            ulong id = SteamGameServer.GetSteamID().m_SteamID;
+            if (SteamGameServer.BLoggedOn() && HasAssignedAccount(id)) { SteamId = id; _live = true; return; }
             if (MpClock.NowMs() - started > 60000) throw new InvalidOperationException("Steam could not sign in the dedicated server within 60 seconds.");
             Thread.Sleep(100);
         }

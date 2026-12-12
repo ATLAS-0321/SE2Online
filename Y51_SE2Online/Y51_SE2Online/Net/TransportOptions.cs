@@ -52,6 +52,9 @@ public sealed class TransportOptions
 
 	public ulong LocalId;
 
+	/// <summary>Optional live LocalId override checked at send/verify time (used for Steam dedicated servers whose assigned ID refreshes).</summary>
+	public System.Func<ulong>? ResolveLocalId;
+
 	/// <summary>Random per game process; tells a reconnect apart from a second instance on the same account.</summary>
 	public ulong InstanceId = (ulong)System.Random.Shared.NextInt64(1, long.MaxValue);
 
