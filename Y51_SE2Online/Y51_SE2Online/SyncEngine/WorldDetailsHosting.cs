@@ -1,5 +1,8 @@
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using HarmonyLib;
@@ -60,13 +63,12 @@ internal static class WorldDetailsHosting
 	// A button that looks like the page's own: same classes (theme), size, margins and alignment.
 	private static Button Like(Button style)
 	{
-		var button = new Button
-		{
-			Tag = ButtonTag, Margin = style.Margin, Padding = style.Padding, MinWidth = style.MinWidth, MinHeight = style.MinHeight, Height = style.Height,
-			Width = style.Width, HorizontalAlignment = style.HorizontalAlignment, HorizontalContentAlignment = style.HorizontalContentAlignment,
-			VerticalContentAlignment = style.VerticalContentAlignment, FontSize = style.FontSize,
-		};
+		var button = new Button { Tag = ButtonTag };
 		button.Classes.AddRange(style.Classes.Where(c => !c.StartsWith(":")));
+		// Size and font come from the theme's class style; copying them as local values would pin pre-style defaults.
+		foreach (var p in new AvaloniaProperty[] { Layoutable.MarginProperty, Layoutable.HorizontalAlignmentProperty, TemplatedControl.PaddingProperty,
+			ContentControl.HorizontalContentAlignmentProperty, ContentControl.VerticalContentAlignmentProperty })
+			if (style.IsSet(p)) button.SetValue(p, style.GetValue(p));
 		return button;
 	}
 }
