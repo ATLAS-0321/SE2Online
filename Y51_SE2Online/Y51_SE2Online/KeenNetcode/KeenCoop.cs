@@ -67,6 +67,9 @@ internal static class KeenCoop
 
 	public static GameServiceUser? ClientServer { get; private set; }
 
+	/// <summary>Counts the game's client connections (a new one per join); the Steam session under them stays the same.</summary>
+	public static int ClientJoin { get; private set; }
+
 	public static void Install(Harmony harmony, IMpLog log)
 	{
 		_log = log;
@@ -243,7 +246,7 @@ internal static class KeenCoop
 	private static void ClientPollPostfix(GameClientNetworkingComponent __instance)
 	{
 		if (DeadClients.TryGetValue(__instance, out _)) return;
-		if (!ReferenceEquals(_client, __instance)) _clientSince = Environment.TickCount64;
+		if (!ReferenceEquals(_client, __instance)) { _clientSince = Environment.TickCount64; ClientJoin++; }
 		_client = __instance;
 		// The game gives up on the server's hello after its timeout; the host's join check may wait for its world.
 		if (!__instance._readyForSnapshotRequest.Task.IsCompleted && Environment.TickCount64 - _clientSince < Sync.RejoinPolicy.HandshakeHoldMs

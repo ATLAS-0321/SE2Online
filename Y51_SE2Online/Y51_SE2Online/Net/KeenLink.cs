@@ -30,6 +30,8 @@ public sealed class KeenLink : IPacketLink
 
 	private uint _nextConn = 1;
 
+	private int _join;
+
 	private IPeerToPeerSession? _comms;
 
 	public string Name => _host ? "keen-host" : "keen-client";
@@ -48,8 +50,9 @@ public sealed class KeenLink : IPacketLink
 	public void Pump(List<LinkEvent> events, List<LinkMessage> messages)
 	{
 		IPeerToPeerSession? comms = _host ? KeenCoop.ServerComms : KeenCoop.ClientComms;
-		if (!ReferenceEquals(comms, _comms))
+		if (!ReferenceEquals(comms, _comms) || (!_host && KeenCoop.ClientJoin != _join))
 		{
+			_join = KeenCoop.ClientJoin;
 			// A new world (or none) replaced the game's session: every connection on the old one is gone.
 			foreach (uint conn in _userOf.Keys)
 			{
@@ -58,10 +61,13 @@ public sealed class KeenLink : IPacketLink
 			_connOf.Clear();
 			_userOf.Clear();
 			_instanceOf.Clear();
+			// Disconnects queued before this point belong to the old session (a leave just before a rejoin): taken later
+			// they would close the new session's link to the same server.
+			while (KeenCoop.TryTakeDisconnect(_host, out _, out _)) { }
 			_comms = comms;
 		}
 		if (comms == null) return;
-		// One link per server per game session: after a leave the session lingers a moment, and a second Hello from this
+		// One link per server per join: after a leave the game's connection lingers a moment, and a second Hello from this
 		// instance would open a connection on the host that nothing closes.
 		if (!_host && KeenCoop.ClientServer is { } server && server != GameServiceUser.Invalid && !_userOf.ContainsValue(server))
 		{
