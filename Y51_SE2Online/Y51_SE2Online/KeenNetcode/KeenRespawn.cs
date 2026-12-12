@@ -32,6 +32,9 @@ internal static class KeenRespawn
     private static volatile SpawnMenu? _localMenu;
     private static volatile string? _localFailure;
     private static volatile bool _died;
+    private static System.IDisposable? _activeTimer;
+    private static volatile ClientRespawnSessionComponent? _activeRespawn;
+    private static volatile bool _sessionUnloading;
     [ThreadStatic] private static bool _keenOwn;
     private static SpawnMenu? _logged;
     private static bool _gameUpdateHooked;
@@ -40,6 +43,7 @@ internal static class KeenRespawn
     {
         harmony.Patch(AccessTools.Method(typeof(ClientRespawnSessionComponent), nameof(ClientRespawnSessionComponent.RequestRespawnScreenAsync)), prefix: new HarmonyMethod(typeof(KeenRespawn), nameof(RespawnScreenPrefix)));
         harmony.Patch(AccessTools.Method(typeof(ClientRespawnSessionComponent), nameof(ClientRespawnSessionComponent.OnLocalPlayerDeath)), prefix: new HarmonyMethod(typeof(KeenRespawn), nameof(DeathPrefix)));
+        harmony.Patch(AccessTools.Method(typeof(ClientRespawnSessionComponent), "OnBeforeSessionUnloaded"), postfix: new HarmonyMethod(typeof(KeenRespawn), nameof(BeforeSessionUnloadedPostfix)));
         InGameRespawn.Install(harmony);
         try
         {
@@ -80,6 +84,44 @@ internal static class KeenRespawn
 
     private static void DeathPrefix() => _died = true;
 
+    private static void BeforeSessionUnloadedPostfix(ClientRespawnSessionComponent __instance)
+    {
+        if (_activeRespawn != null && !ReferenceEquals(__instance, _activeRespawn)) return;
+        _sessionUnloading = true;
+        System.Threading.Interlocked.Exchange(ref _activeTimer, null)?.Dispose();
+        InGameRespawn.Cancel();
+        _localMenu = null;
+        _localFailure = null;
+    }
+
+    private static async Task WaitTimerDelayAsync(ClientRespawnSessionComponent respawn, TimeSpan delay)
+    {
+        await Task.SetLifetime(respawn);
+        if (_sessionUnloading) throw new OperationCanceledException("Client session is unloading.");
+        System.IDisposable? timer = null;
+        try
+        {
+            Task waitTask = respawn._timer.Delay(delay, out timer);
+            System.IDisposable? prior = System.Threading.Interlocked.Exchange(ref _activeTimer, timer);
+            if (prior != null && !ReferenceEquals(prior, timer)) prior.Dispose();
+            if (_sessionUnloading)
+            {
+                System.Threading.Interlocked.CompareExchange(ref _activeTimer, null, timer);
+                timer?.Dispose();
+                throw new OperationCanceledException("Client session is unloading.");
+            }
+            await waitTask;
+        }
+        finally
+        {
+            if (timer != null)
+            {
+                System.Threading.Interlocked.CompareExchange(ref _activeTimer, null, timer);
+                timer.Dispose();
+            }
+        }
+    }
+
     private static bool RespawnScreenPrefix(ClientRespawnSessionComponent __instance, ref Task __result)
     {
         if (_keenOwn || !(Local || AdminAccess.Joined)) return true;
@@ -90,111 +132,127 @@ internal static class KeenRespawn
     private static async Task SpawnThroughHost(ClientRespawnSessionComponent respawn)
     {
         await Task.SetLifetime(respawn);
-        bool died = _died, local = Local;
-        _died = false;
-        _localFailure = null;
-        var controller = respawn._players.LocalPlayerController;
-        var client = ClientWorld.Current?.BoundSession;
-        long identity = OwnIdentity(respawn, local);
-        long version = client?.Assignment.Version ?? 0;
-        controller.RequestUnpossessionAll();
-        if (local) HostWorld.Current?.RequestLocalCharacter(-1, died);
-        else client?.RequestCharacter(died ? CharacterRequestMessage.Respawn : CharacterRequestMessage.Initial);
-        GameLog.Instance.Info($"spawn: asked the host for the spawn menu ({(died ? "respawn" : "first spawn")}, IdentityId {identity}{(local ? ", listen host" : "")})");
-        long since = MpClock.NowMs();
-        InGameRespawn.Begin();
-        Entity? body;
-        string? failure = null;
-        // The game's own respawn screen shows the host's menu (InGameRespawn); its answer becomes the card choice.
-        Keen.VRage.Library.Threading.Task<Keen.Game2.Simulation.GameSystems.Respawn.RespawnRequestType> screen = default;
-        bool screenOpen = false;
-        while (true)
-        {
-            await respawn._timer.Delay(TimeSpan.FromMilliseconds(200), out var timer);
-            timer.Dispose();
-            if (!_gameUpdateHooked) GameUpdatePostfix();
-            if (screenOpen && screen.IsCompleted)
-            {
-                screenOpen = false;
-                int index = -1;
-                // A cancelled or disposed screen task rethrows here; no answer, so the screen opens again.
-                try { if (screen.TryGetResult(out var answer)) index = InGameRespawn.Resolve(answer); }
-                catch (Exception ex) { GameLog.Instance.Warn($"spawn: the game's respawn screen gave no answer ({ex.GetType().Name}: {ex.Message})"); }
-                if (index >= 0) Choose(index);
-            }
-            else if (screenOpen && (Menu == null || InGameRespawn.Stalled))
-            {
-                if (Menu != null) InGameRespawn.Fail("opening it", new TimeoutException("its view did not show within 5 s"));
-                else InGameRespawn.Cancel();
-            }
-            if (!screenOpen && Menu != null && !InGameRespawn.Fallback)
-            {
-                try
-                {
-                    InGameRespawn.Opening();
-                    screen = respawn._inGameUI.OpenRespawnScreen();
-                    screenOpen = true;
-                }
-                catch (Exception ex) { InGameRespawn.Fail("opening it", ex); }
-            }
-            body = OwnLivingCharacter(identity);
-            if (body != null) break;
-            failure = local ? _localFailure : client?.Assignment is { Status: PlayerAssignMessage.Failed } a && a.Version != version ? a.Text : null;
-            if (failure != null) break;
-            // No deadline while the player picks from the menu.
-            if (Menu != null) since = MpClock.NowMs();
-            else if (MpClock.NowMs() - since > AnswerTimeoutMs) { failure = "the host did not answer"; break; }
-        }
-        if (screenOpen) InGameRespawn.Cancel();
-        if (failure != null)
-        {
-            GameLog.Instance.Warn($"spawn: the host gave no character ({failure}); the game's own respawn runs");
-            Task own;
-            _keenOwn = true;
-            try { own = respawn.RequestRespawnScreenAsync(); }
-            finally { _keenOwn = false; }
-            await own;
+        if (MpPlugin.App?.ClientSession is { IsUnloading: true } unloading && ReferenceEquals(unloading.Scene, respawn.Entity?.Scene))
             return;
-        }
-        // What ClientRespawnSessionComponent.RequestCharacterSpawnAsync does with the character the server made; the resource
-        // wait is bounded because a hidden or minimised game never finished it around a planet lander.
-        GameLog.Instance.Info("spawn: the host's character is here; waiting for its surroundings to load");
-        var loading = respawn._resourceLoading.AwaitAllResourcesLoaded();
-        for (int i = 0; i < ResourceWaitTicks && !loading.IsCompleted; i++)
+        _activeRespawn = respawn;
+        _sessionUnloading = false;
+        System.Threading.Interlocked.Exchange(ref _activeTimer, null)?.Dispose();
+        bool screenOpen = false;
+        try
         {
-            await respawn._timer.Delay(TimeSpan.FromMilliseconds(250), out var wait);
-            wait.Dispose();
-        }
-        if (!loading.IsCompleted) GameLog.Instance.Warn("spawn: surroundings still loading after 15 s; taking the character anyway");
-        controller.RequestUnpossessionAll();
-        respawn.SubscribeToCharacterDeath(body);
-        controller.RequestPossession(body.Single<IControllable>());
-        respawn.OnClientRespawn(body);
-        if (local) HostWorld.Current?.OnLocalPossessed();
-        else client?.RequestCharacter(CharacterRequestMessage.Possessed);
-        var at = body.Data.GetWorldTransform().Position;
-        GameLog.Instance.Info($"spawn: possessed the character the host made at {at.X:0.0}, {at.Y:0.0}, {at.Z:0.0}");
-        // A respawn ship's pilot is seated by the host after this report; the cockpit takes the control over here.
-        for (int i = 0; i < 40; i++)
-        {
-            await respawn._timer.Delay(TimeSpan.FromMilliseconds(250), out var wait);
-            wait.Dispose();
-            if (body.AsInterface<Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable.ISeatable>()?.CurrentSeat is not { } seat) continue;
-            var top = controller.GetTopControllable()?.Entity;
-            GameLog.Instance.Info($"spawn: seated in {seat.Entity.GetComposition()?.DebugNameShort}; {(top == seat.Entity ? "controlling it" : "NOT controlling it (top: " + top?.GetComposition()?.DebugNameShort + ")")}");
-            break;
-        }
+            bool died = _died, local = Local;
+            _died = false;
+            _localFailure = null;
+            var controller = respawn._players.LocalPlayerController;
+            var client = ClientWorld.Current?.BoundSession;
+            long identity = OwnIdentity(respawn, local);
+            long version = client?.Assignment.Version ?? 0;
+            controller.RequestUnpossessionAll();
+            if (local) HostWorld.Current?.RequestLocalCharacter(-1, died);
+            else client?.RequestCharacter(died ? CharacterRequestMessage.Respawn : CharacterRequestMessage.Initial);
+            GameLog.Instance.Info($"spawn: asked the host for the spawn menu ({(died ? "respawn" : "first spawn")}, IdentityId {identity}{(local ? ", listen host" : "")})");
+            long since = MpClock.NowMs();
+            InGameRespawn.Begin();
+            Entity? body;
+            string? failure = null;
+            // The game's own respawn screen shows the host's menu (InGameRespawn); its answer becomes the card choice.
+            Keen.VRage.Library.Threading.Task<Keen.Game2.Simulation.GameSystems.Respawn.RespawnRequestType> screen = default;
+            while (true)
+            {
+                await WaitTimerDelayAsync(respawn, TimeSpan.FromMilliseconds(200));
+                if (!_gameUpdateHooked) GameUpdatePostfix();
+                if (screenOpen && screen.IsCompleted)
+                {
+                    screenOpen = false;
+                    int index = -1;
+                    // A cancelled or disposed screen task rethrows here; no answer, so the screen opens again.
+                    try { if (screen.TryGetResult(out var answer)) index = InGameRespawn.Resolve(answer); }
+                    catch (Exception ex) { GameLog.Instance.Warn($"spawn: the game's respawn screen gave no answer ({ex.GetType().Name}: {ex.Message})"); }
+                    if (index >= 0) Choose(index);
+                }
+                else if (screenOpen && (Menu == null || InGameRespawn.Stalled))
+                {
+                    if (Menu != null) InGameRespawn.Fail("opening it", new TimeoutException("its view did not show within 5 s"));
+                    else InGameRespawn.Cancel();
+                }
+                if (!screenOpen && Menu != null && !InGameRespawn.Fallback)
+                {
+                    try
+                    {
+                        InGameRespawn.Opening();
+                        screen = respawn._inGameUI.OpenRespawnScreen();
+                        screenOpen = true;
+                    }
+                    catch (Exception ex) { InGameRespawn.Fail("opening it", ex); }
+                }
+                body = OwnLivingCharacter(identity);
+                if (body != null) break;
+                failure = local ? _localFailure : client?.Assignment is { Status: PlayerAssignMessage.Failed } a && a.Version != version ? a.Text : null;
+                if (failure != null) break;
+                // No deadline while the player picks from the menu.
+                if (Menu != null) since = MpClock.NowMs();
+                else if (MpClock.NowMs() - since > AnswerTimeoutMs) { failure = "the host did not answer"; break; }
+            }
+            if (screenOpen) { InGameRespawn.Cancel(); screenOpen = false; }
+            if (failure != null)
+            {
+                GameLog.Instance.Warn($"spawn: the host gave no character ({failure}); the game's own respawn runs");
+                Task own;
+                _keenOwn = true;
+                try { own = respawn.RequestRespawnScreenAsync(); }
+                finally { _keenOwn = false; }
+                await own;
+                return;
+            }
+            // What ClientRespawnSessionComponent.RequestCharacterSpawnAsync does with the character the server made; the resource
+            // wait is bounded because a hidden or minimised game never finished it around a planet lander.
+            GameLog.Instance.Info("spawn: the host's character is here; waiting for its surroundings to load");
+            var loading = respawn._resourceLoading.AwaitAllResourcesLoaded();
+            for (int i = 0; i < ResourceWaitTicks && !loading.IsCompleted; i++)
+            {
+                await WaitTimerDelayAsync(respawn, TimeSpan.FromMilliseconds(250));
+            }
+            if (!loading.IsCompleted) GameLog.Instance.Warn("spawn: surroundings still loading after 15 s; taking the character anyway");
+            controller.RequestUnpossessionAll();
+            respawn.SubscribeToCharacterDeath(body);
+            controller.RequestPossession(body.Single<IControllable>());
+            respawn.OnClientRespawn(body);
+            if (local) HostWorld.Current?.OnLocalPossessed();
+            else client?.RequestCharacter(CharacterRequestMessage.Possessed);
+            var at = body.Data.GetWorldTransform().Position;
+            GameLog.Instance.Info($"spawn: possessed the character the host made at {at.X:0.0}, {at.Y:0.0}, {at.Z:0.0}");
+            // A respawn ship's pilot is seated by the host after this report; the cockpit takes the control over here.
+            for (int i = 0; i < 40; i++)
+            {
+                await WaitTimerDelayAsync(respawn, TimeSpan.FromMilliseconds(250));
+                if (body.AsInterface<Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable.ISeatable>()?.CurrentSeat is not { } seat) continue;
+                var top = controller.GetTopControllable()?.Entity;
+                GameLog.Instance.Info($"spawn: seated in {seat.Entity.GetComposition()?.DebugNameShort}; {(top == seat.Entity ? "controlling it" : "NOT controlling it (top: " + top?.GetComposition()?.DebugNameShort + ")")}");
+                break;
+            }
 #if !PULSAR
-        // Rig: -y51online:spawndie:<seconds> dies once that long after the first spawn, to run the game's death flow.
-        if (!_rigDied && MpPlugin.LaunchArgs.FirstOrDefault(a => a.StartsWith(MpOptions.Prefix + "spawndie:", StringComparison.OrdinalIgnoreCase)) is { } die)
-        {
-            _rigDied = true;
-            await respawn._timer.Delay(TimeSpan.FromSeconds(int.Parse(die.Substring(MpOptions.Prefix.Length + "spawndie:".Length))), out var wait);
-            wait.Dispose();
-            GameLog.Instance.Info("spawn: rig asks for its character's death");
-            body.Get<CharacterLifeComponent>().RequestDeath();
-        }
+            // Rig: -y51online:spawndie:<seconds> dies once that long after the first spawn, to run the game's death flow.
+            if (!_rigDied && MpPlugin.LaunchArgs.FirstOrDefault(a => a.StartsWith(MpOptions.Prefix + "spawndie:", StringComparison.OrdinalIgnoreCase)) is { } die)
+            {
+                _rigDied = true;
+                await WaitTimerDelayAsync(respawn, TimeSpan.FromSeconds(int.Parse(die.Substring(MpOptions.Prefix.Length + "spawndie:".Length))));
+                GameLog.Instance.Info("spawn: rig asks for its character's death");
+                body.Get<CharacterLifeComponent>().RequestDeath();
+            }
 #endif
+        }
+        catch (Exception ex) when (_sessionUnloading && ex is OperationCanceledException or ObjectDisposedException)
+        {
+            if (screenOpen) InGameRespawn.Cancel();
+            _localMenu = null;
+            _localFailure = null;
+            GameLog.Instance.Info("spawn: stopped waiting because the client session is unloading");
+        }
+        finally
+        {
+            System.Threading.Interlocked.Exchange(ref _activeTimer, null)?.Dispose();
+            if (ReferenceEquals(_activeRespawn, respawn)) _activeRespawn = null;
+        }
     }
 
 #if !PULSAR

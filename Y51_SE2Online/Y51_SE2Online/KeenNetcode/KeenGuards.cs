@@ -156,6 +156,9 @@ internal static class KeenGuards
 			foreach (string method in new[] { "ToggleConstraintMotor", "UpdateMotorTargetPosition", "UpdateMotors" })
 				harmony.Patch(AccessTools.Method(hingeType, method), finalizer: motorFinalizer);
 		});
+		Guard("octree operation data mismatch", () => harmony.Patch(
+			AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent), "LogOperationDataMismatch"),
+			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeMismatchFinalizer))));
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
@@ -968,5 +971,18 @@ internal static class KeenGuards
 		GameLog.Instance.WarnOnce("mech-constraint-motor-skip",
 			"keen guards: skipped motor update on a mechanical block whose constraint was downgraded to shared-motion");
 		return null;
+	}
+
+	// BlockOctreeComponent.LogOperationDataMismatch indexes _cubeBlocks with leaf data indices that can already be freed
+	// or out of range when mismatched block removals occur; suppress those lookup exceptions so mismatch handling can proceed.
+	private static Exception? OctreeMismatchFinalizer(Exception? __exception)
+	{
+		if (__exception is IndexOutOfRangeException or ArgumentOutOfRangeException or NullReferenceException)
+		{
+			GameLog.Instance.WarnOnce("octree-mismatch-log",
+				$"keen guards: suppressed {__exception.GetType().Name} in BlockOctreeComponent.LogOperationDataMismatch on mismatched grid block removal");
+			return null;
+		}
+		return __exception;
 	}
 }

@@ -101,6 +101,7 @@ internal static class MotionSmoothing
 	/// <summary>Main menu: let go of the last world's scene and characters.</summary>
 	internal static void Reset()
 	{
+		ResetHost();
 		_scene = null;
 		_characters = new();
 		Widened.Clear();
@@ -191,13 +192,7 @@ internal static class MotionSmoothing
 		bool hostPlayout = HostPlayoutWanted;
 		if (hostPlayout != _hostPlayout)
 		{
-			_hostPlayout = false;
-			lock (HostGate)
-			{
-				HostClock.Reset();
-				HostTracks.Clear();
-			}
-			_hostOwn = new HashSet<DEntity>();
+			ResetHost();
 			_hostPlayout = hostPlayout;
 			GameLog.Instance.Info($"motion: host playback {(hostPlayout ? "on" : "off")}, its clock and tracks reset");
 		}
@@ -255,8 +250,22 @@ internal static class MotionSmoothing
 	private static readonly Sync.PlayoutClock HostClock = new() { MinimumDelay = Sync.PlayoutClock.Frame * 2 };
 	private static readonly Dictionary<DEntity, Sync.PlayoutTrack<EntityMotionState>> HostTracks = new();
 	private static volatile HashSet<DEntity> _hostOwn = new();
+	private static volatile Keen.VRage.DCS.Scenes.Scene? _hostScene;
 	private static double _hostStep;
 	internal static long HostPlayed;
+
+	/// <summary>Stopped hosting or hosted world unloaded: drop all host playout tracks and scene reference.</summary>
+	internal static void ResetHost()
+	{
+		_hostPlayout = false;
+		lock (HostGate)
+		{
+			HostClock.Reset();
+			HostTracks.Clear();
+			_hostScene = null;
+		}
+		_hostOwn = new HashSet<DEntity>();
+	}
 	
 	// Only while this game hosts a running SE2 Online session (a stopped one stays Current until the next starts). Offline
 	// the game runs an in-process server too, and the ship a player stood up in (no longer the grid it controls) was played
@@ -273,9 +282,11 @@ internal static class MotionSmoothing
 	private static bool HostPlay(DEntity entity, ref MotionHistory history, MotionInterpolationSessionComponent interpolation)
 	{
 		var newest = history.Newest;
-		if (newest.ServerTime == TimeSpan.Zero || _hostOwn.Contains(entity)) return false;
+		var scene = interpolation?.Entity?.Scene;
+		if (scene == null || !ReferenceEquals(scene, _hostScene) || newest.ServerTime == TimeSpan.Zero || _hostOwn.Contains(entity)) return false;
 		lock (HostGate)
 		{
+			if (!HostPlayout || !ReferenceEquals(scene, _hostScene)) return false;
 			if (!HostTracks.TryGetValue(entity, out var track))
 				HostTracks[entity] = track = new Sync.PlayoutTrack<EntityMotionState>(static (s, time) => s with { ServerTime = TimeSpan.FromTicks(time) });
 			long time = newest.ServerTime.Ticks;
@@ -315,6 +326,14 @@ internal static class MotionSmoothing
 		_hostOwn = mine;
 		lock (HostGate)
 		{
+			// Clear tracks whenever the client scene changes (even if HostPlayoutWanted stayed true across a world reload),
+			// otherwise stale DEntity indices from the previous Scene reach Scene.IsEntityAliveCold.
+			if (!ReferenceEquals(_hostScene, session.Scene))
+			{
+				HostTracks.Clear();
+				HostClock.Reset();
+				_hostScene = session.Scene;
+			}
 			// Back on this clock later (the host left the ship), a body starts a fresh track instead of blending from
 			// the sample it had when it left.
 			foreach (var d in mine) HostTracks.Remove(d);
@@ -322,7 +341,14 @@ internal static class MotionSmoothing
 			bool primed = HostClock.Primed;
 			HostClock.Advance(Wall.Elapsed.TotalMilliseconds);
 			_hostStep = primed ? HostClock.Play - was : HostClock.Rate;
-			foreach (var gone in HostTracks.Keys.Where(d => !session.Scene.IsEntityAlive(d)).ToList()) HostTracks.Remove(gone);
+			if (_hostScene != null)
+			{
+				foreach (var gone in HostTracks.Keys.Where(d => !_hostScene.IsEntityAlive(d)).ToList()) HostTracks.Remove(gone);
+			}
+			else
+			{
+				HostTracks.Clear();
+			}
 		}
 	}
 

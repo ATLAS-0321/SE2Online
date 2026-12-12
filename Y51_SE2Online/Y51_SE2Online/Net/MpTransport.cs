@@ -694,13 +694,15 @@ public sealed class MpTransport : ITransport, IDisposable
 		}
 	}
 
+	private ulong CurrentLocalId() => _o.ResolveLocalId?.Invoke() is ulong live && live != 0 ? live : _o.LocalId;
+
 	private void SendHello(PeerState p)
 	{
 		p.Challenge = _o.Role == 0 ? "" : BuildSeal.NewChallenge();
 		var hello = new WireWriter(128)
 			.U16(Frame.ProtocolVersion)
 			.U8(_o.Role)
-			.U64(_o.LocalId)
+			.U64(CurrentLocalId())
 			.Str(_o.PluginVersion)
 			.Str(_o.GameVersion)
 			.Str(_o.LocalName)
@@ -792,7 +794,7 @@ public sealed class MpTransport : ITransport, IDisposable
 			// 0.18.19 adds the host ticket; earlier hosts end the Proof here and are judged by the legacy rule.
 			string ticket = reader.Remaining > 0 ? reader.Str() : "";
 			long.TryParse(reader.Remaining > 0 ? reader.Str() : "", out long expires);
-			p.Stats.RemoteOfficial = BuildSeal.Valid(hello.PluginVersion, p.Challenge, p.Stats.RemoteSteamId, _o.LocalId, publicKey, certificate, signature)
+			p.Stats.RemoteOfficial = BuildSeal.Valid(hello.PluginVersion, p.Challenge, p.Stats.RemoteSteamId, CurrentLocalId(), publicKey, certificate, signature)
 				&& (BuildSeal.Legacy(hello.PluginVersion) || BuildTicket.Valid(hello.PluginVersion, publicKey, p.Stats.RemoteSteamId, ticket, expires));
 			p.AwaitProof = null;
 			MarkReady(p, hello.Role, hello.Name, hello.PluginVersion, hello.GameVersion);
@@ -1003,8 +1005,9 @@ public sealed class MpTransport : ITransport, IDisposable
 		if (challenge.Length > 0)
 		{
 			var own = BuildSeal.Own;
-			var (ticket, expires) = BuildTicket.Current(_o.LocalId);
-			SendFrame(p, Channel.Control, FrameKind.Proof, new WireWriter(768).Str(own?.PublicKey ?? "").Str(own?.Certificate ?? "").Str(BuildSeal.Prove(challenge, _o.LocalId, p.Stats.RemoteSteamId))
+			ulong localId = CurrentLocalId();
+			var (ticket, expires) = BuildTicket.Current(localId);
+			SendFrame(p, Channel.Control, FrameKind.Proof, new WireWriter(768).Str(own?.PublicKey ?? "").Str(own?.Certificate ?? "").Str(BuildSeal.Prove(challenge, localId, p.Stats.RemoteSteamId))
 				.Str(ticket).Str(expires.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray(), reliable: true);
 		}
 		if (sealTail && role == 0 && _o.Role != 0)
