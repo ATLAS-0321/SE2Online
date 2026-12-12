@@ -601,6 +601,12 @@ internal static class MpMenu
         WriteSettingsFile();
     });
 
+    public static void RememberPulsarNotice() => Queue(() =>
+    {
+        Settings.PulsarNoticeShown = true;
+        WriteSettingsFile();
+    });
+
     private static void WriteSettingsFile()
     {
         var temporary = SettingsPath + ".tmp";
