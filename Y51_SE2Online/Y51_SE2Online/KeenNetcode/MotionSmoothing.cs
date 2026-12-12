@@ -133,7 +133,8 @@ internal static class MotionSmoothing
 			harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Game.Multiplayer.MotionHistory).Assembly.GetType("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem"), "EvaluateMotionState"),
 				prefix: new HarmonyMethod(typeof(MotionSmoothing), nameof(EvaluatePrefix)) { priority = Priority.First });
 		}
-		if (on && !MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "blendcap:off"))
+		// 4.2 sizes each blend to the extrapolation it fades and ends it in RecordMotionState itself; the 4.0 cap is opt-in.
+		if (on && MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "blendcap:on"))
 		{
 			var system = typeof(Keen.VRage.Game.Multiplayer.MotionHistory).Assembly.GetType("Keen.VRage.Game.Multiplayer.MotionStateApplicationSystem");
 			harmony.Patch(AccessTools.Method(system, "RecordMotionState"), postfix: new HarmonyMethod(typeof(MotionSmoothing), nameof(RecordPostfix)));
