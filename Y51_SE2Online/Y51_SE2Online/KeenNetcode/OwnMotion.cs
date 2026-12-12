@@ -1045,9 +1045,10 @@ internal static class OwnMotion
 	// UpdateTargetDistances and DampeningComponent.Serialize read the target without a null check.
 	private static void BrakeAgainstFrame(Entity character, uint frameId, SessionIds ids)
 	{
-		// Not staged: between RemoveEntityFromScene (StagingTag, the removal event fired once) and its destroy, a frame is alive.
+		// Brakeable: not staged (between RemoveEntityFromScene and its destroy a frame is alive, but the removal event has
+		// fired already) and readable, as KeenGuards' UpdateTargetDistances guard requires.
 		Entity? ship = DampersOn(character) && frameId != 0 && ids.TryGet(frameId, out Entity frame) && !EngineCodec.IsDead(frame)
-			&& !frame.Data.Has<Keen.VRage.DCS.CoreData.StagingTag>() ? frame : null;
+			&& KeenGuards.BrakeableTarget(frame.Data.Scene, frame.DEntity) ? frame : null;
 		bool held = character.Data.TryGet<RelativeDampeningData>(out var relative);
 		if (ship == null)
 		{
@@ -1061,8 +1062,8 @@ internal static class OwnMotion
 	// must go through a clear first or the entries pile up.
 	private static void LockBrake(Entity character, Entity ship)
 	{
-		// No movement component, no watch: an unwatched target is what this avoids.
-		if (character.TryGet<CharacterMovementComponent>() is not { } movement) return;
+		// No movement component, no watch: drop any target instead of setting an unwatched one.
+		if (character.TryGet<CharacterMovementComponent>() is not { } movement) { character.Data.TryRemove<RelativeDampeningData>(); return; }
 		movement.RequestRelativeDampenerClearInternal();
 		movement.RelativeRampenerSet(ship);
 		character.Data.Set(new RelativeDampeningData { Target = ship.DEntity });

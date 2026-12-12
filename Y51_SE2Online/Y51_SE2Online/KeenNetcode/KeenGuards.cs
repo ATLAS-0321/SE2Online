@@ -168,18 +168,21 @@ internal static class KeenGuards
 	private static bool TargetDistancesPrefix(Keen.Game2.Simulation.WorldObjects.Characters.CharacterMovementComponent __instance,
 		in Keen.Game2.Simulation.WorldObjects.Movement.RelativeDampeningData relativeData)
 	{
-		var scene = __instance.Entity?.Scene;
-		if (scene != null && !relativeData.Target.IsEmpty && scene.IsEntityAlive(relativeData.Target))
-		{
-			var target = new DEntityContext(scene, relativeData.Target);
-			if (Keen.VRage.DCS.Components.Entity.TryGetFromDataEntity(target) is { } entity
-				&& !target.Has<Keen.VRage.DCS.CoreData.StagingTag>() && target.Has<WorldTransform>()
-				&& (entity.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() == null || target.Has<BoundingBoxData>()))
-				return true;
-		}
+		if (__instance.Entity == null || BrakeableTarget(__instance.Entity.Scene, relativeData.Target)) return true;
 		GameLog.Instance.WarnOnce("relative-dampers-target", $"keen guards: a character's relative dampers named an entity no longer in this world ({__instance.Entity}); dampers released from it");
 		__instance.RequestRelativeDampenerClearInternal();
 		return false;
+	}
+
+	// Everything UpdateTargetDistances reads of a relative-dampers target, checked without throwing. OwnMotion locks only
+	// targets that pass, so the lock and the guard agree (no lock, release, lock again every tick).
+	internal static bool BrakeableTarget(Keen.VRage.DCS.Scenes.Scene? scene, DEntity target)
+	{
+		if (scene == null || target.IsEmpty || !scene.IsEntityAlive(target)) return false;
+		var data = new DEntityContext(scene, target);
+		return Keen.VRage.DCS.Components.Entity.TryGetFromDataEntity(data) is { } entity
+			&& !data.Has<Keen.VRage.DCS.CoreData.StagingTag>() && data.Has<WorldTransform>()
+			&& (entity.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() == null || data.Has<BoundingBoxData>());
 	}
 
 	// The client's impact job reads the hit entity, projectile and material of every queued request without a check; a
