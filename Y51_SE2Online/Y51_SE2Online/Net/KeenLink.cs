@@ -25,6 +25,9 @@ public sealed class KeenLink : IPacketLink
 
 	private readonly HashSet<uint> _closed = new();
 
+	// Host: the game instance whose Hello opened each connection (1 when an older build sent none).
+	private readonly Dictionary<uint, ulong> _instanceOf = new();
+
 	private uint _nextConn = 1;
 
 	private IPeerToPeerSession? _comms;
@@ -54,10 +57,13 @@ public sealed class KeenLink : IPacketLink
 			}
 			_connOf.Clear();
 			_userOf.Clear();
+			_instanceOf.Clear();
 			_comms = comms;
 		}
 		if (comms == null) return;
-		if (!_host && KeenCoop.ClientServer is { } server && server != GameServiceUser.Invalid && !_connOf.ContainsKey(server))
+		// One link per server per game session: after a leave the session lingers a moment, and a second Hello from this
+		// instance would open a connection on the host that nothing closes.
+		if (!_host && KeenCoop.ClientServer is { } server && server != GameServiceUser.Invalid && !_userOf.ContainsValue(server))
 		{
 			Open(server, events);
 		}
@@ -76,13 +82,23 @@ public sealed class KeenLink : IPacketLink
 				using (message)
 				{
 					GameServiceUser from = message.RemotePeer;
+					ulong instance = _host && Frame.TryRead(message.GetContents(), out FrameHeader header, out ReadOnlySpan<byte> payload, out _) && header.Kind == FrameKind.Hello
+						? Math.Max(1, MpTransport.HelloInstance(payload)) : 0;
+					// Every game instance of one Steam account is the same user to Keen: a Hello from another instance means
+					// the old one is gone (crashed or killed without a goodbye), and its connection state must not carry over.
+					if (instance > 1 && _connOf.TryGetValue(from, out uint old) && _instanceOf.TryGetValue(old, out ulong was) && was > 1 && was != instance)
+					{
+						if (_closed.Add(old)) events.Add(new LinkEvent(LinkEventKind.Disconnected, old, SteamIdOf(from), DisconnectCodes.Shutdown, "replaced by a new game instance of this player", byPeer: true));
+						_connOf.Remove(from);
+					}
 					if (!_connOf.TryGetValue(from, out uint conn))
 					{
 						// The host learns of a player from its Hello; a client only talks to its server. Anything else from
 						// an unknown player is a leftover of a connection that just closed (frames still in flight when
 						// it left): opening a connection for it looped through "frames before Hello" and timeouts.
-						if (!_host || !Frame.TryRead(message.GetContents(), out FrameHeader header, out _, out _) || header.Kind != FrameKind.Hello) continue;
+						if (instance == 0) continue;
 						conn = Open(from, events);
+						_instanceOf[conn] = instance;
 					}
 					messages.Add(new LinkMessage(conn, message.GetContents().ToArray()));
 				}
@@ -133,6 +149,7 @@ public sealed class KeenLink : IPacketLink
 	{
 		_connOf.Clear();
 		_userOf.Clear();
+		_instanceOf.Clear();
 		_comms = null;
 	}
 }

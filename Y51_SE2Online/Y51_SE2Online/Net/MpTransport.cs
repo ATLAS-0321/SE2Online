@@ -918,12 +918,29 @@ public sealed class MpTransport : ITransport, IDisposable
 		}
 	}
 
+	/// <summary>The game instance a Hello came from (0 for older builds or a malformed Hello).</summary>
+	public static ulong HelloInstance(ReadOnlySpan<byte> payload)
+	{
+		try
+		{
+			var reader = new WireReader(payload);
+			reader.U16();
+			reader.U8();
+			reader.U64();
+			reader.Str();
+			reader.Str();
+			reader.Str();
+			return reader.Remaining >= 8 ? reader.U64() : 0;
+		}
+		catch (Exception) { return 0; }
+	}
+
 	private void HandleHello(PeerState p, ReadOnlySpan<byte> payload)
 	{
 		if (p.Ready)
 		{
 			// A peer that heard nothing back repeats its Hello (see Service); the same game instance is not an error.
-			if (payload.Length < 8 || new WireReader(payload[^8..]).U64() != p.InstanceId || p.InstanceId == 0)
+			if (HelloInstance(payload) != p.InstanceId || p.InstanceId == 0)
 			{
 				ProtocolError(p, "second Hello");
 			}
