@@ -146,6 +146,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	{
 		Current = null;
 		OwnNet.ResetHost();
+		KeenNetcode.MotionSmoothing.ResetHost();
 	}
 
 	public void Bind(HostSession host)
@@ -281,6 +282,7 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	/// connection closes as a loss and the player's game joins again by itself, into whatever world is hosted then.</summary>
 	public void WorldGone()
 	{
+		KeenNetcode.MotionSmoothing.ResetHost();
 		var host = _host;
 		_userOf.Clear();
 		// Everyone connected, also players accepted but still downloading mods: their accept named the old world.
