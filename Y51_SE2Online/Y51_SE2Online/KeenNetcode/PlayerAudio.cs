@@ -12,6 +12,7 @@ using Keen.VRage.Audio.EngineComponents;
 using Keen.VRage.Core.Game.Data;
 using Keen.VRage.Core.Game.GameSystems.Audio;
 using Keen.VRage.DCS.Components;
+using Y51_SE2Online.Core;
 using Y51_SE2Online.SyncEngine;
 
 namespace Y51_SE2Online.KeenNetcode;
@@ -79,8 +80,12 @@ internal static class PlayerAudio
 
 	public static long OtherCharacterSounds;
 
-	private static void CharacterSoundsPrefix(CharacterMovementEffectsComponent __instance) =>
-		_placeAt = AdminAccess.InSession && IsOtherCharacter(__instance.Entity) ? __instance._audioComponent : null;
+	// Runs in the crouch job too: never throws there (the game's own sound then plays as before).
+	private static void CharacterSoundsPrefix(CharacterMovementEffectsComponent __instance)
+	{
+		try { _placeAt = AdminAccess.InSession && IsOtherCharacter(__instance.Entity) ? __instance._audioComponent : null; }
+		catch { _placeAt = null; }
+	}
 
 	private static Exception CharacterSoundsFinalizer(Exception __exception)
 	{
@@ -99,10 +104,15 @@ internal static class PlayerAudio
 	{
 		while (Placed.TryDequeue(out var sound))
 		{
-			if (EngineCodec.IsDead(sound.At.Entity)) continue;
-			sound.At.PlayOneShot(sound.Sound, sound.Volume);
-			if (Interlocked.Increment(ref OtherCharacterSounds) == 1)
-				GameLog.Instance.Info($"player audio: another character's {sound.Sound} plays at that character, not on this player");
+			// One sound failing (its character going away meanwhile) must not stop the rest of MpMenu.Tick.
+			try
+			{
+				if (EngineCodec.IsDead(sound.At.Entity)) continue;
+				sound.At.PlayOneShot(sound.Sound, sound.Volume);
+				if (Interlocked.Increment(ref OtherCharacterSounds) == 1)
+					GameLog.Instance.Info($"player audio: another character's {sound.Sound} plays at that character, not on this player");
+			}
+			catch (Exception ex) { GameLog.Instance.WarnOnce("player-audio-place", $"player audio: could not place another character's sound ({ex.GetType().Name}: {ex.Message})"); }
 		}
 	}
 
