@@ -98,6 +98,7 @@ internal sealed partial class NetSession
 			transport = new MpTransport(link, new TransportOptions
 			{
 				LocalId = localId,
+				ResolveLocalId = _o.Dedicated && _o.NeedsSteam ? SteamDedicatedSession.LiveSteamId : null,
 				Role = !_o.Host ? (byte)1 : (byte)0,
 				LocalName = name,
 				PluginVersion = _pluginVersion,
@@ -251,6 +252,16 @@ internal sealed partial class NetSession
 			if (_o.Dedicated)
 			{
 				GameServer.RunCallbacks();
+				if (_o.NeedsSteam)
+				{
+					ulong liveId = SteamDedicatedSession.LiveSteamId();
+					if (liveId != 0 && liveId != _localIdentity)
+					{
+						_log.Info($"net: dedicated server SteamID64 updated from {_localIdentity} to {liveId}");
+						_localIdentity = liveId;
+						if (_o.Host) BuildTicket.Start(liveId, _pluginVersion, _log);
+					}
+				}
 				// Steam's server list counts authenticated users; SE2 Online's players are not, so they are reported as bots.
 				if (host != null && now >= _nextPlayerCountMs)
 				{
