@@ -446,7 +446,8 @@ internal sealed partial class NetSession
 					ResolveType = EngineCodec.ResolveType,
 					IsClientInput = EngineCodec.IsClientInput,
 					CheckSignal = CommandLayouts.Check,
-					Settings = new HostSettings(_o.Identities, _o.Grids, _o.Research, _o.WaterSync, _o.ClientMovement, true, !_o.Progression),
+					// The game's own netcode moves characters and replicates the world: neither SE2 Online setting applies.
+					Settings = new HostSettings(_o.Identities, _o.Grids, _o.Research, _o.WaterSync, false, false, !_o.Progression),
 					HostName = name,
 					LookTotals = _o.Predict,
 					MaxPlayers = _o.MaxPlayers,

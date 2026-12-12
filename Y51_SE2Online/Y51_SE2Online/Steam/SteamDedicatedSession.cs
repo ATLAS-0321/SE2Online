@@ -75,6 +75,9 @@ internal sealed class SteamDedicatedSession : IDisposable
     private static int _publishedAccess = -1;
     private static volatile bool _live;
 
+    /// <summary>The game's own dedicated session signed the Steam game server in (keennet: no session of ours does).</summary>
+    public static void MarkLive() => _live = true;
+
     /// <summary>The game server's public IPv4 address as Steam sees it; null before sign-in or while Steam does not know it.</summary>
     public static System.Net.IPAddress PublicIp()
     {

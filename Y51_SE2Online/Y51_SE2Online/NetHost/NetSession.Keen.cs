@@ -18,7 +18,8 @@ internal sealed partial class NetSession
 	private void RunKeen()
 	{
 		if (_o.Host) { ResourceMultipliers.Current = _o.UsageMultipliers; InventoryMultipliers.Current = _o.InventorySizes; }
-		if (!WaitForSteam())
+		// A dedicated server has no Steam client to wait for; its game server signs in below.
+		if (!_o.Dedicated && !WaitForSteam())
 		{
 			_log.Info("net: stopped before Steam was ready (" + _stopReason + ")");
 			return;
@@ -34,6 +35,7 @@ internal sealed partial class NetSession
 				while (!_stop && SteamGameServer.GetSteamID().m_SteamID == 0 && MpClock.NowMs() < until) Thread.Sleep(100);
 				localId = SteamGameServer.GetSteamID().m_SteamID;
 				if (localId == 0) throw new InvalidOperationException("the Steam game server did not sign in within 60 s");
+				Y51_SE2Online.Steam.SteamDedicatedSession.MarkLive();
 				name = _o.SessionName;
 			}
 			else
@@ -49,7 +51,7 @@ internal sealed partial class NetSession
 		}
 		if (_o.PlayerName != null) name = _o.PlayerName;
 		_localIdentity = localId;
-		_log.Info($"net: Steam '{name}' SteamID64={localId}; {(_o.Dedicated ? "dedicated" : "co-op")}: SE2 Online rides the game's own connection");
+		_log.Info($"net: Steam '{name}' SteamID64={localId}; {(_o.Dedicated ? "dedicated" : NetMode.Kind == SessionKind.DedicatedClient ? "dedicated server player" : "co-op")}: SE2 Online rides the game's own connection");
 		var link = new KeenLink(_o.Host, _log);
 		MpTransport? transport = null;
 		try
@@ -106,6 +108,7 @@ internal sealed partial class NetSession
 		long lastStatusMs = MpClock.NowMs();
 		bool wasConnected = false;
 		bool lossHandled = false;
+		long nextAccessMs = 0;
 		while (!_stop)
 		{
 			long now = MpClock.NowMs();
@@ -128,6 +131,12 @@ internal sealed partial class NetSession
 				}
 			}
 			transport.Poll();
+			// Password and whitelist in the Steam server list (the game's own session publishes neither).
+			if (_o.Dedicated && host != null && now >= nextAccessMs)
+			{
+				nextAccessMs = now + 5000;
+				try { Y51_SE2Online.Steam.SteamDedicatedSession.PublishAccess(host.HasPassword, host.Access.WhitelistOnly); } catch (Exception) { }
+			}
 			host?.Tick();
 			if (host != null) UpdateDirectory(now);
 			client?.Tick();
@@ -135,7 +144,7 @@ internal sealed partial class NetSession
 			if (now - lastStatusMs >= LogFormat.StatusIntervalMs)
 			{
 				lastStatusMs = now;
-				_log.Info($"net status: {(host != null ? $"{(_o.Dedicated ? "dedicated" : "co-op host")}, {transport.Peers.Count} connected" : $"co-op player: {ClientWorld.Progress.Stage}")}");
+				_log.Info($"net status: {(host != null ? $"{(_o.Dedicated ? "dedicated" : "co-op host")}, {transport.Peers.Count} connected" : $"{(NetMode.Kind == SessionKind.DedicatedClient ? "dedicated server player" : "co-op player")}: {ClientWorld.Progress.Stage}")}");
 				if (host != null) _log.Info("net status: " + _profile.Status(now, transport, host, PeerNames));
 			}
 			if (host != null) _profile.Tick(now, transport, host, PeerNames);
