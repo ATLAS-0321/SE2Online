@@ -182,7 +182,7 @@ internal static class SelfTest
 		}
 		else if (now - _stepSinceMs > 20000)
 		{
-			log.Error($"selftest: FAIL client: {step.What} (no answer in 20 s; host says {social.Message})");
+			log.Error($"selftest: FAIL client: {step.What} (no answer in 20 s; host says {social.Message}; grid {_grid} {(current == null ? "not listed" : $"owner {current.Owner}, sharing {current.Sharing}")}, {social.Grids.Length} of {social.TotalGrids} listed)");
 			_step = 4;
 		}
 	}

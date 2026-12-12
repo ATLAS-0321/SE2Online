@@ -75,7 +75,11 @@ internal sealed partial class HostWorld
 		long now = MpClock.NowMs();
 		// A burst of five a second: a single 200 ms slot dropped clicks that landed next to a periodic request (suit broadcast, terminal open).
 		var (start, count) = _socialRate.TryGetValue(clientId, out var rate) && now - rate.Start < 1000 ? rate : (now, 0);
-		if (_socialRequests.Count >= 1024 || count >= 5) return;
+		if (_socialRequests.Count >= 1024 || count >= 5)
+		{
+			_log.Info($"social: dropped a {request.Action} request from ClientId {clientId} (over 5 a second)");
+			return;
+		}
 		_socialRate[clientId] = (start, count + 1);
 		_socialRequests.Enqueue((peer, clientId, request));
 	}
@@ -237,7 +241,12 @@ internal sealed partial class HostWorld
 					if (command.Request.Action is SocialAction.Hack or SocialAction.Lockdown) { HackCommand(session, actor, command.ClientId, command.Request); continue; }
 					var request = WithSecureTarget(session, actor, command.Request);
 					if (request.Action == SocialAction.Refresh) _socialViews[actor] = request;
-					else _socialMessages[actor] = social.Apply(actor, request, id => _ids.TryGet(id, out Entity entity) && !EngineCodec.IsDead(entity) ? entity : null);
+					else
+					{
+						string result = _socialMessages[actor] = social.Apply(actor, request, id => _ids.TryGet(id, out Entity entity) && !EngineCodec.IsDead(entity) ? entity : null);
+						if (request.Action is SocialAction.ClaimGrid or SocialAction.ShareGrid or SocialAction.TransferGrid or SocialAction.ReleaseGrid)
+							_log.Info($"social: {actor} {request.Action} grid {request.Grid}: {result} (owner now {(_ids.TryGet(request.Grid, out Entity g) ? TeamPermissions.OwnerOf(g).ToString() : "unknown id")})");
+					}
 					changed = true;
 				}
 			}
