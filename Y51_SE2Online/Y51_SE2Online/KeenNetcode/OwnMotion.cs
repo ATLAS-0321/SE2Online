@@ -220,6 +220,7 @@ internal static class OwnMotion
 		_driving = false;
 		_ownEntity = null;
 		_correctedFor = null;
+		_anyAckMs = NoAckYet;
 		_clientIds = null;
 		_idsSession = null;
 		_boundTo = null;
@@ -396,6 +397,8 @@ internal static class OwnMotion
 		var ids = _clientIds!;
 		if (!ReferenceEquals(own, _correctedFor))
 		{
+			// A death or a switch to another body: nothing renews the old body's target after this.
+			if (RefModel) ReleaseBrake(_correctedFor);
 			_correctedFor = own;
 			Correction.Reset();
 			StateCheck.Reset();
@@ -1042,7 +1045,9 @@ internal static class OwnMotion
 	// UpdateTargetDistances and DampeningComponent.Serialize read the target without a null check.
 	private static void BrakeAgainstFrame(Entity character, uint frameId, SessionIds ids)
 	{
-		Entity? ship = DampersOn(character) && frameId != 0 && ids.TryGet(frameId, out Entity frame) && !EngineCodec.IsDead(frame) ? frame : null;
+		// Not staged: between RemoveEntityFromScene (StagingTag, the removal event fired once) and its destroy, a frame is alive.
+		Entity? ship = DampersOn(character) && frameId != 0 && ids.TryGet(frameId, out Entity frame) && !EngineCodec.IsDead(frame)
+			&& !frame.Data.Has<Keen.VRage.DCS.CoreData.StagingTag>() ? frame : null;
 		bool held = character.Data.TryGet<RelativeDampeningData>(out var relative);
 		if (ship == null)
 		{
@@ -1056,11 +1061,8 @@ internal static class OwnMotion
 	// must go through a clear first or the entries pile up.
 	private static void LockBrake(Entity character, Entity ship)
 	{
-		if (character.TryGet<CharacterMovementComponent>() is not { } movement)
-		{
-			character.Data.Set(new RelativeDampeningData { Target = ship.DEntity });
-			return;
-		}
+		// No movement component, no watch: an unwatched target is what this avoids.
+		if (character.TryGet<CharacterMovementComponent>() is not { } movement) return;
 		movement.RequestRelativeDampenerClearInternal();
 		movement.RelativeRampenerSet(ship);
 		character.Data.Set(new RelativeDampeningData { Target = ship.DEntity });

@@ -161,13 +161,22 @@ internal static class KeenGuards
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
-	// CharacterMovementComponent.UpdateTargetDistances (both sides, every tick) reads RelativeDampeningData.Target's entity
-	// without a null check: a target that left the scene without Keen's removal watch (OwnMotion.LockBrake) threw every
-	// tick. Released here as Keen releases a target out of range.
+	// CharacterMovementComponent.UpdateTargetDistances (both sides, every tick) reads RelativeDampeningData.Target's entity,
+	// its WorldTransform and a grid's BoundingBoxData without checks: a target that left the scene without Keen's removal
+	// watch (OwnMotion.LockBrake) threw every tick. Released here as Keen releases a target out of range. Alive first: a
+	// deleted slot has no archetype (any data read throws) and a recycled one is another entity.
 	private static bool TargetDistancesPrefix(Keen.Game2.Simulation.WorldObjects.Characters.CharacterMovementComponent __instance,
 		in Keen.Game2.Simulation.WorldObjects.Movement.RelativeDampeningData relativeData)
 	{
-		if (Keen.VRage.DCS.Components.Entity.TryGetFromDataEntity(new DEntityContext(__instance.Entity.Scene, relativeData.Target)) != null) return true;
+		var scene = __instance.Entity?.Scene;
+		if (scene != null && !relativeData.Target.IsEmpty && scene.IsEntityAlive(relativeData.Target))
+		{
+			var target = new DEntityContext(scene, relativeData.Target);
+			if (Keen.VRage.DCS.Components.Entity.TryGetFromDataEntity(target) is { } entity
+				&& !target.Has<Keen.VRage.DCS.CoreData.StagingTag>() && target.Has<WorldTransform>()
+				&& (entity.TryGet<Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridComponent>() == null || target.Has<BoundingBoxData>()))
+				return true;
+		}
 		GameLog.Instance.WarnOnce("relative-dampers-target", $"keen guards: a character's relative dampers named an entity no longer in this world ({__instance.Entity}); dampers released from it");
 		__instance.RequestRelativeDampenerClearInternal();
 		return false;
