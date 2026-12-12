@@ -32,9 +32,9 @@ internal sealed partial class NetSession
 			{
 				// The game's own Steam game server signs in while the world loads (GameSessionDedicatedServerComponent).
 				long until = MpClock.NowMs() + 60000;
-				while (!_stop && SteamGameServer.GetSteamID().m_SteamID == 0 && MpClock.NowMs() < until) Thread.Sleep(100);
+				while (!_stop && !Y51_SE2Online.Steam.SteamDedicatedSession.HasAssignedAccount(SteamGameServer.GetSteamID().m_SteamID) && MpClock.NowMs() < until) Thread.Sleep(100);
 				localId = SteamGameServer.GetSteamID().m_SteamID;
-				if (localId == 0) throw new InvalidOperationException("the Steam game server did not sign in within 60 s");
+				if (!Y51_SE2Online.Steam.SteamDedicatedSession.HasAssignedAccount(localId)) throw new InvalidOperationException("the Steam game server did not sign in within 60 s");
 				Y51_SE2Online.Steam.SteamDedicatedSession.MarkLive();
 				name = _o.SessionName;
 			}
@@ -59,6 +59,7 @@ internal sealed partial class NetSession
 			transport = new MpTransport(link, new TransportOptions
 			{
 				LocalId = localId,
+				ResolveLocalId = _o.Dedicated ? Y51_SE2Online.Steam.SteamDedicatedSession.LiveSteamId : null,
 				Role = !_o.Host ? (byte)1 : (byte)0,
 				LocalName = name,
 				PluginVersion = _pluginVersion,
@@ -112,6 +113,11 @@ internal sealed partial class NetSession
 		while (!_stop)
 		{
 			long now = MpClock.NowMs();
+			if (_o.Dedicated && Y51_SE2Online.Steam.SteamDedicatedSession.LiveSteamId() is var liveId && liveId != 0 && liveId != _localIdentity)
+			{
+				_log.Info($"net: dedicated server SteamID64 updated from {_localIdentity} to {liveId}");
+				_localIdentity = liveId;
+			}
 			ClientSession? client = _client;
 			bool hasPeers = transport.Peers.Count > 0;
 			wasConnected |= hasPeers;
