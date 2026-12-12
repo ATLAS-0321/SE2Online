@@ -297,6 +297,7 @@ internal static class MpMenu
         PlayerInteraction.Tick();
         PassengerSeats.Tick();
         AudioWatchdog.Tick();
+        KeenNetcode.PlayerAudio.Tick();
         FactionPopups.Tick();
         JoinPresence.Tick(Joined && ClientWorld.Progress.Stage == Sync.JoinStage.Playing);
         if (Joined && ClientWorld.Progress.Stage == Sync.JoinStage.Playing) TrackJoinedServer();
