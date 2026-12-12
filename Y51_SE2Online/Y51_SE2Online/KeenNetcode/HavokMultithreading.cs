@@ -7,6 +7,7 @@ using System.Threading;
 using HarmonyLib;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Physics.Havok;
+using Keen.VRage.Physics.Havok.WorldManager;
 using Y51_SE2Online.Core;
 using Y51_SE2Online.Dedicated;
 using Y51_SE2Online.SyncEngine;
@@ -15,16 +16,17 @@ namespace Y51_SE2Online.KeenNetcode;
 
 /// <summary>
 /// Enables Havok's built-in <c>hknpMultithreadedSimulation</c> in <c>VRage.Physics.Native.dll</c> after verifying exact
-/// binary signatures and guarding Keen's custom <c>hknpModifier</c> callbacks in RAM. If any native byte or vtable
-/// differs after a game update, nothing is patched and physics stays on Keen's single-threaded path.
+/// binary signatures and guarding Keen's custom <c>hknpModifier</c> and <c>hkSignalSlot</c> callbacks in RAM. If any
+/// native byte or vtable differs after a game update, nothing is patched and physics stays on Keen's single-threaded path.
 /// </summary>
 internal static unsafe class HavokMultithreading
 {
-    // Verified against Space Engineers 2 builds 4.1.1.84, 4.1.1.90 and 4.1.1.97 (VRage.Physics.Native.dll, ImageBase 0x180000000).
+    // Verified against Space Engineers 2 builds 4.1.1.84, 4.1.1.90, and 4.1.1.97 (VRage.Physics.Native.dll, ImageBase 0x180000000).
     private const int MinVerifiedImageSize = 0x980000;
 
     private const int RvaAllocateWorldContext = 0x0AF88D; // +8 is C6 45 88 00 -> mov byte ptr [rbp-0x78], 0 (m_simulationType)
     private const int RvaAllocateWorldSimTypeByte = 0x0AF898;
+    private const int RvaHkSignalSlotCall = 0x0204C0; // 48 8B C1 48 8B 49 10 48 FF 60 18 -> mov rax, rcx; mov rcx, [rcx+0x10]; jmp [rax+0x18]
     private const int RvaStepCollide = 0x0B2900;
     private const int RvaStepSolve = 0x0B2990;
     private const int RvaTaskQueueCtor = 0x144830;
@@ -48,6 +50,8 @@ internal static unsafe class HavokMultithreading
     private const int RvaBreakSlot9 = 0x0BB3C0;
     private const int RvaBreakSlot12 = 0x0B9050;
     private const int RvaBreakSlot13 = 0x0B90A0;
+    private const int RvaBreakSlot14 = 0x0B90F0;
+    private const int RvaBreakSlot22 = 0x0B9310;
 
     private const int RvaVtContactCollector = 0x804A80;
     private const int RvaContactSlot7 = 0x0C0770;
@@ -57,8 +61,11 @@ internal static unsafe class HavokMultithreading
     private const int RvaCharSlot7 = 0x0BEAF0;
     private const int RvaCharSlot12 = 0x0BF460;
     private const int RvaCharSlot13 = 0x0BF480;
+    private const int RvaCharSlot14 = 0x0BF4A0;
+    private const int RvaCharSlot22 = 0x0BF8E0;
 
     private const int RvaVtRestitutionModifier = 0x807FC0;
+    private const int RvaRestSlot7 = 0x0C1BF0;
     private const int RvaRestSlot12 = 0x39B8F0;
     private const int RvaRestSlot13 = 0x39B8C0;
 
@@ -71,6 +78,29 @@ internal static unsafe class HavokMultithreading
 
     private const int RvaVtManifoldInertiaModifier = 0x8049B8;
     private const int RvaManifoldInertiaSlot8 = 0x0C18C0;
+
+    // Custom Keen hkSignalSlot vtables in .rdata (slot 3 = 0x0204C0 jumps via [slot+0x18] = slot 4).
+    // Patching slot 3 in .rdata leaves heap [slot+0x18] untouched so hkSignal::unsubscribe matches cleanly.
+    private const int RvaVtSigBodies = 0x807D20;
+    private const int RvaSigBodiesSlot4 = 0x0B4F00;
+
+    private const int RvaVtSigMotion = 0x807CA0;
+    private const int RvaSigMotionSlot4 = 0x0B4EE0;
+
+    private const int RvaVtSigChar = 0x8082D8;
+    private const int RvaSigCharSlot4 = 0x0BFE20;
+
+    private const int RvaVtSigContact = 0x807EE0;
+    private const int RvaSigContactSlot4 = 0x0B4E60;
+
+    private const int RvaVtSigBreakEvent2 = 0x808150;
+    private const int RvaSigBreakEvent2Slot4 = 0x0BBD80;
+
+    private const int RvaVtSigBreakPreStep = 0x808190;
+    private const int RvaSigBreakPreStepSlot4 = 0x0BBD60;
+
+    private const int RvaVtSigBreakPostStep = 0x8081D0;
+    private const int RvaSigBreakPostStepSlot4 = 0x0BBD40;
 
     private const int WorldSimulationContextOffset = 0xBE0;
     private const int TaskQueueSubObjectOffset = 0x18;
@@ -122,12 +152,31 @@ internal static unsafe class HavokMultithreading
         0x55, 0x41, 0x56, 0x41
     };
 
-    // Verifies HkBreakHandlerModifier slots 12/13 remain lock-free per-manifold indexed writes during stepSolve.
+    // Entry signature check for HkBreakHandlerModifier slots 12/13.
     private static readonly byte[] SigBreakSolverSetup =
     {
         0x4C, 0x8B, 0x44, 0x24, 0x30, 0x4D, 0x85, 0xC0,
         0x74, 0x3B, 0x41, 0xF6, 0x40, 0x19, 0x20, 0x74
     };
+
+    private static readonly byte[] SigHkSignalSlotCall =
+    {
+        0x48, 0x8B, 0xC1, 0x48, 0x8B, 0x49, 0x10, 0x48, 0xFF, 0x60, 0x18
+    };
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatusEx
+    {
+        public uint DwLength;
+        public uint DwMemoryLoad;
+        public ulong UllTotalPhys;
+        public ulong UllAvailPhys;
+        public ulong UllTotalPageFile;
+        public ulong UllAvailPageFile;
+        public ulong UllTotalVirtual;
+        public ulong UllAvailVirtual;
+        public ulong UllAvailExtendedVirtual;
+    }
 
     [StructLayout(LayoutKind.Sequential, Size = 24)]
     private struct HkDefaultTaskQueueCinfo
@@ -159,6 +208,10 @@ internal static unsafe class HavokMultithreading
 
     [DllImport("kernel32.dll", EntryPoint = "GetCurrentProcess")]
     private static extern nint GetCurrentProcessWin();
+
+    [DllImport("kernel32.dll", EntryPoint = "GlobalMemoryStatusEx", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusExWin(ref MemoryStatusEx lpBuffer);
 
     // Linux: LinuxCompat's PE loader maps the unmodified Windows DLL, so RVAs, bytes and vtables match Windows. Only the
     // calling convention differs: Microsoft x64 inside the DLL, System V for .NET on Linux, bridged by the thunks below.
@@ -296,6 +349,7 @@ internal static unsafe class HavokMultithreading
 
     private static readonly object LifecycleLock = new();
     private static readonly object StepQueueLock = new();
+    private static readonly object WorldAllocateLock = new();
     private static readonly object ContactCallbackLock = new();
     private static readonly HashSet<SessionComponent> s_activeServerSessions = new(ReferenceEqualityComparer.Instance);
 
@@ -307,6 +361,8 @@ internal static unsafe class HavokMultithreading
     private static bool s_configuredEnabled = true;
     private static int s_configuredThreads;
     private static bool s_forceClientMt;
+    private static bool s_explicitEnableOverride;
+    private static string s_lastMemoryCapReason = "";
     private static volatile bool s_enabled;
 
     private static byte[] s_savedStepCollideBytes;
@@ -320,9 +376,13 @@ internal static unsafe class HavokMultithreading
     private static delegate* unmanaged[Cdecl]<nint, HknpStepInput*, nint, void> s_worldStepCollide;
     private static delegate* unmanaged[Cdecl]<nint, nint, void> s_worldStepSolve;
 
-    // Original modifier virtual method pointers for slots that mutate shared state across threads.
+    // Original modifier and signal virtual method pointers for slots that mutate shared state across threads.
     private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void> s_origBreakSlot7;
     private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void> s_origBreakSlot9;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void> s_origBreakSlot12;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void> s_origBreakSlot13;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void> s_origBreakSlot14;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, void> s_origBreakSlot22;
 
     private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void> s_origContactSlot7;
     private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void> s_origContactSlot9;
@@ -330,11 +390,17 @@ internal static unsafe class HavokMultithreading
     private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void> s_origCharSlot7;
     private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void> s_origCharSlot12;
     private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void> s_origCharSlot13;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void> s_origCharSlot14;
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, void> s_origCharSlot22;
 
-    // Re-entrant thread-ID spinlocks guarding Keen's custom modifiers.
+    private static delegate* unmanaged[Cdecl]<nint, nint, nint, nint, void> s_origSigCall;
+
+    // Re-entrant thread-ID spinlocks guarding Keen's custom modifiers and hkSignal callbacks.
     private static int s_breakLockOwner;
     private static int s_contactLockOwner;
     private static int s_charLockOwner;
+    private static int s_sessionSignalLockOwner;
+    private static int s_motionDestroyedLockOwner;
 
     // Persistent Havok worker pool (workers sit directly inside hkDefaultTaskQueue::join).
     private static Thread[] s_workers = Array.Empty<Thread>();
@@ -357,8 +423,7 @@ internal static unsafe class HavokMultithreading
         {
             harmony.Patch(
                 sessionInit,
-                prefix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnHavokSessionInitPrefix)),
-                postfix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnHavokSessionInitPostfix)));
+                prefix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnHavokSessionInitPrefix)));
         }
 
         if (AccessTools.Method(typeof(HavokSessionComponent), "Destruct") is { } sessionDestruct)
@@ -375,17 +440,81 @@ internal static unsafe class HavokMultithreading
                 prefix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnContactPrefix)),
                 finalizer: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnContactFinalizer)));
         }
+
+        MethodInfo allocateWorld = AccessTools.Method(typeof(HavokWorldHelper), "AllocateWorld")
+            ?? throw new MissingMethodException(nameof(HavokWorldHelper), "AllocateWorld");
+        harmony.Patch(
+            allocateWorld,
+            prefix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnAllocateWorldPrefix)),
+            finalizer: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnAllocateWorldFinalizer)));
+
+        MethodInfo releaseWorld = AccessTools.Method(typeof(HavokWorldHelper), "ReleaseWorld")
+            ?? throw new MissingMethodException(nameof(HavokWorldHelper), "ReleaseWorld");
+        harmony.Patch(
+            releaseWorld,
+            prefix: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnReleaseWorldPrefix)),
+            finalizer: new HarmonyMethod(typeof(HavokMultithreading), nameof(OnReleaseWorldFinalizer)));
     }
 
     private static bool IsServerPhysicsSession(SessionComponent component)
         => DedicatedRuntime.Headless || string.Equals(component?.Entity?.Scene?.DebugName, "Server", StringComparison.Ordinal);
 
-    private static void OnHavokSessionInitPrefix(SessionComponent __instance, out bool __state)
+    // Acyclic lock order: WorldAllocateLock -> HavokWorldHelper._worldLifetimeLock.
+    private static void OnAllocateWorldPrefix(HavokSessionComponent session, ref bool __state)
     {
-        __state = IsServerPhysicsSession(__instance);
+        if (!s_verifiedAndPatched || s_baseAddr == 0)
+        {
+            __state = false;
+            return;
+        }
+
+        Monitor.Enter(WorldAllocateLock, ref __state);
+        if (!s_verifiedAndPatched || s_baseAddr == 0)
+        {
+            return;
+        }
+
+        bool wantMtWorld = s_enabled && (IsServerPhysicsSession(session) || s_forceClientMt);
+        SetAllocateWorldMultithreaded(wantMtWorld);
+    }
+
+    private static void OnAllocateWorldFinalizer(bool __state)
+    {
+        if (!__state) return;
+        try
+        {
+            SetAllocateWorldMultithreaded(false);
+        }
+        finally
+        {
+            Monitor.Exit(WorldAllocateLock);
+        }
+    }
+
+    // Acyclic lock order: StepQueueLock -> HavokWorldHelper._worldLifetimeLock.
+    // Serializes world teardown against MT StepCollide/StepSolve and worker pool stop/reset.
+    private static void OnReleaseWorldPrefix(ref bool __state)
+    {
+        if (!s_verifiedAndPatched)
+        {
+            __state = false;
+            return;
+        }
+
+        Monitor.Enter(StepQueueLock, ref __state);
+    }
+
+    private static void OnReleaseWorldFinalizer(bool __state)
+    {
+        if (__state) Monitor.Exit(StepQueueLock);
+    }
+
+    private static void OnHavokSessionInitPrefix(SessionComponent __instance)
+    {
+        bool isServer = IsServerPhysicsSession(__instance);
         lock (LifecycleLock)
         {
-            if (__state)
+            if (isServer)
             {
                 s_activeServerSessions.Add(__instance);
                 if (s_verifiedAndPatched && s_baseAddr != 0)
@@ -395,25 +524,11 @@ internal static unsafe class HavokMultithreading
             }
             else if (s_verifiedAndPatched && s_baseAddr != 0)
             {
-                // Keep ClientSession physics worlds single-threaded during init (both when joining a remote server
-                // and for the local presentation scene in singleplayer/co-op).
-                SetAllocateWorldMultithreaded(s_forceClientMt && s_enabled);
+                // RvaAllocateWorldSimTypeByte stays 0 at rest; OnAllocateWorldPrefix keeps client presentation worlds single-threaded.
                 if (s_activeServerSessions.Count == 0 && s_configuredEnabled && !s_forceClientMt)
                 {
                     GameLog.Instance.Info("havok-mt: joined multiplayer client session; keeping client physics single-threaded for maximum FPS (multithreading runs on host/server)");
                 }
-            }
-        }
-    }
-
-    private static void OnHavokSessionInitPostfix(bool __state)
-    {
-        if (__state) return;
-        lock (LifecycleLock)
-        {
-            if (s_verifiedAndPatched && s_baseAddr != 0)
-            {
-                SetAllocateWorldMultithreaded(s_enabled);
             }
         }
     }
@@ -448,12 +563,13 @@ internal static unsafe class HavokMultithreading
     public static void ApplySettings(bool enabled, int configuredThreads)
     {
         bool forceClient = false;
-        ResolveOverrides(ref enabled, ref configuredThreads, ref forceClient);
+        ResolveOverrides(ref enabled, ref configuredThreads, ref forceClient, out bool explicitEnableOverride);
         lock (LifecycleLock)
         {
             s_configuredEnabled = enabled;
             s_configuredThreads = configuredThreads;
             s_forceClientMt = forceClient;
+            s_explicitEnableOverride = explicitEnableOverride;
             if (!s_verifiedAndPatched || s_baseAddr == 0)
             {
                 return;
@@ -468,7 +584,21 @@ internal static unsafe class HavokMultithreading
         bool hasServerRole = DedicatedRuntime.Headless || s_activeServerSessions.Count > 0;
         bool shouldRunMt = s_configuredEnabled && (hasServerRole || s_forceClientMt);
 
-        int desiredTotal = shouldRunMt ? ResolveTotalThreads(s_configuredThreads) : 1;
+        string memoryCapReason = "";
+        int desiredTotal = 1;
+        if (shouldRunMt)
+        {
+            (ulong totalPhysBytes, ulong availCommitBytes) = QuerySystemMemory();
+            desiredTotal = ResolveTotalThreads(
+                s_configuredThreads,
+                Environment.ProcessorCount,
+                totalPhysBytes,
+                availCommitBytes,
+                DedicatedRuntime.Headless,
+                s_explicitEnableOverride,
+                out memoryCapReason);
+        }
+
         int desiredWorkers = Math.Max(0, desiredTotal - 1);
         bool wantMt = shouldRunMt && desiredWorkers > 0;
 
@@ -478,15 +608,6 @@ internal static unsafe class HavokMultithreading
             {
                 EnsureWorkerPool(desiredWorkers);
             }
-            if (!SetAllocateWorldMultithreaded(true))
-            {
-                lock (StepQueueLock)
-                {
-                    StopWorkerPoolCore(reopenQueue: true);
-                }
-                wantMt = false;
-                GameLog.Instance.Warn("havok-mt: VirtualProtect failed on HkSession::AllocateWorld; worlds will remain single-threaded");
-            }
         }
         else
         {
@@ -494,20 +615,37 @@ internal static unsafe class HavokMultithreading
             {
                 StopWorkerPoolCore(reopenQueue: true);
             }
+        }
+
+        // Keep HkSession::AllocateWorld single-threaded at rest; OnAllocateWorldPrefix enables MT per server world.
+        lock (WorldAllocateLock)
+        {
             SetAllocateWorldMultithreaded(false);
         }
 
         bool changed = s_enabled != wantMt;
         s_enabled = wantMt;
+
+        if (!string.IsNullOrEmpty(memoryCapReason)
+            && (initialLog || !string.Equals(memoryCapReason, s_lastMemoryCapReason, StringComparison.Ordinal)))
+        {
+            GameLog.Instance.Info($"havok-mt: {memoryCapReason}");
+        }
+        s_lastMemoryCapReason = memoryCapReason;
+
         if (initialLog)
         {
             if (wantMt)
             {
-                GameLog.Instance.Info($"havok-mt: enabled across {1 + Volatile.Read(ref s_workerCount)} threads (1 main + {Volatile.Read(ref s_workerCount)} workers); VRage.Physics.Native.dll verified, 7 modifier slots guarded");
+                GameLog.Instance.Info($"havok-mt: enabled across {1 + Volatile.Read(ref s_workerCount)} threads (1 main + {Volatile.Read(ref s_workerCount)} workers); VRage.Physics.Native.dll verified, 13 modifier slots + 7 signal slots guarded");
+            }
+            else if (s_configuredEnabled && !string.IsNullOrEmpty(memoryCapReason))
+            {
+                GameLog.Instance.Info("havok-mt: VRage.Physics.Native.dll verified, 13 modifier slots + 7 signal slots guarded; single-threaded physics active due to memory limit");
             }
             else if (s_configuredEnabled)
             {
-                GameLog.Instance.Info("havok-mt: ready (VRage.Physics.Native.dll verified, 7 modifier slots guarded; activates automatically when hosting or in singleplayer)");
+                GameLog.Instance.Info("havok-mt: ready (VRage.Physics.Native.dll verified, 13 modifier slots + 7 signal slots guarded; activates automatically when hosting or in singleplayer)");
             }
             else
             {
@@ -573,15 +711,22 @@ internal static unsafe class HavokMultithreading
         int configuredThreads = 0;
         bool forceClient = false;
         ReadConfiguredSettings(out enabled, out configuredThreads);
-        ResolveOverrides(ref enabled, ref configuredThreads, ref forceClient);
+        ResolveOverrides(ref enabled, ref configuredThreads, ref forceClient, out bool explicitEnableOverride);
 
         s_configuredEnabled = enabled;
         s_configuredThreads = configuredThreads;
         s_forceClientMt = forceClient;
+        s_explicitEnableOverride = explicitEnableOverride;
 
         if (Environment.ProcessorCount <= 1)
         {
             GameLog.Instance.Info("havok-mt: single logical CPU detected; keeping single-threaded Havok physics");
+            return;
+        }
+
+        if (!ProbeAllocateWorldPatchable(baseAddr))
+        {
+            GameLog.Instance.Warn("havok-mt: VirtualProtect failed on HkSession::AllocateWorld; keeping single-threaded physics");
             return;
         }
 
@@ -634,7 +779,7 @@ internal static unsafe class HavokMultithreading
         s_worldStepCollide = (delegate* unmanaged[Cdecl]<nint, HknpStepInput*, nint, void>)ToDll(baseAddr + RvaWorldStepCollide);
         s_worldStepSolve = (delegate* unmanaged[Cdecl]<nint, nint, void>)ToDll(baseAddr + RvaWorldStepSolve);
 
-        // 2. Guard Keen custom hknpModifier virtual methods that mutate shared state across threads.
+        // 2. Guard Keen custom hknpModifier and hkSignalSlot virtual methods that mutate shared state across threads.
         if (!InstallModifierGuards(baseAddr, out string guardError))
         {
             HkMainSystem.HkRemoveReference(s_taskQueueObj);
@@ -683,12 +828,21 @@ internal static unsafe class HavokMultithreading
     private static void ShutdownNative()
     {
         nint baseAddr = s_baseAddr;
+        s_verifiedAndPatched = false;
         s_enabled = false;
+        s_lastMemoryCapReason = "";
         s_activeServerSessions.Clear();
+
+        lock (WorldAllocateLock)
+        {
+            if (baseAddr != 0)
+            {
+                SetAllocateWorldMultithreaded(false);
+            }
+        }
 
         if (baseAddr != 0)
         {
-            SetAllocateWorldMultithreaded(false);
             if (s_savedStepCollideBytes != null) WriteBytesExecutable(baseAddr + RvaStepCollide, s_savedStepCollideBytes);
             if (s_savedStepSolveBytes != null) WriteBytesExecutable(baseAddr + RvaStepSolve, s_savedStepSolveBytes);
         }
@@ -710,7 +864,6 @@ internal static unsafe class HavokMultithreading
             s_hkTaskQueue = 0;
         }
 
-        s_verifiedAndPatched = false;
         s_baseAddr = 0;
     }
 
@@ -734,8 +887,9 @@ internal static unsafe class HavokMultithreading
         configuredThreads = 0;
     }
 
-    private static void ResolveOverrides(ref bool enabled, ref int configuredThreads, ref bool forceClient)
+    private static void ResolveOverrides(ref bool enabled, ref int configuredThreads, ref bool forceClient, out bool explicitEnableOverride)
     {
+        explicitEnableOverride = false;
         foreach (string raw in MpPlugin.LaunchArgs ?? Array.Empty<string>())
         {
             if (string.IsNullOrWhiteSpace(raw)) continue;
@@ -745,16 +899,19 @@ internal static unsafe class HavokMultithreading
             if (body.Equals("havokmt", StringComparison.OrdinalIgnoreCase) || body.Equals("havokmt:on", StringComparison.OrdinalIgnoreCase))
             {
                 enabled = true;
+                explicitEnableOverride = true;
             }
             else if (body.Equals("havokmt:client", StringComparison.OrdinalIgnoreCase) || body.Equals("havokmt:all", StringComparison.OrdinalIgnoreCase))
             {
                 enabled = true;
                 forceClient = true;
+                explicitEnableOverride = true;
             }
             else if (body.Equals("nohavokmt", StringComparison.OrdinalIgnoreCase) || body.Equals("havokmt:off", StringComparison.OrdinalIgnoreCase))
             {
                 enabled = false;
                 forceClient = false;
+                explicitEnableOverride = false;
             }
             else if (body.StartsWith("havokthreads:", StringComparison.OrdinalIgnoreCase)
                 && int.TryParse(body.Substring("havokthreads:".Length), out int parsed)
@@ -767,12 +924,131 @@ internal static unsafe class HavokMultithreading
 
     public static int ResolveTotalThreads(int configuredThreads)
     {
+        (ulong totalPhysBytes, ulong availCommitBytes) = QuerySystemMemory();
+        return ResolveTotalThreads(
+            configuredThreads,
+            Environment.ProcessorCount,
+            totalPhysBytes,
+            availCommitBytes,
+            DedicatedRuntime.Headless,
+            s_explicitEnableOverride,
+            out _);
+    }
+
+    internal static int ResolveTotalThreads(
+        int configuredThreads,
+        int logicalCpus,
+        ulong totalPhysicalBytes,
+        ulong availableCommitBytes,
+        bool isHeadless,
+        bool explicitOverride,
+        out string memoryCapReason)
+    {
+        memoryCapReason = "";
         if (configuredThreads == 1) return 1;
         if (configuredThreads >= 2) return Math.Clamp(configuredThreads, 2, 32);
-        int logical = Environment.ProcessorCount;
-        if (logical <= 1) return 1;
-        if (logical <= 3) return 2;
-        return Math.Clamp(logical / 2, 2, 12);
+
+        int autoThreads = logicalCpus <= 1
+            ? 1
+            : (logicalCpus <= 3 ? 2 : Math.Clamp(logicalCpus / 2, 2, 12));
+
+        if (autoThreads <= 1) return 1;
+
+        if (!explicitOverride && (totalPhysicalBytes > 0 || availableCommitBytes > 0))
+        {
+            const ulong GiB = 1UL << 30;
+            if (!isHeadless)
+            {
+                if ((totalPhysicalBytes > 0 && totalPhysicalBytes < 14UL * GiB)
+                    || (availableCommitBytes > 0 && availableCommitBytes < 4UL * GiB))
+                {
+                    memoryCapReason = $"disabling Havok multithreading due to low memory ({FormatGiB(totalPhysicalBytes)} RAM, {FormatGiB(availableCommitBytes)} free commit)";
+                    return 1;
+                }
+
+                if ((totalPhysicalBytes > 0 && totalPhysicalBytes < 20UL * GiB)
+                    || (availableCommitBytes > 0 && availableCommitBytes < 8UL * GiB))
+                {
+                    int capped = Math.Min(autoThreads, 4);
+                    if (capped < autoThreads)
+                    {
+                        memoryCapReason = $"capping Havok threads from {autoThreads} to {capped} due to memory headroom ({FormatGiB(totalPhysicalBytes)} RAM, {FormatGiB(availableCommitBytes)} free commit)";
+                    }
+                    return capped;
+                }
+            }
+            else if (availableCommitBytes > 0 && availableCommitBytes < 2UL * GiB)
+            {
+                int capped = Math.Min(autoThreads, 4);
+                if (capped < autoThreads)
+                {
+                    memoryCapReason = $"capping headless Havok threads from {autoThreads} to {capped} due to low free commit ({FormatGiB(availableCommitBytes)})";
+                }
+                return capped;
+            }
+        }
+
+        return autoThreads;
+    }
+
+    private static string FormatGiB(ulong bytes) => bytes == 0 ? "unknown" : $"{bytes / (double)(1UL << 30):0.0} GiB";
+
+    private static (ulong TotalPhysicalBytes, ulong AvailableCommitBytes) QuerySystemMemory()
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                return QueryLinuxMemInfo();
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                var status = new MemoryStatusEx { DwLength = (uint)sizeof(MemoryStatusEx) };
+                if (GlobalMemoryStatusExWin(ref status))
+                {
+                    return (status.UllTotalPhys, status.UllAvailPageFile);
+                }
+            }
+        }
+        catch
+        {
+        }
+        return (0, 0);
+    }
+
+    private static (ulong TotalPhysicalBytes, ulong AvailableCommitBytes) QueryLinuxMemInfo()
+    {
+        ulong memTotalKb = 0;
+        ulong memAvailableKb = 0;
+        ulong commitLimitKb = 0;
+        ulong committedAsKb = 0;
+        bool hasCommittedAs = false;
+
+        foreach (string line in System.IO.File.ReadLines("/proc/meminfo"))
+        {
+            if (TryParseMemInfoKb(line, "MemTotal:", out ulong v)) memTotalKb = v;
+            else if (TryParseMemInfoKb(line, "MemAvailable:", out v)) memAvailableKb = v;
+            else if (TryParseMemInfoKb(line, "CommitLimit:", out v)) commitLimitKb = v;
+            else if (TryParseMemInfoKb(line, "Committed_AS:", out v)) { committedAsKb = v; hasCommittedAs = true; }
+        }
+
+        ulong totalPhysBytes = memTotalKb * 1024UL;
+        ulong commitDeltaBytes = (commitLimitKb > 0 && hasCommittedAs && commitLimitKb > committedAsKb)
+            ? (commitLimitKb - committedAsKb) * 1024UL
+            : 0UL;
+        ulong memAvailBytes = memAvailableKb * 1024UL;
+        return (totalPhysBytes, Math.Max(memAvailBytes, commitDeltaBytes));
+    }
+
+    private static bool TryParseMemInfoKb(string line, string key, out ulong valueKb)
+    {
+        valueKb = 0;
+        if (!line.StartsWith(key, StringComparison.Ordinal)) return false;
+        ReadOnlySpan<char> rest = line.AsSpan(key.Length).TrimStart();
+        int end = 0;
+        while (end < rest.Length && char.IsDigit(rest[end])) end++;
+        return end > 0 && ulong.TryParse(rest[..end], out valueKb);
     }
 
     private static void EnsureWorkerPool(int desiredWorkers)
@@ -959,6 +1235,38 @@ internal static unsafe class HavokMultithreading
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void BreakSlot12Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6, nint a7, nint a8)
+    {
+        bool taken = EnterSpin(ref s_breakLockOwner);
+        try { s_origBreakSlot12(a1, a2, a3, a4, a5, a6, a7, a8); }
+        finally { ExitSpin(ref s_breakLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void BreakSlot13Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6, nint a7)
+    {
+        bool taken = EnterSpin(ref s_breakLockOwner);
+        try { s_origBreakSlot13(a1, a2, a3, a4, a5, a6, a7); }
+        finally { ExitSpin(ref s_breakLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void BreakSlot14Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6, nint a7)
+    {
+        bool taken = EnterSpin(ref s_breakLockOwner);
+        try { s_origBreakSlot14(a1, a2, a3, a4, a5, a6, a7); }
+        finally { ExitSpin(ref s_breakLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void BreakSlot22Guard(nint a1, nint a2, nint a3, nint a4, nint a5)
+    {
+        bool taken = EnterSpin(ref s_breakLockOwner);
+        try { s_origBreakSlot22(a1, a2, a3, a4, a5); }
+        finally { ExitSpin(ref s_breakLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void ContactSlot7Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6)
     {
         bool taken = EnterSpin(ref s_contactLockOwner);
@@ -998,9 +1306,65 @@ internal static unsafe class HavokMultithreading
         finally { ExitSpin(ref s_charLockOwner, taken); }
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void CharSlot14Guard(nint a1, nint a2, nint a3, nint a4, nint a5, nint a6)
+    {
+        bool taken = EnterSpin(ref s_charLockOwner);
+        try { s_origCharSlot14(a1, a2, a3, a4, a5, a6); }
+        finally { ExitSpin(ref s_charLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void CharSlot22Guard(nint a1, nint a2, nint a3, nint a4, nint a5)
+    {
+        bool taken = EnterSpin(ref s_charLockOwner);
+        try { s_origCharSlot22(a1, a2, a3, a4, a5); }
+        finally { ExitSpin(ref s_charLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void SigBodiesCallGuard(nint a1, nint a2, nint a3, nint a4)
+    {
+        bool taken = EnterSpin(ref s_sessionSignalLockOwner);
+        try { s_origSigCall(a1, a2, a3, a4); }
+        finally { ExitSpin(ref s_sessionSignalLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void SigMotionCallGuard(nint a1, nint a2, nint a3, nint a4)
+    {
+        bool taken = EnterSpin(ref s_motionDestroyedLockOwner);
+        try { s_origSigCall(a1, a2, a3, a4); }
+        finally { ExitSpin(ref s_motionDestroyedLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void SigCharCallGuard(nint a1, nint a2, nint a3, nint a4)
+    {
+        bool taken = EnterSpin(ref s_charLockOwner);
+        try { s_origSigCall(a1, a2, a3, a4); }
+        finally { ExitSpin(ref s_charLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void SigContactCallGuard(nint a1, nint a2, nint a3, nint a4)
+    {
+        bool taken = EnterSpin(ref s_contactLockOwner);
+        try { s_origSigCall(a1, a2, a3, a4); }
+        finally { ExitSpin(ref s_contactLockOwner, taken); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void SigBreakCallGuard(nint a1, nint a2, nint a3, nint a4)
+    {
+        bool taken = EnterSpin(ref s_breakLockOwner);
+        try { s_origSigCall(a1, a2, a3, a4); }
+        finally { ExitSpin(ref s_breakLockOwner, taken); }
+    }
+
     // --- Signature Verification & Memory Patching ---
 
-    private static bool VerifyModuleAndSignatures(nint baseAddr, out string reason)
+    internal static bool VerifyModuleAndSignatures(nint baseAddr, out string reason)
     {
         if (*(ushort*)baseAddr != 0x5A4D)
         {
@@ -1025,6 +1389,11 @@ internal static unsafe class HavokMultithreading
         if (!MatchesBytes(baseAddr + RvaAllocateWorldContext, SigAllocateWorld))
         {
             reason = "HkSession::AllocateWorld signature mismatch";
+            return false;
+        }
+        if (!MatchesBytes(baseAddr + RvaHkSignalSlotCall, SigHkSignalSlotCall))
+        {
+            reason = "hkSignalSlot::call signature mismatch";
             return false;
         }
         if (!MatchesBytes(baseAddr + RvaStepCollide, SigStepCollide))
@@ -1065,7 +1434,7 @@ internal static unsafe class HavokMultithreading
             return false;
         }
 
-        // Verify hkTaskQueue vtable slots and all 14 modifier vtable slot targets across all 7 Keen modifiers in .rdata.
+        // Verify hkTaskQueue vtable slots, all 7 Keen modifier vtables, and all 7 Keen hkSignalSlot vtables in .rdata.
         (int VtRva, int Slot, int TargetRva, string Name)[] expectedSlots =
         {
             (RvaTaskQueueSubVtable, 11, RvaTaskQueueClose, "hkTaskQueue::close[11]"),
@@ -1075,16 +1444,35 @@ internal static unsafe class HavokMultithreading
             (RvaVtBreakHandler, 9, RvaBreakSlot9, "HkBreakHandlerModifier[9]"),
             (RvaVtBreakHandler, 12, RvaBreakSlot12, "HkBreakHandlerModifier[12]"),
             (RvaVtBreakHandler, 13, RvaBreakSlot13, "HkBreakHandlerModifier[13]"),
+            (RvaVtBreakHandler, 14, RvaBreakSlot14, "HkBreakHandlerModifier[14]"),
+            (RvaVtBreakHandler, 22, RvaBreakSlot22, "HkBreakHandlerModifier[22]"),
             (RvaVtContactCollector, 7, RvaContactSlot7, "HkContactEventCollectorModifier[7]"),
             (RvaVtContactCollector, 9, RvaContactSlot9, "HkContactEventCollectorModifier[9]"),
             (RvaVtCharacterModifier, 7, RvaCharSlot7, "HkCharacterModifier[7]"),
             (RvaVtCharacterModifier, 12, RvaCharSlot12, "HkCharacterModifier[12]"),
             (RvaVtCharacterModifier, 13, RvaCharSlot13, "HkCharacterModifier[13]"),
+            (RvaVtCharacterModifier, 14, RvaCharSlot14, "HkCharacterModifier[14]"),
+            (RvaVtCharacterModifier, 22, RvaCharSlot22, "HkCharacterModifier[22]"),
+            (RvaVtRestitutionModifier, 7, RvaRestSlot7, "HkRestitutionIntegratorModifier[7]"),
             (RvaVtRestitutionModifier, 12, RvaRestSlot12, "HkRestitutionIntegratorModifier[12]"),
             (RvaVtRestitutionModifier, 13, RvaRestSlot13, "HkRestitutionIntegratorModifier[13]"),
             (RvaVtGravityModifier, 20, RvaGravitySlot20, "HkGravityModifier[20]"),
             (RvaVtMassChangerModifier, 8, RvaMassChangerSlot8, "HkMassChangerModifier[8]"),
-            (RvaVtManifoldInertiaModifier, 8, RvaManifoldInertiaSlot8, "HkManifoldInertiaModifier[8]")
+            (RvaVtManifoldInertiaModifier, 8, RvaManifoldInertiaSlot8, "HkManifoldInertiaModifier[8]"),
+            (RvaVtSigBodies, 3, RvaHkSignalSlotCall, "HkSession.BodiesSignal[3]"),
+            (RvaVtSigBodies, 4, RvaSigBodiesSlot4, "HkSession.BodiesSignal[4]"),
+            (RvaVtSigMotion, 3, RvaHkSignalSlotCall, "HkSession.MotionDestroyedSignal[3]"),
+            (RvaVtSigMotion, 4, RvaSigMotionSlot4, "HkSession.MotionDestroyedSignal[4]"),
+            (RvaVtSigChar, 3, RvaHkSignalSlotCall, "HkCharacterModifier.Signal[3]"),
+            (RvaVtSigChar, 4, RvaSigCharSlot4, "HkCharacterModifier.Signal[4]"),
+            (RvaVtSigContact, 3, RvaHkSignalSlotCall, "HkContactEventCollector.Signal[3]"),
+            (RvaVtSigContact, 4, RvaSigContactSlot4, "HkContactEventCollector.Signal[4]"),
+            (RvaVtSigBreakEvent2, 3, RvaHkSignalSlotCall, "HkBreakHandler.Event2Signal[3]"),
+            (RvaVtSigBreakEvent2, 4, RvaSigBreakEvent2Slot4, "HkBreakHandler.Event2Signal[4]"),
+            (RvaVtSigBreakPreStep, 3, RvaHkSignalSlotCall, "HkBreakHandler.PreStepSignal[3]"),
+            (RvaVtSigBreakPreStep, 4, RvaSigBreakPreStepSlot4, "HkBreakHandler.PreStepSignal[4]"),
+            (RvaVtSigBreakPostStep, 3, RvaHkSignalSlotCall, "HkBreakHandler.PostStepSignal[3]"),
+            (RvaVtSigBreakPostStep, 4, RvaSigBreakPostStepSlot4, "HkBreakHandler.PostStepSignal[4]")
         };
 
         foreach (var check in expectedSlots)
@@ -1106,6 +1494,10 @@ internal static unsafe class HavokMultithreading
     {
         s_origBreakSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaBreakSlot7);
         s_origBreakSlot9 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaBreakSlot9);
+        s_origBreakSlot12 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaBreakSlot12);
+        s_origBreakSlot13 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaBreakSlot13);
+        s_origBreakSlot14 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaBreakSlot14);
+        s_origBreakSlot22 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaBreakSlot22);
 
         s_origContactSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaContactSlot7);
         s_origContactSlot9 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaContactSlot9);
@@ -1113,23 +1505,39 @@ internal static unsafe class HavokMultithreading
         s_origCharSlot7 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaCharSlot7);
         s_origCharSlot12 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaCharSlot12);
         s_origCharSlot13 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaCharSlot13);
+        s_origCharSlot14 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaCharSlot14);
+        s_origCharSlot22 = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, void>)ToDll(baseAddr + RvaCharSlot22);
 
-        // Note: Break[12,13], Restitution[12,13], Gravity[20], MassChanger[8], and ManifoldInertia[8] are verified
-        // lock-free in VRage.Physics.Native.dll: during stepCollide/stepSolve they only perform read-only lookups
-        // (frozen tables / body properties) and write strictly to the caller's exclusive per-body, per-manifold, or
-        // thread-local Jacobian output. Leaving them in native C++ avoids tens of thousands of Reverse-P/Invoke
-        // transitions and lock stalls on giant grids.
+        s_origSigCall = (delegate* unmanaged[Cdecl]<nint, nint, nint, nint, void>)ToDll(baseAddr + RvaHkSignalSlotCall);
+
+        // Restitution[7,12,13], Gravity[20], MassChanger[8], and ManifoldInertia[8] are verified lock-free
+        // in VRage.Physics.Native.dll (read-only lookups + per-body/per-manifold/thread-local output only).
+        nint sigBreakGuard = FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, void>)&SigBreakCallGuard);
         (nint SlotAddr, nint Replacement, string Name)[] patches =
         {
             (baseAddr + RvaVtBreakHandler + 7 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&BreakSlot7Guard), "Break[7]"),
             (baseAddr + RvaVtBreakHandler + 9 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&BreakSlot9Guard), "Break[9]"),
+            (baseAddr + RvaVtBreakHandler + 12 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&BreakSlot12Guard), "Break[12]"),
+            (baseAddr + RvaVtBreakHandler + 13 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)&BreakSlot13Guard), "Break[13]"),
+            (baseAddr + RvaVtBreakHandler + 14 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)&BreakSlot14Guard), "Break[14]"),
+            (baseAddr + RvaVtBreakHandler + 22 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, void>)&BreakSlot22Guard), "Break[22]"),
 
             (baseAddr + RvaVtContactCollector + 7 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&ContactSlot7Guard), "Contact[7]"),
             (baseAddr + RvaVtContactCollector + 9 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&ContactSlot9Guard), "Contact[9]"),
 
             (baseAddr + RvaVtCharacterModifier + 7 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&CharSlot7Guard), "Character[7]"),
             (baseAddr + RvaVtCharacterModifier + 12 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot12Guard), "Character[12]"),
-            (baseAddr + RvaVtCharacterModifier + 13 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot13Guard), "Character[13]")
+            (baseAddr + RvaVtCharacterModifier + 13 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, nint, void>)&CharSlot13Guard), "Character[13]"),
+            (baseAddr + RvaVtCharacterModifier + 14 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, nint, void>)&CharSlot14Guard), "Character[14]"),
+            (baseAddr + RvaVtCharacterModifier + 22 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, void>)&CharSlot22Guard), "Character[22]"),
+
+            (baseAddr + RvaVtSigBodies + 3 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, void>)&SigBodiesCallGuard), "SigBodies[3]"),
+            (baseAddr + RvaVtSigMotion + 3 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, void>)&SigMotionCallGuard), "SigMotion[3]"),
+            (baseAddr + RvaVtSigChar + 3 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, void>)&SigCharCallGuard), "SigChar[3]"),
+            (baseAddr + RvaVtSigContact + 3 * 8, FromDll((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, void>)&SigContactCallGuard), "SigContact[3]"),
+            (baseAddr + RvaVtSigBreakEvent2 + 3 * 8, sigBreakGuard, "SigBreakEvent2[3]"),
+            (baseAddr + RvaVtSigBreakPreStep + 3 * 8, sigBreakGuard, "SigBreakPreStep[3]"),
+            (baseAddr + RvaVtSigBreakPostStep + 3 * 8, sigBreakGuard, "SigBreakPostStep[3]")
         };
 
         for (int i = 0; i < patches.Length; i++)
@@ -1149,15 +1557,51 @@ internal static unsafe class HavokMultithreading
     private static void RestoreModifierGuards(nint baseAddr)
     {
         // The vtables get the DLL's own slot targets back, never a Linux thunk.
-        if (s_origBreakSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtBreakHandler + 7 * 8, baseAddr + RvaBreakSlot7);
-        if (s_origBreakSlot9 != null) WritePointerReadOnlyData(baseAddr + RvaVtBreakHandler + 9 * 8, baseAddr + RvaBreakSlot9);
+        if (s_origBreakSlot7 != null) RestoreVtableSlot(baseAddr + RvaVtBreakHandler + 7 * 8, baseAddr + RvaBreakSlot7);
+        if (s_origBreakSlot9 != null) RestoreVtableSlot(baseAddr + RvaVtBreakHandler + 9 * 8, baseAddr + RvaBreakSlot9);
+        if (s_origBreakSlot12 != null) RestoreVtableSlot(baseAddr + RvaVtBreakHandler + 12 * 8, baseAddr + RvaBreakSlot12);
+        if (s_origBreakSlot13 != null) RestoreVtableSlot(baseAddr + RvaVtBreakHandler + 13 * 8, baseAddr + RvaBreakSlot13);
+        if (s_origBreakSlot14 != null) RestoreVtableSlot(baseAddr + RvaVtBreakHandler + 14 * 8, baseAddr + RvaBreakSlot14);
+        if (s_origBreakSlot22 != null) RestoreVtableSlot(baseAddr + RvaVtBreakHandler + 22 * 8, baseAddr + RvaBreakSlot22);
 
-        if (s_origContactSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtContactCollector + 7 * 8, baseAddr + RvaContactSlot7);
-        if (s_origContactSlot9 != null) WritePointerReadOnlyData(baseAddr + RvaVtContactCollector + 9 * 8, baseAddr + RvaContactSlot9);
+        if (s_origContactSlot7 != null) RestoreVtableSlot(baseAddr + RvaVtContactCollector + 7 * 8, baseAddr + RvaContactSlot7);
+        if (s_origContactSlot9 != null) RestoreVtableSlot(baseAddr + RvaVtContactCollector + 9 * 8, baseAddr + RvaContactSlot9);
 
-        if (s_origCharSlot7 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 7 * 8, baseAddr + RvaCharSlot7);
-        if (s_origCharSlot12 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 12 * 8, baseAddr + RvaCharSlot12);
-        if (s_origCharSlot13 != null) WritePointerReadOnlyData(baseAddr + RvaVtCharacterModifier + 13 * 8, baseAddr + RvaCharSlot13);
+        if (s_origCharSlot7 != null) RestoreVtableSlot(baseAddr + RvaVtCharacterModifier + 7 * 8, baseAddr + RvaCharSlot7);
+        if (s_origCharSlot12 != null) RestoreVtableSlot(baseAddr + RvaVtCharacterModifier + 12 * 8, baseAddr + RvaCharSlot12);
+        if (s_origCharSlot13 != null) RestoreVtableSlot(baseAddr + RvaVtCharacterModifier + 13 * 8, baseAddr + RvaCharSlot13);
+        if (s_origCharSlot14 != null) RestoreVtableSlot(baseAddr + RvaVtCharacterModifier + 14 * 8, baseAddr + RvaCharSlot14);
+        if (s_origCharSlot22 != null) RestoreVtableSlot(baseAddr + RvaVtCharacterModifier + 22 * 8, baseAddr + RvaCharSlot22);
+
+        if (s_origSigCall != null)
+        {
+            nint origSigTarget = baseAddr + RvaHkSignalSlotCall;
+            RestoreVtableSlot(baseAddr + RvaVtSigBodies + 3 * 8, origSigTarget);
+            RestoreVtableSlot(baseAddr + RvaVtSigMotion + 3 * 8, origSigTarget);
+            RestoreVtableSlot(baseAddr + RvaVtSigChar + 3 * 8, origSigTarget);
+            RestoreVtableSlot(baseAddr + RvaVtSigContact + 3 * 8, origSigTarget);
+            RestoreVtableSlot(baseAddr + RvaVtSigBreakEvent2 + 3 * 8, origSigTarget);
+            RestoreVtableSlot(baseAddr + RvaVtSigBreakPreStep + 3 * 8, origSigTarget);
+            RestoreVtableSlot(baseAddr + RvaVtSigBreakPostStep + 3 * 8, origSigTarget);
+        }
+    }
+
+    private static void RestoreVtableSlot(nint slotAddr, nint originalTarget)
+    {
+        if (*(nint*)slotAddr != originalTarget)
+        {
+            WritePointerReadOnlyData(slotAddr, originalTarget);
+        }
+    }
+
+    private static bool ProbeAllocateWorldPatchable(nint baseAddr)
+    {
+        nint patchAddr = baseAddr + RvaAllocateWorldSimTypeByte;
+        if (!VirtualProtect(patchAddr, 1, PageExecuteReadWrite, out uint oldProtect))
+            return false;
+
+        VirtualProtect(patchAddr, 1, oldProtect, out _);
+        return true;
     }
 
     private static bool SetAllocateWorldMultithreaded(bool multithreaded)
