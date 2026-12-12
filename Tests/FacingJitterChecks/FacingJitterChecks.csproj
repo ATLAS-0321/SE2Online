@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><PlatformTarget>x64</PlatformTarget><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <!-- Only Sync.OwnInputBuffer, Sync.OwnCorrection and Sync.OwnInput are used: plain C#, no game assembly is loaded. -->
+    <Reference Include="Y51_SE2Online"><HintPath>..\..\Y51_SE2Online\bin\Release\Y51_SE2Online.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>
