@@ -273,6 +273,13 @@ internal sealed class JoinStatusUi
 			}
 			if (joining && ClientSession.SealPrompt is { Task.IsCompleted: false } seal)
 			{
+				// Test rig: an unattended self-test run joins its own unsigned test server (only the player's command line sets this).
+				if (MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "selftest"))
+				{
+					GameLog.Instance.Info("selftest: joining a server without a yellow51 release proof (-y51online:selftest)");
+					seal.TrySetResult(true);
+					return;
+				}
 				JoinMenuScreen.Close();
 				ShowPrompt(shared, seal, "Modified server", SealWarning, "Join anyway", seal);
 				return;

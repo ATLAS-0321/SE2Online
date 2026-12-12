@@ -23,6 +23,8 @@ internal static class CloudWorldAccess
 		harmony.Patch(AccessTools.Method(typeof(CloudWorldHostComponent), "Init"), postfix: new HarmonyMethod(typeof(CloudWorldAccess), nameof(HostInitPostfix)));
 		harmony.Patch(AccessTools.Method(typeof(CloudWorldSessionStorageComponent), nameof(CloudWorldSessionStorageComponent.OpenAsync)), postfix: new HarmonyMethod(typeof(CloudWorldAccess), nameof(StorageOpenPostfix)));
 		harmony.Patch(AccessTools.Method(typeof(CloudWorldSessionStorageComponent), nameof(CloudWorldSessionStorageComponent.SaveAsync)), prefix: new HarmonyMethod(typeof(CloudWorldAccess), nameof(SavePrefix)));
+		// 4.2.0.1559 autosaves write and upload the main state like a manual save (no longer autosave slots): the file goes with it.
+		harmony.Patch(AccessTools.Method(typeof(CloudWorldSessionStorageComponent), nameof(CloudWorldSessionStorageComponent.AutosaveAsync)), prefix: new HarmonyMethod(typeof(CloudWorldAccess), nameof(AutosavePrefix)));
 		HostSession.AccountBanned = steamId => SyncEngine.MpMenu.Queue(() => RemoveMember(steamId));
 	}
 
@@ -53,9 +55,16 @@ internal static class CloudWorldAccess
 	// shortcut: written before the game's world writer runs; if a game build clears the container first, move this after WriteAsync.
 	private static void SavePrefix(CloudWorldSessionStorageComponent __instance, string? requestedName)
 	{
+		if (requestedName == null) StoreAccess(__instance);
+	}
+
+	private static void AutosavePrefix(CloudWorldSessionStorageComponent __instance) => StoreAccess(__instance);
+
+	private static void StoreAccess(CloudWorldSessionStorageComponent __instance)
+	{
 		try
 		{
-			if (requestedName != null || __instance._container is not { } container) return;
+			if (__instance._container is not { } container) return;
 			string local = Y51_SE2Online.NetHost.NetSession.AccessPath(false);
 			if (!System.IO.File.Exists(local)) return;
 			var handle = container.GetWritableFileHandle(AccessFile);

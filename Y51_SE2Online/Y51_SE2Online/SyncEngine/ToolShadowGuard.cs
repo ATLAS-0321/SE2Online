@@ -8,6 +8,7 @@ using Keen.VRage.DCS.Components;
 
 namespace Y51_SE2Online.SyncEngine;
 
+// Not installed: 4.2.0.1559 fixed both natively (UnregisterTool only clears its own LocalTool; the shadow caster tracks its owner tool).
 internal static class ToolShadowGuard
 {
 	private sealed class Owner
