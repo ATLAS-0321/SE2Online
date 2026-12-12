@@ -174,7 +174,7 @@ internal static class BuildProbe
 			}
 			Entity? target = first?.Grid.Value;
 			log.Info($"selftest-build: first block: {(first == null ? "refused" : $"{first.Value.BlocksBuilt} built, new grid {first.Value.IsNewGrid}, target {target?.GetComposition()?.DebugNameShort}")}");
-			if (target == null) { log.Error("selftest-build: FAIL first block not placed"); return; }
+			if (target == null) { log.Error($"selftest-build: FAIL first block not placed (at {at.Position.X:F0},{at.Position.Y:F0},{at.Position.Z:F0}; {session.GetEntitiesOfType<CubeGridComponent>().Count(g => Vector3D.Distance(g.Data.GetWorldTransform().Position, at.Position) < 60)} grids within 60 m, PCU {session.TryGet<Keen.Game2.Simulation.GameSystems.PCU.IPCU>()?.HasPCU(new IdentityId(own), 1)})"); return; }
 			await Keen.VRage.Library.Threading.Task.Delay(TimeSpan.FromSeconds(3));
 			var projection = target.TryGet<ProjectionSourceComponent>();
 			log.Info($"selftest-build: target is {(projection != null ? "a projection" : target.TryGet<CubeGridComponent>() != null ? "a grid" : "something else")}, owner on this client {TeamPermissions.OwnerOf(target)}; own character: {Check(session, target, new IdentityId(own))}");
