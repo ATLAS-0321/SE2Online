@@ -140,7 +140,7 @@ internal static class SelfTest
 	private static uint _grid;
 
 	/// <summary>Client main thread: share, unshare, release and claim one of this player's grids through the host.</summary>
-	private static long _chatSentMs;
+	private static long _chatSentMs, _stepSentMs;
 
 	public static void Client(ClientSession session, IMpLog log)
 	{
@@ -169,9 +169,15 @@ internal static class SelfTest
 		var step = steps[_step];
 		if (_stepSinceMs == 0)
 		{
-			_stepSinceMs = now;
+			_stepSinceMs = _stepSentMs = now;
 			session.SendSocial(step.Request);
 			return;
+		}
+		// The host drops social requests over 5 a second per player without an answer; the tests above share that budget.
+		if (!step.Done(current) && now - _stepSentMs > 1500)
+		{
+			_stepSentMs = now;
+			session.SendSocial(step.Request);
 		}
 		if (step.Done(current))
 		{
@@ -228,7 +234,7 @@ internal static class SelfTest
 	// Leaves the session the way the pause menu does, to catch crashes on the way back to the main menu.
 	public static void Leave(Keen.Game2.GameAppComponent app, IMpLog log)
 	{
-		if (_leaveAtMs == 0 || MpClock.NowMs() < _leaveAtMs) return;
+		if (_leaveAtMs == 0 || MpClock.NowMs() < _leaveAtMs || BuildProbe.Busy) return;
 		_leaveAtMs = 0;
 		log.Info("selftest: client leaving the session");
 		app.TransitionToMainMenu();

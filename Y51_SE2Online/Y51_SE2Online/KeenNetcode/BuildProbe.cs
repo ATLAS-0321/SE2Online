@@ -35,6 +35,9 @@ namespace Y51_SE2Online.KeenNetcode;
 internal static class BuildProbe
 {
 	private static bool Requested => MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "selftest-build");
+	private static bool _finished;
+	/// <summary>The build test is still to run or running (the leave test waits for it).</summary>
+	public static bool Busy => Requested && !_finished;
 	private static bool Foreign => MpPlugin.LaunchArgs.Contains(MpOptions.Prefix + "selftest-build-foreign");
 
 	private static long _atMs, _weldScanMs;
@@ -160,9 +163,15 @@ internal static class BuildProbe
 				return;
 			}
 			var at = me.Data.GetWorldTransform();
-			var spot = new WorldTransform(at.Position + at.Orientation.GetForward() * 8 + at.Orientation.GetUp() * 2, at.Orientation);
-			var first = await BlockPlacerNetworkStories.PlaceStandalone(session, new BlockPlacerNetworkStories.NewGridArgs { Transform = spot, Static = true }, Bundle(),
-				Vector3I.Zero, Vector3I.Zero, new MatrixI(IntegerOrientation.Identity), null, default).Task;
+			// Earlier runs leave their first block in front of the spawn point: step sideways until a spot is free.
+			BlockPlacerNetworkStories.PlacementResult? first = null;
+			int side = System.Random.Shared.Next(-30, 30);
+			for (int i = 0; i < 6 && first == null; i++)
+			{
+				var spot = new WorldTransform(at.Position + at.Orientation.GetForward() * 8 + at.Orientation.GetUp() * 2 + at.Orientation.GetRight() * (5 * i + side), at.Orientation);
+				first = await BlockPlacerNetworkStories.PlaceStandalone(session, new BlockPlacerNetworkStories.NewGridArgs { Transform = spot, Static = true }, Bundle(),
+					Vector3I.Zero, Vector3I.Zero, new MatrixI(IntegerOrientation.Identity), null, default).Task;
+			}
 			Entity? target = first?.Grid.Value;
 			log.Info($"selftest-build: first block: {(first == null ? "refused" : $"{first.Value.BlocksBuilt} built, new grid {first.Value.IsNewGrid}, target {target?.GetComposition()?.DebugNameShort}")}");
 			if (target == null) { log.Error("selftest-build: FAIL first block not placed"); return; }
@@ -181,6 +190,7 @@ internal static class BuildProbe
 			log.Info("selftest-build: done");
 		}
 		catch (Exception ex) { log.Error($"selftest-build: FAIL {ex.GetType().Name}: {ex.Message.Split('\n')[0]}"); }
+		finally { _finished = true; }
 	}
 
 	private static Func<EntityBundle>? _bundle;
