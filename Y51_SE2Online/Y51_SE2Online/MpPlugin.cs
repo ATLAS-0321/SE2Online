@@ -255,7 +255,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 			Optional("map guard", () => MapGuard.Install(_harmony));
 			Optional("turret direct control", () => TurretControl.Install(_harmony));
 			Optional("build sounds at the block", () => BuildAudio.Install(_harmony));
-			Optional("other players' cockpit and landing gear sounds", () => PlayerAudio.Install(_harmony));
+			Optional("other players' cockpit, landing gear, mag boot, crouch and thruster warning sounds", () => PlayerAudio.Install(_harmony));
 		}
 		// SE2 4.0 ships the game's own multiplayer behind -enableMultiplayer. SE2 Online's own netcode leaves it off: no
 		// joinable game session, no lobby join, no Steam join requests to the game.
