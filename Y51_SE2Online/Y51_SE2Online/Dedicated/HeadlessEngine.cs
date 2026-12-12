@@ -142,7 +142,7 @@ internal static class HeadlessEngine
         __instance.CoreScene = scene;
         engine.EntitySerializer = scene.Serializer;
         engine.SceneBuilder.UserObject = scene;
-        Y51_SE2Online.Engine.KeenOff.AddServerNetworkingJobs(engine.SceneBuilder);
+        KeenDedicated.AddServerNetworkingJobs(engine.SceneBuilder);
         engine.AddService(VersionExt.FromAssembly(typeof(GameApp).Assembly));
         var projects = ((IEnumerable<VRageProject>)AccessTools.Method(typeof(GameApp), "GetProjects")
             .Invoke(null, new object[] { args })).ToList();
@@ -258,7 +258,7 @@ internal static class HeadlessEngine
         EntityBuilder builder = __instance.Scene.Dynamic(autoDispose: false);
         builder.WithComponent<Keen.Game2.OutOfProcess.DedicatedServerWorldTickMockComponent>();
         builder.WithComponent<ReplicationServerCoreComponent>();
-        Y51_SE2Online.Engine.KeenOff.AddServerNetworking(ref builder);
+        KeenDedicated.AddServerNetworking(ref builder);
         var world = GameWorldBuilder.CreateBaseGame(ref builder, isServer: true);
         GameWorldBuilder.BuildGameServer(ref builder);
         world.ResolvedWorldName = __instance._worldNameProvider.WorldName;

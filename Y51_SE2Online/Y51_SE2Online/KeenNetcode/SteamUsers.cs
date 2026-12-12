@@ -16,11 +16,9 @@ internal static class SteamUsers
 
 	private static void IdsPostfix(SteamIdServiceEngineComponent __instance) => _ids = __instance;
 
-	/// <summary>The Steam account a game user plays as: SE2 Online's own registration first (another instance of an account
-	/// has a user of its own), then the game's Steam id service.</summary>
+	/// <summary>The Steam account a game user plays as, through the game's Steam id service.</summary>
 	public static ulong? SteamIdOf(GameServiceUser user)
 	{
-		if (OwnNet.PeerOf(user) is ulong own) return own;
 		CSteamID? id = _ids?.TryGetSteamId(user);
 		return id.HasValue ? id.Value.m_SteamID : null;
 	}

@@ -122,8 +122,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("plugin texts", () => OnlineUi.InstallRawTexts(_harmony));
 		Controller = new OnlineSessionController(new OnlineRuntime(this));
 		SteamUsers.Install(_harmony);
-		Engine.KeenOff.InstallNetworking(_harmony);
-		OwnNet.Install(_harmony);
 		IdentityCarryOver.Install(_harmony, _log);
 		_harmony.Patch(AccessTools.Method(typeof(Keen.Game2.GameAppComponent), nameof(Keen.Game2.GameAppComponent.LoadGameAsync)), prefix: M(nameof(LocalGamePrefix)));
 		_harmony.Patch(AccessTools.Method(typeof(Keen.Game2.GameAppComponent), nameof(Keen.Game2.GameAppComponent.LoadNetworkClientAsync)), prefix: M(nameof(KeenJoinPrefix)));
@@ -163,10 +161,8 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("motion playback", () => MotionSmoothing.Install(_harmony));
 		Optional("VSync held on", () => KeenNetcode.ForceVSync.Install(_harmony));
 		Optional("render flags reset on joined clients", () => KeenNetcode.ClientRenderFlags.Install(_harmony));
-		Optional("motion trace", () => KeenNetcode.MotionTrace.Install(_harmony));
 #if !PULSAR
 		Optional("hand drill claims log", () => KeenNetcode.DrillProbe.Install(_harmony));
-		Optional("swapped story answer probe", () => KeenNetcode.SwapStoryProbe.Install(_harmony));
 		Optional("paste twice probe", () => KeenNetcode.PasteTwiceProbe.Install(_harmony));
 #endif
 		Optional("fresh grids kept from trash removal", () => KeenNetcode.FreshGridGuard.Install(_harmony));
@@ -184,22 +180,17 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("refused joins go back to the menu", () => ClientWorld.InstallJoinGuard(_harmony));
 		Optional("projection block references", () => ProjectionRefs.Install(_harmony));
 		Optional("ghost block delete ownership", () => GhostBlocks.Install(_harmony));
-		Optional("resilient replication", () => ResilientReplication.Install(_harmony));
 		Optional("cockpit toolbars for players", () => KeenNetcode.ToolbarRequests.Install(_harmony));
 		Optional("terminal waits for this player's data", () => KeenNetcode.TerminalGuard.Install(_harmony));
 		Optional("terminal races: duplicate inventory, removed grid blocks", () => KeenNetcode.TerminalRaces.Install(_harmony));
 		Optional("trade station prices settle one by one", () => KeenNetcode.TradeScreenGuard.Install(_harmony));
-		Optional("jetpack flames after a repeated state", () => KeenNetcode.JetpackFlames.Install(_harmony));
 		Optional("world saves survive a reference to an unsaved entity", () => KeenNetcode.SaveGuard.Install(_harmony));
 		Optional("log noise: repeated not-serializable notes", () => KeenNetcode.LogNoise.Install(_harmony));
-		Optional("SE2 Online replication engine", () => Engine.Y51Replication.Install(_harmony));
 		Optional("co-op on the game's own connection", () => KeenCoop.Install(_harmony, GameLog.Instance));
 		Optional("log of blocks switching on and off", () => KeenNetcode.WorkingFlipLog.Install(_harmony));
 		Optional("cockpit grid status HUD throttle", () => KeenNetcode.GridStatusHudThrottle.Install(_harmony));
 		Optional("death ragdolls on joined games", () => Engine.ClientRagdolls.Install(_harmony));
-		Optional("corpses follow the server", () => Engine.CorpseMotion.Install(_harmony));
 		Optional("server sync properties reach players", () => Engine.SyncProperties.Install(_harmony));
-		Optional("spawned ships for players who join later", () => StagedReplication.Install(_harmony));
 		Optional("suit colour and skin sync", () => SuitSync.Install(_harmony));
 		Optional("join and leave toasts", () => JoinLeaveToasts.Install(_harmony));
 		Optional("leaving a joined world", () => LeaveDetect.Install(_harmony));
@@ -219,11 +210,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("other plugins' hotkeys wait while typing", () => TypingGuard.Install(_harmony));
 		Optional("SE2 Online loading screen", () => LoadScreenOverlay.Install(_harmony));
 		Optional("client clock", () => KeenNetcode.ClientClock.Install(_harmony));
-		Optional("own character movement", () => KeenNetcode.OwnMotion.Install(_harmony));
-		Optional("animation timing", () => KeenNetcode.AnimPlayout.Install(_harmony));
-		Optional("own character animation", () => KeenNetcode.OwnAnimation.Install(_harmony));
 #if !PULSAR
-		Optional("animation timing probe", () => KeenNetcode.AnimSyncProbe.Install(_harmony));
 		Optional("projection probe", () => KeenNetcode.ProjectionProbe.Install(_harmony));
 #endif
 		Optional("block size names", () => BlockSizeFilter.Install(_harmony));
@@ -247,7 +234,6 @@ public sealed class MpPlugin : IPlugin, IDisposable
 			Optional("host-only saves", () => HostOnlySaves.Install(_harmony));
 			Optional("trade UI", TradeUi.Install);
 			Optional("third-person camera memory", () => CameraMemory.Install(_harmony));
-			Optional("third-person camera ignores the character's own parts", () => KeenNetcode.CameraCreep.Install(_harmony));
 			Optional("fast avatar animation follows its character", () => KeenNetcode.SeatedAvatarPose.Install(_harmony));
 			Optional("passenger seats", () => PassengerSeats.Install(_harmony));
 			Optional("water sync", () => WaterMirror.Install(_harmony));
@@ -353,7 +339,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	// the player chose to host (Start hosting, as in 0.18.19) is opened to friends and listed in the server browser.
 	private static void CoopHostTick(Keen.Game2.GameAppComponent app)
 	{
-		if (NetMode.Own || Controller is not { } controller || MpMenu.Settings == null) return;
+		if (NetMode.Kind != SessionKind.Coop || Controller is not { } controller || MpMenu.Settings == null) return;
 		// A loaded world: both sessions exist and the game's load finished (HostWorld exists only once a mode is installed, and
 		// _observedWorld is cleared on load ticks without a server, so neither can say it).
 		if (app.ServerSession() is not { } server || app.ClientSession() == null || app.IsTransitioning()) return;
@@ -384,10 +370,8 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		ClientWorld.ReturnOrphanJoin(app);
 		HostWorld.Current?.MainTick(app);
 		DiscordPresence.Tick();
-		Y51_SE2Online.Engine.Y51Replication.Watchdog();
 		ServerProfiler.Lap(ServerSection.Online, started);
 #if !PULSAR
-		if (_steamReady || DedicatedRuntime.Requested) OwnMotionProbe.FakeLag();
 #endif
 		Instance?.AutoJoin(app);
 		Y51_SE2Online.Steam.SteamJoins.Tick();

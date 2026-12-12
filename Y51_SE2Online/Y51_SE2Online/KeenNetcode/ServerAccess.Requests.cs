@@ -110,14 +110,14 @@ internal static partial class ServerAccess
 		if (!SignalOwnerOff && Enforcing && target != null && GuardedSignals.Value.TryGetValue(signal, out bool controlled) && !ControlsTarget(client, target, controlled))
 		{
 			Refused++;
-			if (LogDue(client, "signal-owner")) GameLog.Instance.Info($"access: refused identity {(long)IdentityOf(client)}'s {Y51_SE2Online.Engine.OwnSignals.Short(signal)} on {target.GetComposition()?.DebugNameShort} (not the player's own character, ship or block; further ones within 5 s not logged)");
+			if (LogDue(client, "signal-owner")) GameLog.Instance.Info($"access: refused identity {(long)IdentityOf(client)}'s {signal} on {target.GetComposition()?.DebugNameShort} (not the player's own character, ship or block; further ones within 5 s not logged)");
 			return true;
 		}
 		if (InteractionsOff || !Enforcing || target == null || !Y51_SE2Online.Sync.InteractionRules.IsBlockUse(signal, out predicted)) return false;
 		var who = IdentityOf(client);
 		if ((long)who != 0 && MayUse(null, who, Y51_SE2Online.SyncEngine.WorldSocial.BlockOf(target) ?? target, basicUse: true)) return false;
 		Refused++;
-		if (LogDue(client, "block-use")) GameLog.Instance.Info($"access: refused identity {(long)who}'s {Y51_SE2Online.Engine.OwnSignals.Short(signal)} on {target.GetComposition()?.DebugNameShort} (no access; further ones within 5 s not logged)");
+		if (LogDue(client, "block-use")) GameLog.Instance.Info($"access: refused identity {(long)who}'s {signal} on {target.GetComposition()?.DebugNameShort} (no access; further ones within 5 s not logged)");
 		return true;
 	}
 
@@ -147,7 +147,15 @@ internal static partial class ServerAccess
 
 	internal static string ReplayKey(Type signal) => "Replay_" + signal.FullName!.Replace('.', '_').Replace('+', '_') + "_Trampoline";
 
-	[ThreadStatic] private static System.Collections.Generic.HashSet<Entity>? _ownCharacters, _ownRoots;
+	// The ship a living character of the player sits in. ponytail: scans every character per guarded signal; cache per tick if it shows in profiles.
+	private static bool SeatedRootOf(long identity, Entity root)
+	{
+		if (root.Scene?.UserObject is not Keen.VRage.Core.Game.Systems.Session session) return false;
+		foreach (Entity character in session.GetEntitiesOfType<Keen.Game2.Simulation.WorldObjects.Characters.CharacterLifeComponent>())
+			if (character.TryGet<Keen.Game2.Simulation.WorldObjects.Characters.CharacterLifeComponent>() is { IsAlive: true } && TeamPermissions.OwnerOf(character) == identity
+				&& ReferenceEquals(character.FirstOrDefault<Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable.ISeatable>()?.CurrentSeat?.Entity is { } seat ? Keen.VRage.Core.Game.Data.ParentDataFunctions.GetTopLevelParent(seat) : null, root)) return true;
+		return false;
+	}
 
 	/// <summary>
 	/// The player's own character (and the tools it holds) or a ship it sits in; for an ownership signal also its own grid or block,
@@ -160,8 +168,7 @@ internal static partial class ServerAccess
 		if (HasClient(client, "bypass.requests")) return true;
 		Entity root = Keen.VRage.Core.Game.Data.ParentDataFunctions.GetTopLevelParent(target);
 		if (root.TryGet<CharacterComponent>() != null) return TeamPermissions.OwnerOf(root) == (long)who;
-		Y51_SE2Online.Engine.Y51Replication.OwnBodies(client, _ownCharacters ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance), _ownRoots ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance));
-		if (_ownRoots.Contains(root)) return true;
+		if (SeatedRootOf((long)who, root)) return true;
 		if (controlled) return false;
 		long owner = TeamPermissions.OwnerOf(target);
 		return owner == (long)who || (Y51_SE2Online.Sync.PlayerIdentities.IsHuman(owner) && MayUse(null, who, Y51_SE2Online.SyncEngine.WorldSocial.BlockOf(target) ?? target, basicUse: true));

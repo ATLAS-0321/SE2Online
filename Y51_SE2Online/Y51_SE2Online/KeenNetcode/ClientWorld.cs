@@ -26,12 +26,9 @@ internal sealed class ClientWorld
 
 	private Keen.VRage.Library.Threading.Task? _loading;
 
-	private System.Threading.Tasks.Task<(string? Error, List<WorldMod>? Mods)>? _preparing;
 
-	private GameSessionID? _preparedFor;
 
 	// The server's mod list could not be read for the join under way, so it loads with this game's own mods.
-	private bool _modsUnread;
 
 	private readonly System.Threading.CancellationTokenSource _stop = new();
 
@@ -110,8 +107,7 @@ internal sealed class ClientWorld
 				// Each on its own: one that throws must not keep the others, or leaving the mode, from happening.
 				foreach (var (what, reset) in new (string, Action)[]
 				{
-					("client clock", ClientClock.Reset), ("animation timing", AnimPlayout.Reset), ("motion smoothing", MotionSmoothing.Reset), ("motion trace", MotionTrace.Reset),
-					("own motion", KeenNetcode.OwnMotion.ResetClient), ("replication transport", Y51_SE2Online.Engine.Y51Replication.ResetClient),
+					("client clock", ClientClock.Reset), ("motion smoothing", MotionSmoothing.Reset),
 					("loading screen wait", KeenNetcode.LoadReadiness.Reset),
 					("client render flags", KeenNetcode.ClientRenderFlags.Reset),
 				})
@@ -161,8 +157,8 @@ internal sealed class ClientWorld
 	/// <summary>Join this Keen session (a Steam lobby or a dedicated server's address); called from any thread.</summary>
 	public void Join(GameSessionID session)
 	{
-		NetMode.Kind = session is OwnSessionID ? SessionKind.DedicatedClient : SessionKind.Coop;
-		_log.Info(session is OwnSessionID ? $"client: building the world of server {session}" : $"client: joining {session} with the game's own netcode");
+		NetMode.Kind = session is GameSessionIPEndpoint ? SessionKind.DedicatedClient : SessionKind.Coop;
+		_log.Info($"client: joining {session}");
 		_lostReason = null;
 		System.Threading.Volatile.Write(ref _lossReported, null);
 		System.Threading.Volatile.Write(ref _joinEnded, null);
@@ -214,76 +210,13 @@ internal sealed class ClientWorld
 
 	private const long ConnectTimeoutMs = 60000;
 
-	private const long LegacyQueueFallbackMs = 400;
-
-	private bool _ownJoinStarted;
-
-	private bool _waitingForSlot;
-
-	private long _slotWaitSinceMs;
-
-	private GameSessionID _slotTarget;
-
-	private List<WorldMod> _slotMods;
-
 	public void MainTick(Keen.Game2.GameAppComponent app)
 	{
 		long now = MpClock.NowMs();
-		// SE2 Online's own netcode: the server accepted this player on SE2 Online's link; the game builds its world now.
-		if (!_ownJoinStarted && !_left && _session is { CurrentPhase: ClientSession.Phase.Accepted, Accept: not null, Host: { } host })
+		if (_pendingJoin is { } join && !app.IsTransitioning())
 		{
-			_ownJoinStarted = true;
-			Join(new OwnSessionID(host.Value, _o.JoinIp?.ToString() ?? host.Value.ToString()));
-		}
-		if (_pendingJoin is { } join && _preparing == null)
-		{
-			_preparedFor = join;
-			_preparing = join is OwnSessionID ? PrepareMods(join) : System.Threading.Tasks.Task.FromResult<(string? Error, List<WorldMod>? Mods)>((null, null));
-		}
-		if (_preparing is { IsCompleted: true } prepared && _preparedFor is { } target && !app.IsTransitioning())
-		{
-			_preparing = null;
 			_pendingJoin = null;
-			var (error, mods) = prepared.IsCompletedSuccessfully ? prepared.Result
-				: ("Could not read the server's mod list (" + prepared.Exception?.GetBaseException().Message + ").", null);
-			if (error == WorkshopMods.Cancelled) Progress.Set(JoinStage.Left, now, error);
-			else if (error != null) Progress.Set(JoinStage.Failed, now, error);
-			else if (target is OwnSessionID && _session != null)
-			{
-				// Ask for a transfer slot while still at the menu: only open the fullscreen loading screen once our
-				// slot is granted (or after a short fallback for older servers without SyncMsg.JoinQueue).
-				_modsUnread = mods == null;
-				_slotMods = mods;
-				_slotTarget = target;
-				_waitingForSlot = true;
-				_slotWaitSinceMs = now;
-				Progress.Set(JoinStage.Queued, now);
-				_session.RequestJoinSlot();
-			}
-			else
-			{
-				_modsUnread = mods == null;
-				StartWorldLoad(app, target, mods, now);
-			}
-		}
-		if (_waitingForSlot && _slotTarget is { } queuedTarget && !app.IsTransitioning())
-		{
-			if (_left || _session == null || _session.CurrentPhase != ClientSession.Phase.Accepted)
-			{
-				_waitingForSlot = false;
-				_slotTarget = null;
-				_slotMods = null;
-			}
-			else if (_session.JoinSlotGranted || (!_session.JoinQueueReplied && now - _slotWaitSinceMs >= LegacyQueueFallbackMs))
-			{
-				var readyMods = _slotMods;
-				_waitingForSlot = false;
-				_slotTarget = null;
-				_slotMods = null;
-				Progress.ClearQueue();
-				Progress.Set(JoinStage.Receiving, now);
-				StartWorldLoad(app, queuedTarget, readyMods, now);
-			}
+			StartWorldLoad(app, join, now);
 		}
 		if (_loading is { IsCompleted: true } loading)
 		{
@@ -315,9 +248,7 @@ internal sealed class ClientWorld
 			{
 				string? refusal = Refusal();
 				string why = refusal
-					?? (_modsUnread && ex.Message.Contains("Cannot locate value for definition")
-						? "This server uses a mod your game did not load: its mod list could not be read before joining. Press Retry to read it again."
-						: "Joining failed: " + ex.Message);
+					?? "Joining failed: " + ex.Message;
 				_log.Warn("client: Keen join ended: " + ex.Message);
 				// The game unloads the main menu before it loads the host's world; a join that fails after that left the
 				// player on a frozen 0% loading screen.
@@ -596,39 +527,9 @@ internal sealed class ClientWorld
 			sessionBuilder.SessionComponents.Components?.RemoveAll(c => c.Type == typeof(Keen.Game2.Client.GameSystems.Missions.MissionLogDisplaySessionComponent));
 	}
 
-	private async System.Threading.Tasks.Task<(string? Error, List<WorldMod>? Mods)> PrepareMods(GameSessionID session)
-	{
-		try { return await PrepareModsCore(session); }
-		catch (OperationCanceledException) { return (WorkshopMods.Cancelled, null); }
-		catch (Exception ex) { return ("Could not read the server's mod list (" + ex.GetBaseException().Message + ").", null); }
-	}
-
-	private async System.Threading.Tasks.Task<(string? Error, List<WorldMod>? Mods)> PrepareModsCore(GameSessionID session)
-	{
-		// The server's accept carries its mod list and missions flag.
-		var accept = _session?.Accept;
-		if (accept == null) return ("The connection to the server closed before joining.", null);
-		if (accept.ModsError != null) return ("Could not read the server's mod list (" + accept.ModsError + ").", null);
-		List<WorldMod>? mods = accept.Mods;
-		JoinMissions = accept.HostMissions;
-		if (JoinMissions) _log.Info("client: the server's world runs missions and contracts");
-		if (mods == null)
-		{
-			_log.Info($"client: {session} publishes no SE2 Online mod list; joining with this game's own mods");
-			return (null, null);
-		}
-		if (mods.Count == 0) return (null, mods);
-		_log.Info("client: the host's world runs mods: " + WorldMods.Summary(mods));
-		int maxGiB = MpMenu.Settings?.MaxModDownloadGiB ?? ModDownloads.DefaultMaxGiB;
-		string error = await WorkshopMods.PrepareAsync(mods, session.ToString() ?? "the server", maxGiB, _log, Progress.SetModProgress, _stop.Token);
-		return (error, mods);
-	}
-
-	private void StartWorldLoad(Keen.Game2.GameAppComponent app, GameSessionID target, List<WorldMod> mods, long now)
+	private void StartWorldLoad(Keen.Game2.GameAppComponent app, GameSessionID target, long now)
 	{
 		JoinMenuScreen.Close();
-		// Without this the client keeps whatever mods the last single-player world loaded.
-		if (target is OwnSessionID) app.GameData()?.SetRequiredProjects(WorkshopMods.ToModList(mods ?? new List<WorldMod>()));
 		Joining = true;
 		// Timed from here: a Workshop mod download or join queue wait before it can take minutes.
 		_connectingSinceMs = now;

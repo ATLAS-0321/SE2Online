@@ -285,7 +285,7 @@ internal static class SelfTest
 			catch (Exception ex) { failed++; log.Error($"selftest: FAIL client: own inventory: {ex.GetType().Name}: {ex.Message.Split('\n')[0]}"); }
 		}
 		// The planet rig moves this character itself; a seat here would pull it off its script.
-		if (me != null && !PlanetProbe.On)
+		if (me != null)
 		{
 			var players = session.SessionComponents.Get<Keen.Game2.Client.GameSystems.PlayerControl.ClientPlayersSessionComponent>();
 			var permissions = session.SessionComponents.TryGet<PermissionsSessionComponent>();

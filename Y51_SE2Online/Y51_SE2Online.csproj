@@ -22,8 +22,13 @@
     <SE2Bin>G:\SteamLibrary\steamapps\common\SpaceEngineers2Playtest\Game2</SE2Bin>
   </PropertyGroup>
 
+  <!-- Clients stay on 2.4.x (Pulsar's). A dedicated server on the .NET 11 runtime needs 3.x: 2.4 throws "CoreCLR version 11 is not supported". -->
+  <PropertyGroup Condition="'$(HarmonyVersion)' == ''">
+    <HarmonyVersion>2.4.2</HarmonyVersion>
+  </PropertyGroup>
+
   <ItemGroup>
-    <PackageReference Include="Lib.Harmony" Version="2.4.2" />
+    <PackageReference Include="Lib.Harmony" Version="$(HarmonyVersion)" />
     <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="all" />
   </ItemGroup>
 

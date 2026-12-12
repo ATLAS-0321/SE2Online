@@ -119,7 +119,6 @@ internal static class DedicatedMods
 		// Keep the Steam game-server session open so the host link adopts it once the world is up
 		// (calling GameServer.Shutdown() after BInitWorkshopForGameServer crashes steamclient64.dll under Wine).
 		var steam = new SteamDedicatedSession();
-		bool parked = false;
 		try
 		{
 			try
@@ -159,12 +158,11 @@ internal static class DedicatedMods
 					Problem($"Workshop item {id}: {ex.GetType().Name}: {ex.Message}");
 				}
 			}
-			SteamDedicatedSession.Park(steam);
-			parked = true;
+			// ponytail: shut down before the game's own Steam game server starts; Shutdown crashed steamclient64 under Wine (parked before), retest there.
 		}
 		finally
 		{
-			if (!parked) steam.Dispose();
+			steam.Dispose();
 		}
 	}
 

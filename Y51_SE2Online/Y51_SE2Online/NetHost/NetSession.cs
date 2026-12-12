@@ -127,7 +127,7 @@ internal sealed partial class NetSession
 		if (!_o.Host || _o.Dedicated) return;
 		_o.MaxPlayers = after.MaxPlayers;
 		_o.FriendsOnly = after.FriendsOnly;
-		_o.Advertise = after.Advertise && (NetMode.Own || MpMenu.HostingWanted);
+		_o.Advertise = after.Advertise && (_o.Dedicated || MpMenu.HostingWanted);
 		_o.SessionName = after.SessionName.Trim();
 		_o.Description = after.Description.Trim();
 		_o.PublicAddress = after.PublishedAddress;
@@ -423,7 +423,7 @@ internal sealed partial class NetSession
 		return !_stop;
 	}
 
-	private void RunCore() { if (NetMode.Own) RunOwn(); else RunKeen(); }
+	private void RunCore() => RunKeen();
 
 	private (HostSession? Host, ClientSession? Client) CreateSessions(MpTransport transport, string name, ulong localId)
 	{
@@ -527,8 +527,8 @@ internal sealed partial class NetSession
 		_nextDirectoryMs = now + 1000;
 		var world = HostWorld.Current;
 		DirectoryListing listing = null;
-		string? joinCode = NetMode.Own ? null : KeenCoop.HostJoinCode;
-		if (world?.WorldLoaded == true && (NetMode.Own || joinCode != null))
+		string? joinCode = _o.Dedicated ? null : KeenCoop.HostJoinCode;
+		if (world?.WorldLoaded == true && (_o.Dedicated || joinCode != null))
 		{
 			listing = new DirectoryListing
 			{
@@ -628,12 +628,6 @@ internal sealed partial class NetSession
 	{
 		try
 		{
-			// A co-op host's join line is the game's own (its lobby, invites and join code); SE2 Online's would send friends to a
-			// link nobody listens on.
-			if (_o.HostSteam && !_o.Dedicated && NetMode.Own)
-			{
-				_advertiser = new HostAdvertiser(_log, me, _o.VirtualPort, SyncProtocol.Version, _pluginVersion);
-			}
 			if (!_o.Join)
 			{
 				return;

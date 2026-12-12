@@ -57,23 +57,13 @@ internal static class OnePilot
 		long now = MpClock.NowMs(), best = long.MaxValue, owner = 0;
 		if (root.Scene?.UserObject is Session session)
 		{
-			// Check seated living player characters (only ~player count, already cached during Inbound in Y51Replication)
+			// Check seated living player characters (only ~player count)
 			// instead of scanning every CockpitComponent in the world and calling GetAllGridsInShip() for other ships.
 			HashSet<Entity> shipGrids = null;
 			CubeGridComponent rootGrid = null;
 			bool checkedSubgrids = false, hasSubgrids = false;
 			try
 			{
-				if (Y51Replication.TryGetPassCharacters(session) is { } byOwner)
-				{
-					foreach (var entry in byOwner)
-					{
-						var list = entry.Value;
-						for (int i = 0; i < list.Count; i++)
-							ConsiderCharacter(list[i], entry.Key, root, now, ref best, ref owner, ref rootGrid, ref checkedSubgrids, ref hasSubgrids, ref shipGrids);
-					}
-				}
-				else
 				{
 					foreach (Entity character in session.GetEntitiesOfType<CharacterLifeComponent>())
 					{

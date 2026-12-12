@@ -206,8 +206,8 @@ internal static class MpMenu
             if (string.IsNullOrWhiteSpace(listing.Address)) { Report("This dedicated server has not published its IP address and port."); return; }
             JoinAddress(listing.Address);
         }
-        else if (ulong.TryParse(listing.SteamId, out ulong id) && id != 0) Activate(Settings.JoinOptions(id, false, listing.VirtualPort));
-        else JoinAddress(listing.Address);
+        else if (!string.IsNullOrWhiteSpace(listing.Address)) JoinAddress(listing.Address);
+        else Report("This session has no join code yet; try again in a moment.");
     }
     /// <summary>A match on any key adds the listing's current keys, so the favorite follows the server across restarts.</summary>
     public static bool IsFavorite(DirectoryListing listing)
@@ -604,13 +604,9 @@ internal static class MpMenu
 
     public static void Invite(ulong id) => Queue(() =>
     {
-        // The game's lobby is private and its invites join nothing; the invite carries SE2 Online's connect line.
-        if (NetSession.Current?.IsHost != true || MpPlugin.Controller.Current?.HostIp != null) return;
-        // A co-op world is joined through the game's lobby: its own invite carries it.
-        if (!NetMode.Own) { if (!KeenNetcode.KeenSession.OpenInviteDialog()) Message = "Use the join code on the Players screen (F3)."; return; }
-        var hostId = NetSession.Current.LocalIdentity;
-        bool sent = SteamFriends.InviteUserToGame(new CSteamID(id), ConnectString.Build(hostId, MpPlugin.Controller.Current.VirtualPort));
-        Message = sent ? "Invitation sent." : "Steam could not send the invitation.";
+        if (NetSession.Current?.IsHost != true) return;
+        // Every world is joined through the game's own session: its invite carries it.
+        if (!KeenNetcode.KeenSession.OpenInviteDialog()) Message = "Use the join code on the Players screen (F3).";
     });
 
     public static void SaveSettings(OnlineSettings settings)

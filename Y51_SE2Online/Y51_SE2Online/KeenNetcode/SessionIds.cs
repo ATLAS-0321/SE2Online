@@ -1,22 +1,24 @@
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Multiplayer.Transport;
+using Keen.VRage.Multiplayer.Transport.OutOfProcess;
+using Keen.VRage.Multiplayer.Transport.OutOfProcess.Client;
+using Keen.VRage.Multiplayer.Transport.OutOfProcess.Server;
 
 namespace Y51_SE2Online.KeenNetcode;
 
 /// <summary>
-/// Entity ids SE2 Online's messages share between host and players: the network ids SE2 Online's netcode gives the
-/// session's replicated objects (Engine/OwnIds). The server keeps one id per replicated entity for every player, and
-/// each player's game resolves it to its copy, so no id table travels for these messages.
-/// Read on the session thread that replicates (server tick / client session update).
+/// Entity ids SE2 Online's messages share between host and players: the game's own network ids (its transport's
+/// NetworkIdMapper). The server assigns one id per replicated entity and each player's game maps it to its copy, so no
+/// id table travels for these messages. Read on the session thread that replicates (server tick / client session update).
 /// </summary>
 internal sealed class SessionIds(Session session, bool server)
 {
-	private Engine.OwnIds? Ids => Engine.OwnHost.Existing(session)?.Ids;
+	private NetworkIdMapper? Ids => ((OutOfProcessPeerTransportSessionComponent?)session.SessionComponents.TryGet<OutOfProcessServerPeerTransportSessionComponent>()
+		?? session.SessionComponents.TryGet<OutOfProcessClientPeerTransportSessionComponent>())?.NetworkIdMapper;
 
 	public bool IsServer => server;
 
-	/// <summary>The session the ids belong to.</summary>
 	public Session Session => session;
 
 	/// <summary>The entity's id, or 0 when it has not been replicated to anyone (no player can refer to it then).</summary>
@@ -24,13 +26,13 @@ internal sealed class SessionIds(Session session, bool server)
 
 	public bool TryGet(Entity entity, out uint id)
 	{
-		id = Ids?.IdOf(entity) is NetworkId nid && nid.Value <= uint.MaxValue ? (uint)nid.Value : 0;
+		id = Ids?.TryGetId(entity)?.TryGetAs<NetworkId>() is NetworkId nid && nid.Value <= uint.MaxValue ? (uint)nid.Value : 0;
 		return id != 0;
 	}
 
 	public bool TryGet(uint id, out Entity entity)
 	{
-		entity = id == 0 ? null! : Ids?.ObjectOf(new NetworkId(id)) as Entity ?? null!;
+		entity = id == 0 ? null! : Ids?.TryGetObject((CustomNetworkId)new NetworkId(id)) as Entity ?? null!;
 		return entity != null;
 	}
 }

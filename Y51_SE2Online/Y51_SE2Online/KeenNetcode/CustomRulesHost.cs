@@ -87,7 +87,6 @@ internal static class CustomRulesHost
 		try
 		{
 			if (set?.Name != "World") return;
-			OwnStatePrediction.ForgetDefinitions();
 			lock (Gate)
 			{
 				if (_received == null || !_joinCheck || !ReferenceEquals(_receivedFor, NetHost.NetSession.Current?.Client)) return;

@@ -189,7 +189,7 @@ internal static class ServerStatHud
 		}
 
 		double clockErrMs = System.Threading.Volatile.Read(ref ClientClock.LastErrorMs);
-		int framesWaiting = Y51Replication.Client?.FramesWaiting ?? 0;
+		int framesWaiting = 0;
 		string trafficText = FormattableString.Invariant($"rx {FormatRate(rxRate)}  tx {FormatRate(txRate)}");
 		string clockText = FormattableString.Invariant($"clk {clockErrMs:+0;-0;0} ms");
 		Health clockHealth = GradeClock(clockErrMs);

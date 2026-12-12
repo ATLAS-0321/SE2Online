@@ -96,15 +96,7 @@ internal static class ToolbarRequests
 		var key = (toolbar.DEntity, toolbarIndex);
 		DropFailed(__instance, toolbar, toolbarIndex);
 		foreach (var model in __instance._pendingModels.Where(p => Failed(p.Value.GetAwaiter())).Select(p => p.Key).ToList()) __instance._pendingModels.Remove(model);
-		if (__instance._entityToId.ContainsKey(key)) return true;
-		// The co-op host's own game runs in process: no network ids, nothing to name.
-		var session = __instance.Entity.GetSession();
-		var mapper = Engine.OwnHost.Existing(session) is { IsServer: false } own ? own.Ids : null;
-		if (mapper == null || mapper.IdOf(toolbar) != null || mapper.TryGetRetiredId(toolbar) != null) return true;
-		if (System.Threading.Interlocked.Increment(ref Unnamed) == 1)
-			GameLog.Instance.Warn($"toolbars: {Name(toolbar)} ({toolbar}) has no network id in this game, so its toolbar cannot be asked for yet; sitting down again asks again. {Why(session.SessionComponents, mapper, toolbar)}");
-		__result = Keen.VRage.Library.Threading.Task.FromResult<BlockToolbarModel>(null);
-		return false;
+		return true;
 	}
 
 	private static void DetachPrefix(BlockToolbarReplicationSessionComponent __instance, Entity toolbar, int toolbarIndex)
@@ -128,23 +120,6 @@ internal static class ToolbarRequests
 	private static string Name(Entity entity) => Safe(() => entity.GetComposition()?.DebugNameShort ?? "?");
 
 	private static string Fault<T>(Keen.VRage.Library.Threading.TaskAwaiter<T> awaiter) => Safe(() => awaiter.GetExceptionResult() is { } e ? e.SourceException.GetType().Name + ": " + e.SourceException.Message : "?");
-
-	// What settles why a seat has no network id: whether Keen's replay pairs it (a client-only entity gets Keen's ExclusiveTag
-	// when it enters the scene), whether it is still a stub, and its grid ("_Split" in the name is a split made in this game).
-	private static string Why(Entity components, Engine.OwnIds mapper, Entity seat)
-	{
-		string paired = Safe(() => components.TryGet<Keen.VRage.Multiplayer.Replications.InProcess.LegacyClientSessionComponent>() is { } replication
-			? replication.ReplayContext.HasPairingLocal(seat).ToString() : "no replication component");
-		string stub = Safe(() => Keen.VRage.DCS.Builders.EntityAllocator.IsStub(seat).ToString());
-		string clientOnly = Safe(() => seat.Data.Has<Keen.VRage.Multiplayer.Replications.ExclusiveTag>().ToString());
-		string grid = Safe(() =>
-		{
-			var top = Keen.VRage.Core.Game.Data.ParentDataFunctions.GetTopLevelParent(seat);
-			if (top == null || ReferenceEquals(top, seat)) return "none";
-			return $"{top}, network id {mapper.IdOf(top)?.ToString() ?? mapper.TryGetRetiredId(top)?.ToString() ?? "none"}, {top.GetComposition()?.DebugNameShort ?? "?"}";
-		});
-		return $"Paired by the replay: {paired}; stub: {stub}; client-only tag: {clientOnly}; grid: {grid}";
-	}
 
 	private static string Safe(System.Func<string> read)
 	{

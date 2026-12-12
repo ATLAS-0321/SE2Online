@@ -9,7 +9,7 @@ using Y51_SE2Online.SyncEngine;
 
 namespace Y51_SE2Online.NetHost;
 
-// SE2 4.2 co-op (NetMode.Coop): the game's own netcode carries the world, SE2 Online's sessions ride the game's
+// SE2 4.2 co-op and dedicated: the game's own netcode carries the world, SE2 Online's sessions ride the game's
 // connection (KeenLink) for everything else: join check, admin, chat, permissions, panel, cleanup, spawn menu.
 internal sealed partial class NetSession
 {
@@ -27,8 +27,20 @@ internal sealed partial class NetSession
 		string name;
 		try
 		{
-			localId = SteamUser.GetSteamID().m_SteamID;
-			name = SteamFriends.GetPersonaName();
+			if (_o.Dedicated)
+			{
+				// The game's own Steam game server signs in while the world loads (GameSessionDedicatedServerComponent).
+				long until = MpClock.NowMs() + 60000;
+				while (!_stop && SteamGameServer.GetSteamID().m_SteamID == 0 && MpClock.NowMs() < until) Thread.Sleep(100);
+				localId = SteamGameServer.GetSteamID().m_SteamID;
+				if (localId == 0) throw new InvalidOperationException("the Steam game server did not sign in within 60 s");
+				name = _o.SessionName;
+			}
+			else
+			{
+				localId = SteamUser.GetSteamID().m_SteamID;
+				name = SteamFriends.GetPersonaName();
+			}
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -37,7 +49,7 @@ internal sealed partial class NetSession
 		}
 		if (_o.PlayerName != null) name = _o.PlayerName;
 		_localIdentity = localId;
-		_log.Info($"net: Steam '{name}' SteamID64={localId}; co-op: SE2 Online rides the game's own connection");
+		_log.Info($"net: Steam '{name}' SteamID64={localId}; {(_o.Dedicated ? "dedicated" : "co-op")}: SE2 Online rides the game's own connection");
 		var link = new KeenLink(_o.Host, _log);
 		MpTransport? transport = null;
 		try
@@ -73,6 +85,21 @@ internal sealed partial class NetSession
 		}
 	}
 
+	// The game finds a dedicated server's Steam id through a server query to the address it joins, then connects by that id;
+	// SE2 Online's servers answer queries on game port + 1 (KeenDedicated), the game's own on the game port.
+	private Keen.VRage.Core.Services.GameSessions.GameSessionID? AddressJoin()
+	{
+		if (_o.JoinIp is not { } ip) return null;
+		if (ServerPinger.QueryEndpoint(ip) is not { } query)
+		{
+			ClientWorld.Current?.FailJoin($"{ip} does not answer server queries (is the server running, and its game port and game port + 1 open?)");
+			_keenJoinIssued = true;
+			return null;
+		}
+		_log.Info($"net: {ip} answers server queries on port {query.Port}");
+		return new Keen.VRage.Core.Services.GameSessions.GameSessionIPEndpoint(query.Address.ToString(), query.Port);
+	}
+
 	private void LoopKeen(MpTransport transport, HostSession? host)
 	{
 		transport.PeerDisconnected += (_, info) => _lastLoss = DescribeLoss(info);
@@ -85,8 +112,8 @@ internal sealed partial class NetSession
 			ClientSession? client = _client;
 			bool hasPeers = transport.Peers.Count > 0;
 			wasConnected |= hasPeers;
-			// The game joins the host itself (its invite or join code); SE2 Online's session opens on that connection.
-			if (_o.Join && !_keenJoinIssued && _o.KeenSession is { } target)
+			// The game joins the host itself (its invite, join code or a server's address); SE2 Online's session opens on that connection.
+			if (_o.Join && !_keenJoinIssued && (_o.KeenSession ?? AddressJoin()) is { } target)
 			{
 				_keenJoinIssued = true;
 				ClientWorld.Current?.Join(target);
@@ -108,7 +135,7 @@ internal sealed partial class NetSession
 			if (now - lastStatusMs >= LogFormat.StatusIntervalMs)
 			{
 				lastStatusMs = now;
-				_log.Info($"net status: {(host != null ? $"co-op host, {transport.Peers.Count} connected" : $"co-op player: {ClientWorld.Progress.Stage}")}");
+				_log.Info($"net status: {(host != null ? $"{(_o.Dedicated ? "dedicated" : "co-op host")}, {transport.Peers.Count} connected" : $"co-op player: {ClientWorld.Progress.Stage}")}");
 				if (host != null) _log.Info("net status: " + _profile.Status(now, transport, host, PeerNames));
 			}
 			if (host != null) _profile.Tick(now, transport, host, PeerNames);

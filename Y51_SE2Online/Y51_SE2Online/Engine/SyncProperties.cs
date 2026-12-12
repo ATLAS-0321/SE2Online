@@ -118,30 +118,6 @@ internal static class SyncProperties
 		Relayed += kept.Count;
 	}
 
-	/// <summary>Scene thread: the signals that set every sync property of the roots and everything under them to the
-	/// server's current value, as this peer's recorder would send them.</summary>
-	public static List<OwnSignal> Current(Session session, ReplicationCoreComponent core, OwnSignals recorder, IEnumerable<Entity> roots, long sinceMs, bool notSavedOnly = false)
-	{
-		var signals = new List<OwnSignal>();
-		if (Off) return signals;
-		var commands = session.SessionComponents.Get<ReplicationCommandBufferSessionComponent>();
-		Singleton<PoolManager>.Instance.Borrow<ReplicationCommandBuffer>(out var refresh);
-		var live = commands.Buffer;
-		commands.Buffer = refresh;
-		try { WriteValues(core, roots, sinceMs, notSavedOnly); }
-		finally
-		{
-			commands.Buffer = live;
-		}
-		try { signals.AddRange(recorder.Record(refresh)); }
-		finally
-		{
-			refresh.Clear();
-			Singleton<PoolManager>.Instance.Return(refresh);
-		}
-		return signals;
-	}
-
 	/// <summary>Scene thread: every sync property of the roots and everything under them written at the server's current value
 	/// into the session's command buffer (Keen's Write trampolines; they skip exclusive and unobserved entities).</summary>
 	/// <param name="notSavedOnly">Only the values no object builder carries (sent with the batch itself, so the player's game

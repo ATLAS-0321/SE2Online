@@ -244,8 +244,7 @@ internal static partial class ServerAccess
 	internal static ulong SteamOfCaller(HostSession host, Keen.VRage.Multiplayer.ClientId client)
 	{
 		if (client.Id == 1) return host.SteamOfClient(SyncProtocol.HostClientId);
-		if (!NetMode.Own) return KeenCoop.SteamOfClient(client);
-		return Engine.Y51Replication.ServerOf(client) is { } connection ? Y51_SE2Online.Net.PeerAlias.SteamOf(connection.Peer.Value) : 0;
+		return KeenCoop.SteamOfClient(client);
 	}
 
 	/// <summary>Whether the player behind an identity has a permission. Identities that are no player of this session
@@ -324,7 +323,7 @@ internal static partial class ServerAccess
 	private static readonly bool PossessionOff = Off("possession");
 	private static void CanBeControlledPostfix(Keen.Game2.Client.WorldObjects.Character.CharacterControllableComponent __instance, ref bool __result)
 	{
-		if (__result && !PossessionOff && OwnMotion.LocalIdentity(MpPlugin.App?.ClientSession()) is long me and not 0 && IsForeignCharacter(__instance.Entity, me)) __result = false;
+		if (__result && !PossessionOff && LocalPlayer.LocalIdentity(MpPlugin.App?.ClientSession()) is long me and not 0 && IsForeignCharacter(__instance.Entity, me)) __result = false;
 	}
 
 	// The players' toolbar requests: pressing a tile, and clearing one from the toolbar or the control panel.

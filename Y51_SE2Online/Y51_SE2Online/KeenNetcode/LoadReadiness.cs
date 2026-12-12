@@ -160,25 +160,8 @@ internal static class LoadReadiness
 
 	// --- parts ---
 
-	private static Probe World(long now)
-	{
-		var transport = Engine.Y51Replication.Client;
-		if (transport == null) return new Probe(false, 0, "waiting for the server's world");
-		int building = transport.Building, frames = transport.FramesWaiting, staged = transport.StagedWaiting();
-		long built = transport.EntityBatchesBuilt;
-		// The server sends the world it shares with every player as one batch at admission; a world with nothing in it sends none.
-		bool initial = built > 0 || now - _beganMs >= EmptyWorldMs;
-		// A live world always has something arriving: what counts is that the backlog drains (nothing being built and no frame
-		// left waiting after an inbound job) at least once a second, not that it is empty at the moment of looking.
-		if (building == 0 && frames == 0) _idleMs = now;
-		bool ready = initial && staged == 0 && _idleMs >= 0 && now - _idleMs <= IdleWithinMs;
-		double fraction = built + building == 0 ? 0 : (double)built / (built + building);
-		string detail = building > 0 ? $"building {building} object batch{(building == 1 ? "" : "es")}"
-			: frames > 0 ? $"{frames} update{(frames == 1 ? "" : "s")} queued"
-			: staged > 0 ? $"{staged} object{(staged == 1 ? "" : "s")} held by the server"
-			: !initial ? "waiting for the server's objects" : "objects arriving";
-		return new Probe(ready, initial ? fraction : fraction / 2, detail);
-	}
+	// The game's own loading transition already waited for the server's world data (WorldDataReceived).
+	private static Probe World(long now) => new(true, 1, "objects arriving");
 
 	private static Probe Character(PlayerControllerComponent? controller, Entity? body)
 	{

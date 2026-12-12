@@ -29,7 +29,7 @@ internal static class SeatedAvatarPose
 		var character = __instance.Entity;
 		if (character.Scene != session.Scene || character.TryGet<CharacterLifeComponent>() is not { IsAlive: true }
 			|| EngineCodec.IsDead(character)) return true;
-		long identity = OwnMotion.LocalIdentity(session);
+		long identity = LocalPlayer.LocalIdentity(session);
 		if (identity == 0 || TeamPermissions.OwnerOf(character) != identity) return true;
 		// The ragdoll bones trail this player's predicted root by a physics tick and only some frames publish a pose, so
 		// the body flicked back and forth between trailing and in place at any speed (walking too).

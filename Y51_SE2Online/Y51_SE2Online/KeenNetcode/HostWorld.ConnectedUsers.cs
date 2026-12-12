@@ -26,7 +26,7 @@ internal sealed partial class HostWorld
 			var roster = host.AccessPlayers();
 			foreach (var user in list.Users)
 			{
-				if (KeenNetcode.OwnNet.PeerOf(user.GameServiceUser) is not { } peer) continue;
+				if (KeenNetcode.SteamUsers.SteamIdOf(user.GameServiceUser) is not { } peer) continue;
 				if (records.FirstOrDefault(r => r.Peer?.Value == peer)?.Name is { Length: > 0 } name && user.DisplayName != name) user.DisplayName = name;
 				if (roster.FirstOrDefault(p => p.SteamId == peer) is { PingMs: >= 0 } player) user.Ping = TimeSpan.FromMilliseconds(player.PingMs);
 			}

@@ -35,6 +35,6 @@ using Y51_SE2Online.SyncEngine;
 })]
 [assembly: Bundle("Y51_SE2Online", "1.0.0.0")]
 [assembly: AssemblyVersion("1.0.0.0")]
-[module: ModuleIndexedAttributes(typeof(WithLifetimeAdapterAttribute), new Type[] { typeof(NametagMarkerProvider), typeof(Y51_SE2Online.Engine.Y51ServerTransport), typeof(Y51_SE2Online.Engine.Y51ClientTransport) }, new string[] { })]
+[module: ModuleIndexedAttributes(typeof(WithLifetimeAdapterAttribute), new Type[] { typeof(NametagMarkerProvider) }, new string[] { })]
 [module: ModuleIndexedAttributes(typeof(IndexedComponentAttribute), new Type[] { typeof(NametagMarkerProvider), typeof(Y51_SE2Online.Dedicated.HeadlessEngine.HeadlessParallelInitComponent), typeof(Y51_SE2Online.Dedicated.HeadlessEngine.ServerParallelInitComponent), typeof(WorldSocial.WorldSocialSaveComponent) }, new string[] { })]
 

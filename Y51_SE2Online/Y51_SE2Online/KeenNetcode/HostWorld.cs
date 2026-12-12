@@ -33,7 +33,6 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	private readonly ConcurrentDictionary<ushort, (ulong SteamId, string Name, Keen.VRage.Core.Services.Data.GameServiceUser User)> _unidentified = new();
 
 	// SE2 Online's own netcode: the game user each connected player is registered under.
-	private readonly ConcurrentDictionary<PeerId, Keen.VRage.Core.Services.Data.GameServiceUser> _userOf = new();
 
 	private volatile bool _missions;
 
@@ -145,7 +144,6 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	public static void Reset()
 	{
 		Current = null;
-		OwnNet.ResetHost();
 		KeenCoop.HostingActive = false;
 		KeenCoop.ResetHost();
 	}
@@ -160,9 +158,8 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 
 	internal Session? ServerSession => _worldSession?.OwnedSession;
 
-	// Own netcode: the accept carries the mod list and missions flag, so they must have been read for this world first.
-	// Co-op: the game's own server networking admits the player once SE2 Online's join check passed (KeenCoop).
-	public bool WorldReady => ServerSession is { } session && (NetMode.Own ? OwnNet.ServerReady && ReferenceEquals(_readFor, session) : KeenCoop.ServerComms != null);
+	// The game's own server networking admits the player once SE2 Online's join check passed (KeenCoop).
+	public bool WorldReady => ServerSession != null && KeenCoop.ServerComms != null;
 
 	public bool HostMissions => _missions;
 
@@ -259,30 +256,8 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	// The world goes to the player once its game asks for the snapshot (SnapshotRequested), after any mod downloads.
 	public void RequestCapture(PeerId client)
 	{
-		if (!NetMode.Own) KeenCoop.Admit(client.Value);
+		KeenCoop.Admit(client.Value);
 		_host?.AcceptKeen(client);
-	}
-
-	// The game user of a player, as SE2 Online registers it (OwnUsers).
-	private Keen.VRage.Core.Services.Data.GameServiceUser UserOf(PeerId peer, string key) => OwnNet.UserFor(peer, key, _host?.HostSteamId ?? 0);
-
-	public void SnapshotRequested(PeerId peer, ushort clientId)
-	{
-		var host = _host;
-		if (host == null || host.Players().FirstOrDefault(p => p.ClientId == clientId && p.Peer == peer) is not { } record) return;
-		var user = UserOf(peer, record.Key);
-		_userOf[peer] = user;
-		_log.Info($"own join: ClientId {clientId} '{record.Name}' ({peer}) asks for the world; game user {user}");
-		OwnNet.Join(user, bytes => host.SendSnapshot(peer, bytes, user.Id), why => host.DropPeer(peer, why));
-	}
-
-	public void QueueRequested(PeerId peer, ushort clientId)
-	{
-		var host = _host;
-		if (host == null || host.Players().FirstOrDefault(p => p.ClientId == clientId && p.Peer == peer) is not { } record) return;
-		var user = UserOf(peer, record.Key);
-		_userOf[peer] = user;
-		OwnNet.RequestJoinSlot(user);
 	}
 
 	/// <summary>The hosted world unloaded (a co-op host loads another one): every player's game had that world, so each
@@ -290,25 +265,18 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 	public void WorldGone()
 	{
 		var host = _host;
-		_userOf.Clear();
 		// Everyone connected, also players accepted but still downloading mods: their accept named the old world.
 		if (host != null)
 			foreach (var record in host.Players())
 				if (record.Peer is { } peer) host.DisconnectPeer(peer, "the host's world closed");
 	}
 
-	public void PeerLeft(PeerId peer)
-	{
-		if (_userOf.TryRemove(peer, out var user)) OwnNet.Leave(user);
-	}
-
 	public void CancelCapture(PeerId client) { }
 
-	public void Rejected(PeerId peer, string why) { if (!NetMode.Own) KeenCoop.Refuse(peer.Value, why); }
+	public void Rejected(PeerId peer, string why) => KeenCoop.Refuse(peer.Value, why);
 
-	public void OnOwnMotion(ushort clientId, byte[] inputs) => KeenNetcode.OwnMotion.Offer(clientId, inputs);
 
-	public void RegisterPlayer(PeerId client, ushort clientId, string identityKey, string name) => _unidentified[clientId] = (client.Value, name, UserOf(client, identityKey));
+	public void RegisterPlayer(PeerId client, ushort clientId, string identityKey, string name) => _unidentified[clientId] = (client.Value, name, SteamUsers.UserOf(client.Value));
 
 	public string Stats() => $"SE2 Online netcode, {_joiners.Values.Count(j => !j.Local)} player(s) online";
 
@@ -347,18 +315,10 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()))
 		{
 			ClientWorld.Current?.ClientSessionTick(__instance);
-			KeenNetcode.MotionTrace.BeforeClientWork(__instance);
 			KeenNetcode.MotionSmoothing.ClientTick(__instance);
-			try { KeenNetcode.OwnMotion.ClientTick(__instance); }
-			catch (Exception ex) { GameLog.Instance.WarnOnce("own-motion-client", "own motion: client tick failed: " + ex); }
 			try { KeenNetcode.LoadReadiness.ClientTick(__instance); }
 			catch (Exception ex) { GameLog.Instance.WarnOnce("load-readiness-tick", "loading screen: client tick failed: " + ex); }
-			KeenNetcode.OwnAnimation.ClientTick();
-			KeenNetcode.AnimPlayout.ClientTick(__instance);
-			KeenNetcode.MotionTrace.AfterClientWork();
 #if !PULSAR
-			KeenNetcode.OwnMotionProbe.ClientTick(__instance);
-			KeenNetcode.AnimSyncProbe.ClientTick(__instance);
 #endif
 		}
 #if !PULSAR
@@ -368,10 +328,6 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		KeenNetcode.ContractsProbe.Tick(__instance);
 		KeenNetcode.ProjectionProbe.Tick(__instance);
 		if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) KeenNetcode.AccessProbe.ClientTick(__instance);
-		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession())) Engine.SyncProbe.Tick(__instance, server: true);
-		else if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) Engine.SyncProbe.Tick(__instance, server: false);
-		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession())) Engine.StateProbe.Tick(__instance, server: true);
-		else if (ReferenceEquals(__instance, MpPlugin.App?.ClientSession()) && MpPlugin.App?.ServerSession() == null) Engine.StateProbe.Tick(__instance, server: false);
 #if !PULSAR
 		KeenNetcode.DockProbe.Tick(__instance);
 		KeenNetcode.BoulderProbe.Tick(__instance);
@@ -382,7 +338,6 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 			Engine.SystemsProbe.Tick(__instance);
 		}
 #endif
-		if (ReferenceEquals(__instance, MpPlugin.App?.ServerSession())) Engine.CorpseMotion.Tick(__instance);
 		var current = Current;
 		if (current == null || !ReferenceEquals(__instance, current.ServerSession)) return;
 		try { current.ServerTick(__instance); }
@@ -438,8 +393,6 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 			_allJoiners.Add(entry);
 			if (!j.Local) _remoteJoiners.Add(entry);
 		}
-		try { KeenNetcode.OwnMotion.ServerTick(session, _remoteJoiners, host, _ids!); }
-		catch (Exception ex) { _log.WarnOnce("own-motion-server", "own motion: server tick failed: " + ex); }
 		_hostIdentity = Y51_SE2Online.Dedicated.DedicatedRuntime.Requested ? 0 : identities != null ? (long)identities.LocalIdentity : 0;
 		if (host.HostIdentity != _hostIdentity) host.HostIdentity = _hostIdentity;
 		UpdateSocial(session);
@@ -449,8 +402,6 @@ internal sealed partial class HostWorld : IHostWorld, IPingWorld
 		KeenNetcode.MotionProbe.ServerTick(session, _hostIdentity);
 		KeenNetcode.CruiseProbe.ServerTick(session, KeenNetcode.CruiseProbe.HostToo ? new[] { ((ushort)0, _hostCharacterServer) } : _allJoiners);
 		KeenNetcode.BuildProbe.Server(session, _log);
-		KeenNetcode.OwnMotionProbe.ServerTick(session, _remoteJoiners);
-		KeenNetcode.AnimSyncProbe.ServerTick(session);
 #endif
 		UpdateAdmin(session);
 		PublishPcu(session);

@@ -139,7 +139,7 @@ internal static class KeenCoop
 
 	private static bool HelloPrefix(GameServerNetworkingComponent __instance, GameServiceUser peer, ReadOnlySpan<byte> content)
 	{
-		if (NetMode.Own || _inReplay || __instance._validatedPeers.ContainsKey(peer)) return true;
+		if (_inReplay || __instance._validatedPeers.ContainsKey(peer)) return true;
 		ulong? steamId = SteamIdOf(peer);
 		if (steamId is ulong id && TakeAdmission(id)) return true;
 		if (steamId == null)
@@ -167,7 +167,6 @@ internal static class KeenCoop
 
 	private static void ServerPollPostfix(GameServerNetworkingComponent __instance)
 	{
-		if (NetMode.Own) return;
 		// The game caps a co-op world at GameCoreConfiguration.MaxPlayers (4) with the host; SE2 Online's player limit applies.
 		if (MpPlugin.Controller?.Current is { Host: true } hosting) __instance._maxRemotePlayers = Math.Max(1, hosting.MaxPlayers - 1);
 		if (!ReferenceEquals(_server, __instance))
@@ -243,7 +242,7 @@ internal static class KeenCoop
 
 	private static void ClientPollPostfix(GameClientNetworkingComponent __instance)
 	{
-		if (NetMode.Own || DeadClients.TryGetValue(__instance, out _)) return;
+		if (DeadClients.TryGetValue(__instance, out _)) return;
 		if (!ReferenceEquals(_client, __instance)) _clientSince = Environment.TickCount64;
 		_client = __instance;
 		// The game gives up on the server's hello after its timeout; the host's join check may wait for its world.

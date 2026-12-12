@@ -83,7 +83,7 @@ internal static class StatusOverlay
 			_rtt.Set((float)rtt); _avgRtt.Set((float)avg); _maxRtt.Set((float)max);
 			_sent.Set((float)sent); _received.Set((float)received); _queued.Set((float)queued);
 			_lost.Set((float)lost); _gaps.Set((float)gaps); _errors.Set((float)errors);
-			_desyncRepairs.Set(KeenNetcode.ResilientReplication.Dropped + KeenNetcode.ResilientReplication.SignalsSkipped); _desyncMismatches.Set(KeenNetcode.ServerAccess.Refused);
+			_desyncRepairs.Set(0); _desyncMismatches.Set(KeenNetcode.ServerAccess.Refused);
 			_worstQueue.Set((float)worstQueue);
 			if (ServerProfiler.LastSecond is { Frames: > 0 } second)
 			{

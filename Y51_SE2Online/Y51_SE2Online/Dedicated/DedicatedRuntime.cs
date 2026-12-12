@@ -91,6 +91,7 @@ internal static class DedicatedRuntime
             catch (Exception ex) { GameLog.Instance.Warn($"dedicated: could not add new options to {Path.GetFileName(Config.ConfigPath)} ({ex.GetType().Name}: {ex.Message}); the server runs on it as it is"); }
             // Steam runs as a game server on every 4.0 dedicated server, so the Workshop is fetched through it either way.
             DedicatedMods.Install(harmony);
+            KeenDedicated.Install(harmony);
             if (Headless) HeadlessEngine.Install(harmony);
             NoCrashDialog();
             NativeSessionSettings.Install(harmony);

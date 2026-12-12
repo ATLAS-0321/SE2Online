@@ -167,7 +167,7 @@ internal static class MotionSmoothing
 		if (session.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController is { } controller)
 			foreach (var c in controller.ControlledEntities)
 				if ((c.Controllable as Component)?.Entity is { } e) own.Add(e);
-		long me = OwnMotion.LocalIdentity(session);
+		long me = LocalPlayer.LocalIdentity(session);
 		var characters = new HashSet<DEntity>();
 		foreach (var character in session.GetEntitiesOfType<CharacterLifeComponent>())
 			if (!own.Contains(character) && (me == 0 || SyncEngine.TeamPermissions.OwnerOf(character) != me)) characters.Add(character.DEntity);
@@ -180,7 +180,6 @@ internal static class MotionSmoothing
 				mine.Add(e.DEntity);
 				if (SyncEngine.WorldSocial.GridOf(e) is { } grid) mine.Add(grid.DEntity);
 			}
-			if (OwnMotion.OwnEntity is { } ownChar) mine.Add(ownChar.DEntity);
 			_mine = mine;
 		}
 		_scene = session.GetEntitiesOfType<CharacterLifeComponent>().FirstOrDefault()?.Scene;
@@ -308,7 +307,7 @@ internal static class MotionSmoothing
 			// contacts or MotionParent for its own character: it is every grid whose box holds the character, a little
 			// wider (the ship may still be drawn behind, and a character on the hull stands just outside the box).
 			if (e.TryGet<CharacterLifeComponent>() != null)
-				foreach (var ship in OwnMotion.GridsAround(session, e, ShipPad)) mine.Add(ship.DEntity);
+				foreach (var ship in LocalPlayer.GridsAround(session, e, ShipPad)) mine.Add(ship.DEntity);
 		}
 		_hostOwn = mine;
 		lock (HostGate)
@@ -341,7 +340,6 @@ internal static class MotionSmoothing
 	/// into its data. True when it was held.</summary>
 	internal static bool TryHold(Entity target, in EntityMotionState state)
 	{
-		if (MotionTrace.Recording) MotionTrace.Inbound(target, in state);
 		if (Playout) return TryTrack(target, in state);
 		var characters = _characters;
 		if (!_buffer || characters.Count == 0 || !ReferenceEquals(target.Scene, _scene) || !characters.Contains(target.DEntity) || !target.Data.Has<MotionHistory>()) return false;
@@ -369,7 +367,7 @@ internal static class MotionSmoothing
 		{
 			Clock.Arrive(state.ServerTime.Ticks);
 			if (MpClock.NowMs() < _playoutRetryMs) return false;
-			if (!ReferenceEquals(target.Scene, MpPlugin.App?.ClientSession()?.Scene) || ReferenceEquals(target, OwnMotion.Driving)) return false;
+			if (!ReferenceEquals(target.Scene, MpPlugin.App?.ClientSession()?.Scene)) return false;
 			if (PlayOwnOff && _mine.Contains(target.DEntity)) { if (Tracks.ContainsKey(target)) Drop(target); return false; }
 			bool first = (state.Flags & MotionStateFlags.Teleported) != 0;
 			// The sample that attaches a body's playback goes to the game as before, and starts its track too (the next one
@@ -484,11 +482,6 @@ internal static class MotionSmoothing
 			Clock.StepCap = _fastDeck ? Sync.PlayoutClock.Frame * (1 + FastDeckNudge) : double.PositiveInfinity;
 			double play = Clock.Advance(WallOff ? double.NaN : Wall.Elapsed.TotalMilliseconds);
 			if (!Clock.Primed) return;
-			if (MotionTrace.Recording)
-			{
-				var t = Clock.LastTick;
-				MotionTrace.Note("clock", "clock", FormattableString.Invariant($"gap={t.GapFrames:0.00} steady={(t.Steady ? 1 : 0)} play={play:0} expected={Clock.Expected:0} line={t.Line:0} newest={Clock.Newest} delay={Clock.Delay / 1e4:0.0} jitter={Clock.Jitter / 1e4:0.0} rate={Clock.Rate / Sync.PlayoutClock.Frame:0.000} error={t.Error / 1e4:0.0} jumped={(t.Jumped ? 1 : 0)} held={(t.HeldAtCap ? 1 : 0)} pending={(Clock.Newest - play) / Sync.PlayoutClock.Frame:0.00}"));
-			}
 			long clock = (long)play;
 			long step = Math.Max(1, (long)Clock.Rate);
 			double moved = primed ? play - was : Clock.Rate;
@@ -502,7 +495,7 @@ internal static class MotionSmoothing
 			{
 				try
 				{
-					if (Dead(entity) || ReferenceEquals(entity, OwnMotion.Driving)) { (dropped ??= new()).Add(entity); continue; }
+					if (Dead(entity)) { (dropped ??= new()).Add(entity); continue; }
 					ref var history = ref DataMarshal.TryGetDataPointer<MotionHistory>(scene, entity.DEntity, writeAccess: true);
 					if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref history))
 					{
@@ -520,7 +513,6 @@ internal static class MotionSmoothing
 					track.CursorStepCap = isDeck ? Clock.StepCap : double.PositiveInfinity;
 					double cursor = track.Cursor(play, moved, Clock.Rate);
 					if (!track.Pick(ref cursor, out var previous, out var next, out bool extrapolating, out var blend)) continue;
-					if (MotionTrace.Recording) MotionTrace.Play(entity, (long)cursor, previous.ServerTime.Ticks, next.ServerTime.Ticks, extrapolating, track.Lead, Clock.Newest);
 					if (extrapolating) PlayoutHolds++;
 					AskParent(session, entity, in next);
 					UpdateServerSpeed(entity, in previous, in next, cursor);
