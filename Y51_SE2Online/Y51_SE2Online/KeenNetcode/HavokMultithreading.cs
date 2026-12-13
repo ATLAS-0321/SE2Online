@@ -1120,6 +1120,13 @@ internal static unsafe class HavokMultithreading
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void StepCollideDetour(nint hkSession, float dt)
     {
+        // The world list and each world's simulation context are read under the lock too: ReleaseWorld (which takes it)
+        // frees a world and shrinks the list, and a read before the lock stepped a freed world (analytics 990a9a4e4265a135).
+        lock (StepQueueLock) StepCollideLocked(hkSession, dt);
+    }
+
+    private static void StepCollideLocked(nint hkSession, float dt)
+    {
         nint* worlds = *(nint**)hkSession;
         int count = *(int*)(hkSession + 8);
         if (worlds == null || count <= 0) return;
@@ -1169,6 +1176,11 @@ internal static unsafe class HavokMultithreading
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void StepSolveDetour(nint hkSession, float dt)
+    {
+        lock (StepQueueLock) StepSolveLocked(hkSession, dt);
+    }
+
+    private static void StepSolveLocked(nint hkSession, float dt)
     {
         nint* worlds = *(nint**)hkSession;
         int count = *(int*)(hkSession + 8);

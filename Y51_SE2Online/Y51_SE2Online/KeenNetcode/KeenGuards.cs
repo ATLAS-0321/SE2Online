@@ -94,11 +94,14 @@ internal static class KeenGuards
 				if (method.Name.StartsWith("IRootEntity_", StringComparison.Ordinal) && !method.IsAbstract && !method.ContainsGenericParameters)
 					Guard("render entity " + method.Name, () => harmony.Patch(method, finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(RenderEntityFinalizer))));
 		if (AccessTools.TypeByName("Keen.VRage.Render12.SceneSystem.Components.FloraSectorEntityComponent") is { } floraSector)
+		{
 			Guard("flora gpu proxy", () =>
 			{
 				_scrubFloraProxies = CompileFloraProxyScrubber(floraSector);
 				harmony.Patch(AccessTools.Method(floraSector, "UpdateProxiesOnGpu"), prefix: new HarmonyMethod(typeof(KeenGuards), nameof(FloraProxyUpdatePrefix)));
 			});
+			Guard("flora instance buffers", () => harmony.Patch(AccessTools.Method(floraSector, "PrepareInstanceBuffers"), finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(FloraInstanceBuffersFinalizer))));
+		}
 		Guard("camera sync", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.Game2.Client.GameSystems.CameraSystems.CameraSystemComponent"), "TrySyncCameraData"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(CameraSyncFinalizer))));
 		Guard("thrust unsubscribe", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.Game2.Client.WorldObjects.Shared.Movement.Effects.GridThrustEffectsComponent"), "UnsubscribeBlock"),
@@ -552,6 +555,16 @@ internal static class KeenGuards
 	// writes targetIndex -1 (0xFFFFFFFF) into the GPU upload buffer, causing a GPU write page fault / DXGI_ERROR_DEVICE_REMOVED
 	// (especially fatal on AMD/VKD3D). Mark those unallocated proxy updates with EntityID = -1 so UpdateProxiesOnGpu skips them.
 	private static Func<object, int> _scrubFloraProxies;
+
+	// The render thread's PrepareInstanceBuffers threw a NullReferenceException inside Buffer.Add while copying a flora
+	// batch whose pooled instance list was recycled under it (analytics group 96ee6d64b76c7858, render thread, game closed).
+	// Batches that got their GPU buffer this frame are skipped next frame by Keen's own check; the rest retry.
+	private static Exception? FloraInstanceBuffersFinalizer(Exception? __exception)
+	{
+		if (__exception is not NullReferenceException) return __exception;
+		GameLog.Instance.WarnOnce("flora-instance-buffers", "keen guards: a flora batch's instance list was gone while building its GPU buffer; retried next frame");
+		return null;
+	}
 
 	private static void FloraProxyUpdatePrefix(object __instance)
 	{
