@@ -164,6 +164,7 @@ internal static class KeenGuards
 		Guard("octree operation data mismatch", () => harmony.Patch(
 			AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent), "LogOperationDataMismatch"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeMismatchFinalizer))));
+		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
