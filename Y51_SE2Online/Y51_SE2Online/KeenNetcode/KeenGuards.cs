@@ -1,17 +1,24 @@
 using System;
 using System.Buffers;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using HarmonyLib;
 using Keen.Game2.Client.WorldObjects.CubeBlocks.MechanicalBlocks.Wheels;
 using Keen.Game2.Simulation.GameSystems.Discoveries;
 using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.VRage.DCS.Accessors;
+using Keen.VRage.DCS.Builders;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.CoreData;
 using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Data;
+using Keen.VRage.Core.Game.Utils;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Memory;
 using Keen.VRage.Physics.Data;
 using Keen.VRage.Physics.Havok;
 using Keen.VRage.Physics.Havok.WorldManager;
+using Keen.VRage.Voxels.Components;
 using Keen.VRage.Voxels.Components.Flora;
 using Y51_SE2Online.Core;
 
@@ -154,6 +161,39 @@ internal static class KeenGuards
 		Guard("octree operation data mismatch", () => harmony.Patch(
 			AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent), "LogOperationDataMismatch"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeMismatchFinalizer))));
+		Guard("dynamic voxel stub anchor", () =>
+		{
+			Type dynRenderType = RequireVoxelClientType("Keen.VRage.Voxels.Client.Components.DynamicVoxelRenderComponent");
+			_dynVoxelStorageField = RequireField(dynRenderType, "_storage");
+			_dynStorageAnchorField = RequireField(typeof(DynamicVoxelStorageComponent), "_anchor");
+			var prefix = new HarmonyMethod(typeof(KeenGuards), nameof(DynamicVoxelStubAnchorPrefix));
+			harmony.Patch(RequireMethod(dynRenderType, "CreateVoxelRenderSetup", Type.EmptyTypes), prefix: prefix);
+			harmony.Patch(RequireMethod(dynRenderType, "CreateRenderDataBuilder"), prefix: prefix);
+		});
+		Guard("voxel uninitialized clipmap", () =>
+		{
+			Type voxelRenderType = RequireVoxelClientType("Keen.VRage.Voxels.Client.Components.VoxelRenderComponent");
+			_voxelClipmapField = RequireField(voxelRenderType, "_clipmap");
+			_voxelPostProcessCellsMethod = RequireMethod(voxelRenderType, "PostProcessCells", Type.EmptyTypes);
+			_voxelUpdatePositionMethod = RequireMethod(voxelRenderType, "UpdatePosition", Type.EmptyTypes);
+			var skipPrefix = new HarmonyMethod(typeof(KeenGuards), nameof(VoxelSkipNullClipmapPrefix));
+			harmony.Patch(RequireMethod(voxelRenderType, "Keen.VRage.Core.Game.Systems.IInSceneListener.OnBeforeRemovedFromScene", Type.EmptyTypes),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(VoxelBeforeRemovedNullClipmapPrefix)));
+			harmony.Patch(_voxelPostProcessCellsMethod, prefix: skipPrefix);
+			harmony.Patch(_voxelUpdatePositionMethod, prefix: skipPrefix);
+			harmony.Patch(RequireMethod(voxelRenderType, "PostProcessCells_InvocationStub"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(VoxelPostProcessCellsInvocationPrefix)));
+			harmony.Patch(RequireMethod(voxelRenderType, "UpdatePosition_InvocationStub"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(VoxelUpdatePositionInvocationPrefix)));
+			harmony.Patch(RequireMethod(voxelRenderType, "RebuildMesh"), prefix: skipPrefix);
+			harmony.Patch(RequireMethod(voxelRenderType, "OnAODefinitionReloaded"), prefix: skipPrefix);
+			harmony.Patch(RequireMethod(voxelRenderType, "UpdateClipmapQuality", Type.EmptyTypes), prefix: skipPrefix);
+			harmony.Patch(RequireMethod(voxelRenderType, "SetVisible", new[] { typeof(bool) }), prefix: skipPrefix);
+			harmony.Patch(AccessTools.PropertyGetter(voxelRenderType, "FreezeClipmap") ?? throw new MissingMemberException(voxelRenderType.FullName, "get_FreezeClipmap"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(VoxelFreezeClipmapGetPrefix)));
+			harmony.Patch(AccessTools.PropertySetter(voxelRenderType, "FreezeClipmap") ?? throw new MissingMemberException(voxelRenderType.FullName, "set_FreezeClipmap"),
+				prefix: skipPrefix);
+		});
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
@@ -910,5 +950,153 @@ internal static class KeenGuards
 			return null;
 		}
 		return __exception;
+	}
+
+	private static FieldInfo? _dynVoxelStorageField;
+	private static FieldInfo? _dynStorageAnchorField;
+	private static FieldInfo? _voxelClipmapField;
+	private static MethodInfo? _voxelPostProcessCellsMethod;
+	private static MethodInfo? _voxelUpdatePositionMethod;
+
+	private static Type RequireVoxelClientType(string fullName)
+		=> Type.GetType(fullName + ", VRage.Voxels.Client")
+			?? AccessTools.TypeByName(fullName)
+			?? throw new TypeLoadException(fullName);
+
+	private static FieldInfo RequireField(Type type, string name)
+		=> type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly)
+			?? throw new MissingFieldException(type.FullName, name);
+
+	private static MethodInfo RequireMethod(Type type, string name, Type[]? parameters = null)
+		=> AccessTools.Method(type, name, parameters)
+			?? throw new MissingMethodException(type.FullName, name);
+
+	// DynamicVoxelRenderComponent.CreateRenderDataBuilder and CreateVoxelRenderSetup read
+	// _storage.Anchor?.TryGet<VoxelPlanetRenderComponent>() while building scene render data. If a replicated
+	// batch runs before the referenced anchor entity is built (CompositionData == null), TryGet throws NRE.
+	// Clearing the uninitialized stub reference triggers Keen's safe base fallback and lets OnBundleAddedToScene
+	// re-anchor by position once the bundle enters the scene.
+	private static void DynamicVoxelStubAnchorPrefix(object __instance)
+	{
+		if (_dynVoxelStorageField?.GetValue(__instance) is not DynamicVoxelStorageComponent storage) return;
+		Entity? anchor = storage.Anchor;
+		if (anchor == null || !EntityAllocator.IsStub(anchor)) return;
+		if (_dynStorageAnchorField?.GetValue(storage) is WeakEntityReference weak)
+			weak.Entity = null;
+		GameLog.Instance.WarnOnce("dynamic-voxel-stub-anchor",
+			$"keen guards: cleared uninitialized stub anchor on DynamicVoxelStorageComponent ({storage.Entity}); using fallback render setup");
+	}
+
+	private static bool HasInitializedClipmap(object instance)
+		=> _voxelClipmapField == null || _voxelClipmapField.GetValue(instance) != null;
+
+	// If OnAddedToScene fails partway (for example in CreateRenderDataBuilder), _clipmap remains null and the
+	// component is never registered with VoxelRenderUpdateSessionComponent. Skipping OnBeforeRemovedFromScene when
+	// _clipmap is null prevents both _clipmap.Dispose() NRE and UnregisterClipmap calling RemoveAtFast(0) on an
+	// unrelated registered component.
+	private static bool VoxelBeforeRemovedNullClipmapPrefix(object __instance)
+	{
+		if (HasInitializedClipmap(__instance)) return true;
+		GameLog.Instance.WarnOnce("voxel-clipmap-null-remove",
+			"keen guards: skipped VoxelRenderComponent.OnBeforeRemovedFromScene because clipmap was never initialized");
+		return false;
+	}
+
+	private static bool VoxelSkipNullClipmapPrefix(object __instance, MethodBase __originalMethod)
+	{
+		if (HasInitializedClipmap(__instance)) return true;
+		GameLog.Instance.WarnOnce("voxel-clipmap-null-" + __originalMethod.Name,
+			$"keen guards: skipped VoxelRenderComponent.{__originalMethod.Name} because clipmap is null");
+		return false;
+	}
+
+	private static bool VoxelFreezeClipmapGetPrefix(object __instance, ref bool __result)
+	{
+		if (HasInitializedClipmap(__instance)) return true;
+		__result = false;
+		GameLog.Instance.WarnOnce("voxel-clipmap-null-get_FreezeClipmap",
+			"keen guards: FreezeClipmap getter returned false because clipmap is null");
+		return false;
+	}
+
+	// ReadyToRun inlines PostProcessCells() and UpdatePosition() into their DCS *_InvocationStub loop helpers in
+	// VRage.Voxels.Client.dll, bypassing patches on the inner instance methods alone. Check each element of the
+	// chunk on the fast path; only when a stub/null clipmap is encountered run healthy elements individually.
+	private static unsafe bool VoxelPostProcessCellsInvocationPrefix([HarmonyArgument(0)] byte** dataPointers, [HarmonyArgument(1)] int loops)
+		=> RunHealthyVoxelChunk(dataPointers, loops, useActiveMask: false, _voxelPostProcessCellsMethod,
+			"voxel-clipmap-null-PostProcessCells", "PostProcessCells");
+
+	private static unsafe bool VoxelUpdatePositionInvocationPrefix([HarmonyArgument(0)] byte** dataPointers, [HarmonyArgument(1)] int loops)
+		=> RunHealthyVoxelChunk(dataPointers, loops, useActiveMask: true, _voxelUpdatePositionMethod,
+			"voxel-clipmap-null-UpdatePosition", "UpdatePosition");
+
+	private static unsafe bool IsVoxelChunkHealthy(byte** dataPointers, int loops, bool useActiveMask)
+	{
+		if (loops <= 0 || dataPointers == null || _voxelClipmapField == null) return true;
+		int* strides = (int*)dataPointers[-1];
+		ulong* maskPtr = useActiveMask ? (ulong*)dataPointers[-2] : null;
+		ulong mask = 0uL;
+		ulong bit = 0uL;
+		byte* elemPtr = dataPointers[1];
+		for (int i = 0; i < loops; i++)
+		{
+			bool active = true;
+			if (useActiveMask)
+			{
+				if (bit == 0L) { bit = 1uL; mask = *maskPtr++; }
+				active = (bit & mask) != 0L;
+				bit <<= 1;
+			}
+			if (active)
+			{
+				var bind = (InstanceBind<object>*)elemPtr;
+				if (bind->IsEmpty || bind->Instance is not { } inst || _voxelClipmapField.GetValue(inst) == null)
+					return false;
+			}
+			if (i + 1 < loops) elemPtr += strides[1];
+		}
+		return true;
+	}
+
+	private static unsafe bool RunHealthyVoxelChunk(byte** dataPointers, int loops, bool useActiveMask,
+		MethodInfo? method, string warnTag, string actionName)
+	{
+		if (IsVoxelChunkHealthy(dataPointers, loops, useActiveMask)) return true;
+		int* strides = (int*)dataPointers[-1];
+		ulong* maskPtr = useActiveMask ? (ulong*)dataPointers[-2] : null;
+		ulong mask = 0uL;
+		ulong bit = 0uL;
+		while (true)
+		{
+			bool active = true;
+			if (useActiveMask)
+			{
+				if (bit == 0L) { bit = 1uL; mask = *maskPtr++; }
+				active = (bit & mask) != 0L;
+				bit <<= 1;
+			}
+			if (active)
+			{
+				var bind = (InstanceBind<object>*)dataPointers[1];
+				object? inst = bind->IsEmpty ? null : bind->Instance;
+				if (inst != null && (_voxelClipmapField == null || _voxelClipmapField.GetValue(inst) != null))
+				{
+					try { method!.Invoke(inst, null); }
+					catch (TargetInvocationException tie) when (tie.InnerException != null)
+					{
+						ExceptionDispatchInfo.Capture(tie.InnerException).Throw();
+					}
+				}
+				else
+				{
+					GameLog.Instance.WarnOnce(warnTag,
+						$"keen guards: skipped {actionName} on a voxel render component with no initialized clipmap");
+				}
+			}
+			if (--loops == 0) break;
+			*dataPointers += *strides;
+			dataPointers[1] += strides[1];
+		}
+		return false;
 	}
 }
