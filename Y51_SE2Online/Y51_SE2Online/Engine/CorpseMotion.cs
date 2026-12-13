@@ -50,7 +50,9 @@ internal static class CorpseMotion
 			for (int i = Corpses.Count - 1; i >= 0; i--)
 			{
 				var corpse = Corpses[i];
-				if (!server.Scene.IsEntityAlive(corpse.DEntity))
+				// The list outlives a world reload: a corpse from the old Scene has an index past the new
+				// Scene's table (IsEntityAliveCold throws) or aliases a live entity there (its Data then NREs).
+				if (!ReferenceEquals(corpse.Scene, server.Scene) || !server.Scene.IsEntityAlive(corpse.DEntity))
 				{
 					Corpses.RemoveAt(i);
 					continue;

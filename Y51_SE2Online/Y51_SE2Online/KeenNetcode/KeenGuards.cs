@@ -206,6 +206,14 @@ internal static class KeenGuards
 			harmony.Patch(RequireMethod(voxelRenderType, "WaitClipmapWorkCompleted", Type.EmptyTypes),
 				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(VoxelWaitClipmapWorkCompletedPrefix)));
 		});
+		Guard("octree block removal", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent), "Remove"),
+			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeRemoveFinalizer))));
+		Guard("toolbar block valid", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.Toolbars.Targets.ToolbarActionBlock), "UpdateValid"),
+			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(ToolbarBlockValidFinalizer))));
+		Guard("toolbar group valid", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.Toolbars.Targets.ToolbarActionGroup), "UpdateValid"),
+			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(ToolbarGroupValidFinalizer))));
+		Guard("contract delayed gps", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Client.GameSystems.Contracts.ContractModelClientSessionComponent), "SetDelayedGPS"),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DelayedGpsPrefix))));
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
@@ -1065,6 +1073,44 @@ internal static class KeenGuards
 			return null;
 		}
 		return __exception;
+	}
+
+	// The same mismatched removal then reaches Remove itself, which clears _transformedGroupsByBlock at the bogus leaf
+	// block index (analytics group aa5f12bab127f96a, client). Dropping the rest of that removal lets UpdateBlockChanges
+	// still insert this commit's added blocks and recheck the grid.
+	private static Exception? OctreeRemoveFinalizer(Exception? __exception)
+	{
+		if (__exception is not (ArgumentOutOfRangeException or IndexOutOfRangeException)) return __exception;
+		GameLog.Instance.WarnOnce("octree-remove", $"keen guards: a grid block removal hit a mismatched octree leaf ({__exception.GetType().Name}); rest of that removal skipped");
+		return null;
+	}
+
+	// ToolbarActionBlock.UpdateValid reads _toolbar.Block.Grid without checks; welding a block to functional fired it
+	// for a slot whose toolbar block or grid was gone, on the server thread (group 96ee6d64b76c7858).
+	private static Exception? ToolbarBlockValidFinalizer(Exception? __exception)
+	{
+		if (__exception is not NullReferenceException) return __exception;
+		GameLog.Instance.WarnOnce("toolbar-block-valid", "keen guards: a toolbar slot's block or its toolbar's grid was gone while rechecking it; left as it was");
+		return null;
+	}
+
+	// ToolbarActionGroup.UpdateValid sets Valid = false first, then walks the grid's connection groups; a grid split
+	// or merge announced mid-walk indexed past them (group 96ee6d64b76c7858). The slot stays invalid until the next recheck.
+	private static Exception? ToolbarGroupValidFinalizer(Exception? __exception)
+	{
+		if (__exception is not ArgumentOutOfRangeException) return __exception;
+		GameLog.Instance.WarnOnce("toolbar-group-valid", "keen guards: a toolbar group slot was rechecked while its grid's groups were changing; left invalid");
+		return null;
+	}
+
+	// An Accepted contract state can reach the client before SyncContractsStateModel has loaded _models; the async void
+	// SetDelayedGPS then dereferences null and the unobserved exception kills the game (group e1d893ace23642df).
+	// Skipping is safe: once the models load, Keen runs UpdateGPS(Accepted) for every accepted contract itself.
+	private static bool DelayedGpsPrefix(Keen.Game2.Client.GameSystems.Contracts.ContractModelClientSessionComponent __instance)
+	{
+		if (__instance._models != null) return true;
+		GameLog.Instance.WarnOnce("contract-delayed-gps", "keen guards: a contract was accepted before this game had the contract models; its marker is placed when they arrive");
+		return false;
 	}
 
 	private static FieldInfo? _dynVoxelStorageField;
