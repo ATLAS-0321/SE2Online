@@ -161,6 +161,12 @@ internal static class KeenGuards
 		Guard("octree operation data mismatch", () => harmony.Patch(
 			AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent), "LogOperationDataMismatch"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeMismatchFinalizer))));
+		Guard("octree block removal", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent), "Remove"),
+			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeRemoveFinalizer))));
+		Guard("toolbar block valid", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.Toolbars.Targets.ToolbarActionBlock), "UpdateValid"),
+			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(ToolbarBlockValidFinalizer))));
+		Guard("toolbar group valid", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.Toolbars.Targets.ToolbarActionGroup), "UpdateValid"),
+			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(ToolbarGroupValidFinalizer))));
 		Guard("dynamic voxel stub anchor", () =>
 		{
 			Type dynRenderType = RequireVoxelClientType("Keen.VRage.Voxels.Client.Components.DynamicVoxelRenderComponent");
@@ -936,6 +942,34 @@ internal static class KeenGuards
 		if (__exception is not System.Collections.Generic.KeyNotFoundException) return __exception;
 		GameLog.Instance.WarnOnce("mech-constraint-motor-skip",
 			"keen guards: skipped motor update on a mechanical block whose constraint was downgraded to shared-motion");
+		return null;
+	}
+
+	// The same mismatched removal then reaches Remove itself, which clears _transformedGroupsByBlock at the bogus leaf
+	// block index (analytics group aa5f12bab127f96a, client). Dropping the rest of that removal lets UpdateBlockChanges
+	// still insert this commit's added blocks and recheck the grid.
+	private static Exception? OctreeRemoveFinalizer(Exception? __exception)
+	{
+		if (__exception is not (ArgumentOutOfRangeException or IndexOutOfRangeException)) return __exception;
+		GameLog.Instance.WarnOnce("octree-remove", $"keen guards: a grid block removal hit a mismatched octree leaf ({__exception.GetType().Name}); rest of that removal skipped");
+		return null;
+	}
+
+	// ToolbarActionBlock.UpdateValid reads _toolbar.Block.Grid without checks; welding a block to functional fired it
+	// for a slot whose toolbar block or grid was gone, on the server thread (group 96ee6d64b76c7858).
+	private static Exception? ToolbarBlockValidFinalizer(Exception? __exception)
+	{
+		if (__exception is not NullReferenceException) return __exception;
+		GameLog.Instance.WarnOnce("toolbar-block-valid", "keen guards: a toolbar slot's block or its toolbar's grid was gone while rechecking it; left as it was");
+		return null;
+	}
+
+	// ToolbarActionGroup.UpdateValid sets Valid = false first, then walks the grid's connection groups; a grid split
+	// or merge announced mid-walk indexed past them (group 96ee6d64b76c7858). The slot stays invalid until the next recheck.
+	private static Exception? ToolbarGroupValidFinalizer(Exception? __exception)
+	{
+		if (__exception is not ArgumentOutOfRangeException) return __exception;
+		GameLog.Instance.WarnOnce("toolbar-group-valid", "keen guards: a toolbar group slot was rechecked while its grid's groups were changing; left invalid");
 		return null;
 	}
 
