@@ -11,7 +11,15 @@ public static class VersionMismatch
     public static int Compare(string? a, string? b)
     {
         if (!TryParse(a, out var x) || !TryParse(b, out var y)) return 0;
-        return x.CompareTo(y);
+        int numbers = x.CompareTo(y);
+        return numbers != 0 ? numbers : Beta(a).CompareTo(Beta(b));
+    }
+
+    // "1.0.0-beta2" is newer than "1.0.0" (which shipped as beta 1); other suffixes such as "-test1" still compare equal.
+    private static int Beta(string? text)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(text ?? "", @"-beta(\d+)$");
+        return m.Success ? int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
     }
 
     public static bool IsNewer(string? candidate, string? current) => Compare(candidate, current) > 0;
