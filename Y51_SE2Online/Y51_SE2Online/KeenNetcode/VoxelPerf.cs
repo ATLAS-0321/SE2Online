@@ -338,8 +338,12 @@ internal static class VoxelPerf
 			&& ReferenceEquals(state.Storage, primaryStorage)
 			&& (gameTicks - state.ScanGameTicks) >= 0
 			&& (gameTicks - state.ScanGameTicks) <= maxAge
-			&& Vector3D.DistanceSquared(relPos, state.RelBrushPosition) < PosToleranceSq
-			&& MathF.Abs(Quaternion.Dot(relRot, state.RelBrushOrientation)) > RotDotThreshold
+			// An actively drilling ship that moves still reuses the scan between cuts: the result is only consumed by Mine(),
+			// which always gets a fresh scan (timingAllowsReuse is false within 2 ticks of it), so the per-tick rescans of a
+			// moving mining ship were pure waste (Keen's DetectContentJob holds the tick on every drill's OperationRead).
+			&& ((isActiveDrilling && timingAllowsReuse)
+				|| (Vector3D.DistanceSquared(relPos, state.RelBrushPosition) < PosToleranceSq
+					&& MathF.Abs(Quaternion.Dot(relRot, state.RelBrushOrientation)) > RotDotThreshold))
 			&& !ring.HasOverlappingCutSince(state.CutSeq, state.BrushVoxelPos, state.BrushVoxelPad))
 		{
 			state.ReusedThisTick = true;
