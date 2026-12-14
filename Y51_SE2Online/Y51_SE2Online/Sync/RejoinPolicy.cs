@@ -86,6 +86,83 @@ public sealed class RejoinPolicy
 		_ => null,
 	};
 
+	/// <summary>Maximum wait for an unaccepted handshake before timing out (60 s).</summary>
+	public const long PreAcceptTimeoutMs = 60_000;
+
+	/// <summary>
+	/// Maximum wait after <c>StartWorldLoad</c> when the server already accepted the session and no client world has been
+	/// created yet (210 s, strictly above <c>OwnNet.SnapshotWaitMs</c> = 180 s so large snapshot transfers are never aborted early).
+	/// </summary>
+	public const long PostAcceptLoadTimeoutMs = 210_000;
+
+	/// <summary>True while a join is in an active pre-play stage (after starting to connect and before reaching Playing).</summary>
+	public static bool IsPrePlayJoinStage(JoinStage stage)
+		=> stage is >= JoinStage.Connecting and <= JoinStage.WaitingForCharacter;
+
+	/// <summary>
+	/// What to do when <c>LoadNetworkClientAsync</c> completes without throwing: advance to <see cref="JoinStage.Loading"/>
+	/// (or recover a late load) only when the client world actually exists. When <paramref name="hasClient"/> is false
+	/// during an active pre-play stage (or a mid-load <see cref="JoinStage.Lost"/> on an initial player join where
+	/// <paramref name="rejoins"/> is 0) and the player did not leave, report a load fault instead of moving into
+	/// <see cref="JoinStage.Loading"/> and trapping the main menu behind a non-cancellable progress modal.
+	/// </summary>
+	public static LoadCompletedAction AfterLoadCompleted(JoinStage stage, bool hasClient, bool left, bool lossReported, int rejoins = 0)
+	{
+		if (left) return LoadCompletedAction.None;
+		if (hasClient)
+		{
+			if (stage < JoinStage.Loading) return LoadCompletedAction.AdvanceToLoading;
+			return AfterLateLoad(stage, lossReported) switch
+			{
+				JoinStage.Lost => LoadCompletedAction.LateLoadLost,
+				JoinStage.Loading => LoadCompletedAction.LateLoadResume,
+				_ => LoadCompletedAction.None,
+			};
+		}
+		if (IsPrePlayJoinStage(stage) || (stage == JoinStage.Lost && rejoins == 0))
+			return LoadCompletedAction.FaultMissingClient;
+		return LoadCompletedAction.None;
+	}
+
+	/// <summary>
+	/// True when a world load was started, no join work or transition is still running, and no client world exists while
+	/// the join stage is still stuck in an active pre-play stage.
+	/// </summary>
+	public static bool IsOrphanedPrePlayLoad(
+		JoinStage stage,
+		bool loadStarted,
+		bool loadingPending,
+		bool joinWorkPending,
+		bool transitioning,
+		bool hasClient,
+		bool left)
+		=> loadStarted
+			&& !loadingPending
+			&& !joinWorkPending
+			&& !transitioning
+			&& !hasClient
+			&& !left
+			&& IsPrePlayJoinStage(stage);
+
+	/// <summary>
+	/// Timeout duration in milliseconds for a stuck pre-client join, or null when no pre-client timeout applies.
+	/// Uses <see cref="PreAcceptTimeoutMs"/> before server accept and <see cref="PostAcceptLoadTimeoutMs"/> after accept
+	/// while no client world exists yet, so large worlds loading after accept are never aborted at 60 s and active client
+	/// worlds never connect-timeout.
+	/// </summary>
+	public static long? PreClientTimeoutMs(JoinStage stage, bool hasClient, bool hasAccept)
+	{
+		if (!hasAccept)
+		{
+			return stage == JoinStage.Connecting || (!hasClient && stage is JoinStage.Receiving or JoinStage.Loading)
+				? PreAcceptTimeoutMs
+				: null;
+		}
+		return !hasClient && stage is JoinStage.Connecting or JoinStage.Receiving or JoinStage.Loading
+			? PostAcceptLoadTimeoutMs
+			: null;
+	}
+
 	/// <summary>
 	/// What an event does to a join, decided on the main thread (ClientWorld.MainTick) one event at a time. Lost means an
 	/// automatic rejoin follows (ScheduleRejoin, up to <see cref="Attempts"/> in a row); Failed and Rejected wait for the
@@ -110,3 +187,5 @@ public sealed class RejoinPolicy
 public enum RejoinStep { Wait, Go, GiveUp }
 
 public enum JoinEvent { Loss, LoadFault, Timeout, JoinEnded, Leave }
+
+public enum LoadCompletedAction { None, AdvanceToLoading, LateLoadResume, LateLoadLost, FaultMissingClient }

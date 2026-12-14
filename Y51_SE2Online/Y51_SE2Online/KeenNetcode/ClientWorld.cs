@@ -100,6 +100,7 @@ internal sealed class ClientWorld
 		if (Current != null)
 		{
 			Current._retired = true;
+			Current._loadStarted = false;
 			Current._stop.Cancel();
 			Current._session?.Detach();
 			// Back at the main menu nothing may keep the last world reachable into the next load: these statics can hold
@@ -212,11 +213,11 @@ internal sealed class ClientWorld
 
 	private long _connectingSinceMs;
 
-	private const long ConnectTimeoutMs = 60000;
-
 	private const long LegacyQueueFallbackMs = 400;
 
 	private bool _ownJoinStarted;
+
+	private bool _loadStarted;
 
 	private bool _waitingForSlot;
 
@@ -237,6 +238,7 @@ internal sealed class ClientWorld
 		}
 		if (_pendingJoin is { } join && _preparing == null)
 		{
+			_loadStarted = false;
 			_preparedFor = join;
 			_preparing = PrepareMods(join);
 		}
@@ -292,27 +294,45 @@ internal sealed class ClientWorld
 			{
 				loading.GetAwaiter().GetResult();
 				string? lost = System.Threading.Volatile.Read(ref _lossReported);
-				if (Progress.Stage < JoinStage.Loading) Progress.Set(JoinStage.Loading, now);
-				// The connect timeout can call a join failed (or a rejoin lost) whose load then finishes: the world is up, so
-				// it is a join again, unless its connection was lost meanwhile.
-				else if (app.Client != null && RejoinPolicy.AfterLateLoad(Progress.Stage, lost != null) is { } late)
+				bool hasClient = app.Client != null;
+				switch (RejoinPolicy.AfterLoadCompleted(Progress.Stage, hasClient, _left, lost != null, s_rejoin.Rejoins))
 				{
-					_backToMenu = false;
-					if (late == JoinStage.Lost)
-					{
+					case LoadCompletedAction.AdvanceToLoading:
+						Progress.Set(JoinStage.Loading, now);
+						break;
+					// The connect timeout can call a join failed (or a rejoin lost) whose load then finishes: the world is up, so
+					// it is a join again, unless its connection was lost meanwhile.
+					case LoadCompletedAction.LateLoadLost:
+						_backToMenu = false;
 						_lossSeen = true;
 						SetLost(lost!, now);
-					}
-					else
-					{
+						break;
+					case LoadCompletedAction.LateLoadResume:
+						_backToMenu = false;
 						_lostAtMs = 0;
 						_rejoinDueMs = 0;
 						Progress.Set(JoinStage.Loading, now);
-					}
+						break;
+					case LoadCompletedAction.FaultMissingClient:
+						_loadStarted = false;
+						_connectingSinceMs = 0;
+						FaultMissingClientWorld(now, lost, "client: Keen join finished without creating a client world");
+						break;
+					default:
+						if (!hasClient)
+						{
+							_loadStarted = false;
+							_connectingSinceMs = 0;
+							if (!_left && Progress.Stage is JoinStage.Failed or JoinStage.Lost or JoinStage.Rejected or JoinStage.GaveUp)
+								_backToMenu = true;
+						}
+						break;
 				}
 			}
 			catch (Exception ex)
 			{
+				_loadStarted = false;
+				_connectingSinceMs = 0;
 				string? refusal = Refusal();
 				string why = refusal
 					?? (_modsUnread && ex.Message.Contains("Cannot locate value for definition")
@@ -385,10 +405,25 @@ internal sealed class ClientWorld
 		}
 		if (Progress.Stage == JoinStage.Playing && _playingSinceMs > 0 && s_rejoin.Stable(now - _playingSinceMs))
 			_log.Info($"client: in the world for {RejoinPolicy.StableMs / 60000} min without a loss; automatic rejoins start again at zero");
+		// If Keen aborted or tore down a client world load without throwing to _loading (for example returning straight
+		// to the main menu), leave the pre-play stage so JoinStatusUi does not lock the menu behind a non-cancellable modal.
+		if (RejoinPolicy.IsOrphanedPrePlayLoad(
+			Progress.Stage,
+			_loadStarted,
+			loadingPending: _loading != null,
+			joinWorkPending: _pendingJoin != null || _preparing != null || _waitingForSlot,
+			transitioning: app._isTransitioning.IsSet,
+			hasClient: app.Client != null,
+			left: _left))
+		{
+			_loadStarted = false;
+			_connectingSinceMs = 0;
+			FaultMissingClientWorld(now, System.Threading.Volatile.Read(ref _lossReported), "client: world load ended without an active client session");
+		}
 		if (_backToMenu && !app._isTransitioning.IsSet && app.Client == null && app.Server == null)
 		{
 			_backToMenu = false;
-			if (!_menuAsked)
+			if (!_menuAsked && app.Scene?.MainMenu == null)
 			{
 				_log.Info("client: join failed; back to the main menu");
 				app.Disconnect();
@@ -404,32 +439,44 @@ internal sealed class ClientWorld
 			MpPlugin.Controller?.WorldExiting(now);
 			app.Disconnect();
 		}
-		// Nothing answered (a server still starting, offline or firewalled): the join used to wait on the loading screen forever.
-		if (Progress.Stage == JoinStage.Connecting && _session?.Accept == null && _connectingSinceMs > 0 && now - _connectingSinceMs > ConnectTimeoutMs)
+		// Nothing answered (or a world load hung before creating a client): the join used to wait on the loading screen forever.
+		bool hasAccept = _session?.Accept != null;
+		if (_connectingSinceMs > 0
+			&& RejoinPolicy.PreClientTimeoutMs(Progress.Stage, app.Client != null, hasAccept) is long timeoutMs
+			&& now - _connectingSinceMs > timeoutMs)
 		{
 			_connectingSinceMs = 0;
-			string timeout = $"No answer from the server within {ConnectTimeoutMs / 1000} s. It may still be starting, be offline, or be blocked by a firewall.";
+			string timeout = hasAccept
+				? $"The game did not finish loading the server's world within {timeoutMs / 1000} s."
+				: $"No answer from the server within {timeoutMs / 1000} s. It may still be starting, be offline, or be blocked by a firewall.";
 			_log.Warn("client: " + timeout);
 			// Set either way: a loss reported after this keeps the timeout's reason.
 			_backToMenu = true;
-			Decide(JoinEvent.Timeout, now, app.Client != null, refused: false, timeout, $"the rejoin failed: no answer from the server within {ConnectTimeoutMs / 1000} s");
+			Decide(JoinEvent.Timeout, now, app.Client != null, refused: false, timeout,
+				hasAccept
+					? $"the rejoin failed: the server's world did not finish loading within {timeoutMs / 1000} s"
+					: $"the rejoin failed: no answer from the server within {timeoutMs / 1000} s");
 			if (!app._isTransitioning.IsSet && (app.Client != null || app.Server != null))
 			{
 				_menuAsked = true;
 				app.Disconnect();
 			}
 		}
-		// Keen loads the host's world itself: the bar follows the bytes it receives, then Keen building the world (its
-		// session counts as loaded after the first full tick), then the player's character arriving.
-		if (_session?.Accept != null && Progress.Stage is JoinStage.Connecting or JoinStage.Receiving or JoinStage.Loading)
+		// Keen loads the host's world itself: only advance Connecting -> Receiving once StartWorldLoad has actually
+		// started (_loadStarted), so pre-load mod preparation and join-queue steps never leak a non-cancellable modal.
+		if (hasAccept && Progress.Stage is JoinStage.Connecting or JoinStage.Receiving or JoinStage.Loading)
 		{
-			if (Progress.Stage == JoinStage.Connecting) Progress.Set(JoinStage.Receiving, now);
+			if (_loadStarted && Progress.Stage == JoinStage.Connecting) Progress.Set(JoinStage.Receiving, now);
 			if (app.Client != null && Progress.Stage == JoinStage.Receiving) Progress.Set(JoinStage.Loading, now);
 		}
 		// Keen's session is loaded: the player is in, with a body or at Keen's own respawn screen (a new survival player),
 		// which a "waiting for your character" overlay would only cover.
 		if (Progress.Stage is JoinStage.Loading or JoinStage.WaitingForCharacter && app.Client != null && !app._isTransitioning.IsSet && app._sessionLoadingFinished == null)
+		{
+			_loadStarted = false;
+			_connectingSinceMs = 0;
 			Progress.Set(JoinStage.Playing, now);
+		}
 		if (Progress.Stage != _loggedStage)
 		{
 			_loggedStage = Progress.Stage;
@@ -516,6 +563,15 @@ internal sealed class ClientWorld
 
 	// The server's own reason when it refused this player (a refusal or kick never rejoins by itself).
 	private string? Refusal() => _session?.RejectReason ?? CustomRulesHost.Refusal;
+
+	private void FaultMissingClientWorld(long now, string? lost, string logPrefix)
+	{
+		string? refusal = Refusal();
+		string why = refusal ?? lost ?? "The connection to the host ended before the world loaded.";
+		_log.Warn($"{logPrefix} ({why})");
+		_backToMenu = true;
+		Decide(JoinEvent.LoadFault, now, worldUp: false, refused: refusal != null, why, "the rejoin failed: " + why);
+	}
 
 	/// <summary>Main thread: applies <see cref="RejoinPolicy.Decide"/> for one event. Lost schedules the next automatic rejoin
 	/// (waiting longer each time, up to the cap); Failed waits for the player.</summary>
@@ -637,7 +693,11 @@ internal sealed class ClientWorld
 		Joining = true;
 		// Timed from here: a Workshop mod download or join queue wait before it can take minutes.
 		_connectingSinceMs = now;
-		try { _loading = app.LoadNetworkClientAsync(target); }
+		try
+		{
+			_loading = app.LoadNetworkClientAsync(target);
+			_loadStarted = true;
+		}
 		finally { Joining = false; }
 	}
 
