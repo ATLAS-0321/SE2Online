@@ -214,6 +214,7 @@ internal static class KeenGuards
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(ToolbarGroupValidFinalizer))));
 		Guard("contract delayed gps", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Client.GameSystems.Contracts.ContractModelClientSessionComponent), "SetDelayedGPS"),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DelayedGpsPrefix))));
+		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
