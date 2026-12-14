@@ -200,6 +200,7 @@ internal static class KeenGuards
 			harmony.Patch(AccessTools.PropertySetter(voxelRenderType, "FreezeClipmap") ?? throw new MissingMemberException(voxelRenderType.FullName, "set_FreezeClipmap"),
 				prefix: skipPrefix);
 		});
+		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
 
