@@ -200,6 +200,12 @@ internal static class KeenGuards
 			harmony.Patch(AccessTools.PropertySetter(voxelRenderType, "FreezeClipmap") ?? throw new MissingMemberException(voxelRenderType.FullName, "set_FreezeClipmap"),
 				prefix: skipPrefix);
 		});
+		Guard("shared motion split", () => harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent), "CollectGroupMembers"),
+			postfix: new HarmonyMethod(typeof(KeenGuards), nameof(GroupMembersPostfix))));
+		Guard("conveyor detach", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.ResourceDistribution.Conveyors.ConveyorGraph), "DetachLink"),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DetachLinkPrefix))));
+		Guard("process drive type", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.VRage.Platform.Windows.EngineComponents.WinSystemEngineComponent"), "GetProcessDriveType"),
+			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(DriveTypeFinalizer))));
 		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
@@ -269,6 +275,39 @@ internal static class KeenGuards
 		GameLog.Instance.WarnOnce("shared-motion-unloaded", "keen guards: skipped a shared-motion edge after both bodies left simulation");
 		return null;
 	}
+
+	// A cluster reorder can move part of a shared-motion group to one cluster and then drag the rest from another
+	// origin ("SMC group member ... is not on the migration's origin world"); Keen still hands those bodies to
+	// HkSession.TryMoveBodies, which dies natively on a body the origin world does not hold. Members outside the
+	// origin world stay where they are.
+	private static unsafe void GroupMembersPostfix(Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent __instance,
+		ReadOnlySpan<Keen.VRage.Physics.Havok.Core.HknpBodyId> triggeringEntities, BufferReference<Keen.VRage.Physics.Havok.Core.HknpBodyId> entitiesToMigrate)
+	{
+		if (triggeringEntities.Length == 0 || !__instance.GetContext(triggeringEntities[0]).TryGet<BodyProxy>(out var origin)) return;
+		int skipped = 0;
+		for (int i = entitiesToMigrate.Count - 1; i >= triggeringEntities.Length; i--)
+		{
+			if (__instance.GetContext(entitiesToMigrate[i]).TryGet<BodyProxy>(out var proxy) && proxy.World == origin.World) continue;
+			entitiesToMigrate.RemoveAt(i);
+			skipped++;
+		}
+		if (skipped > 0)
+			GameLog.Instance.WarnOnce("shared-motion-split", $"keen guards: left {skipped} shared-motion bodies out of a cluster migration because they were not in its origin world");
+	}
+
+	// A client's mechanical conveyor link can be detached twice when link and unlink signals arrive out of step
+	// ("Node has no link attached"), and DetachLink then reads the null link id and the game died.
+	private static bool DetachLinkPrefix(Keen.Game2.Simulation.WorldObjects.CubeGrids.ResourceDistribution.Conveyors.ConveyorGraph __instance, int nodeIdx)
+	{
+		if (__instance.GetNode(nodeIdx).LinkDecoration.HasValue) return true;
+		GameLog.Instance.WarnOnce("conveyor-detach", "keen guards: skipped detaching a conveyor link that was already gone");
+		return false;
+	}
+
+	// Under Wine, Process.MainModule can fail with "Access denied" (EnumProcessModules), which crashed the
+	// minimum-hardware check on the way back to the main menu. Unknown drive type is a valid answer.
+	private static Exception? DriveTypeFinalizer(Exception? __exception) =>
+		__exception is System.ComponentModel.Win32Exception ? null : __exception;
 
 	// A client's static-object tree can keep a body whose static data never landed (Keen's command-buffer replay drops a
 	// write whose slot is gone: "There should have been someone who already wrote the data"); cluster reordering then read a
