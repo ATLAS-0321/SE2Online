@@ -180,6 +180,8 @@ internal static class HeadlessEngine
         Add(engine, "VRage.Game", "Keen.VRage.Game.ProceduralGeneration.ProceduralGeneratorEngineComponent");
         Add(engine, "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.ProceduralGeneration.ProceduralGeneratorGameEngineComponent");
         Add(engine, "VRage.Game", "Keen.VRage.Game.Multiplayer.MotionParentEngineComponent");
+        Add(engine, "VRage.Game", "Keen.VRage.Game.Multiplayer.Prediction.TickStreamEngineComponent");
+        Add(engine, "Game2.Simulation", "Keen.Game2.Simulation.Replication.ControlCommandsEngineComponent");
         Add(engine, "Game2.Simulation", "Keen.Game2.Simulation.GameSystems.Water.WaterSessionServerConfiguratorComponent");
         engine.AddLocalization();
         engine.AddDebugDrawServer(new DebugDrawServerEngineComponent.ObjectBuilder
