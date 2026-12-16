@@ -22,7 +22,7 @@ using Y51_SE2Online.SyncEngine;
 [assembly: AssemblyCompany("Y51_SE2Online")]
 [assembly: AssemblyConfiguration("Release")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0-beta4")]
+[assembly: AssemblyInformationalVersion("1.0.0-beta5")]
 [assembly: AssemblyProduct("Y51_SE2Online")]
 [assembly: AssemblyTitle("Y51_SE2Online")]
 [assembly: IndexMetadata]
