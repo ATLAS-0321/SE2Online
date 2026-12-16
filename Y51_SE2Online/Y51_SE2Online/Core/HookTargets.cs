@@ -4,7 +4,7 @@ namespace Y51_SE2Online.Core;
 
 public static class HookTargets
 {
-	public const string GameBuild = "4.2.0.1561";
+	public const string GameBuild = "4.2.0.1563";
 
 	private const string Mp = "VRage.Multiplayer";
 
