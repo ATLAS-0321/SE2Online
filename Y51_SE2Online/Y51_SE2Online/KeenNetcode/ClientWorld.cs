@@ -219,7 +219,9 @@ internal sealed class ClientWorld
 			_pendingJoin = null;
 			StartWorldLoad(app, join, now);
 		}
-		if (_loading is { IsCompleted: true } loading)
+		// 4.2: LoadNetworkClientAsync returns as soon as the network bootstrap starts (its load task is default), so the
+		// connect still runs while that bootstrap has no world; Keen removes the bootstrap when the join fails or is cancelled.
+		if (_loading is { IsCompleted: true } loading && !(app.GameBootstrap != null && app.Client() == null && app.Server() == null))
 		{
 			_loading = null;
 			try
