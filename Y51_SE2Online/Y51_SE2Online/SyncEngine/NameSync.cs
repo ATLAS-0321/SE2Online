@@ -7,6 +7,7 @@ using Keen.Game2.Client.UI.TerminalScreen.ControlPanel;
 using Keen.Game2.Simulation.StreamedUI.Terminal.ControlPanel;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.Multiplayer.Replications.FailureStrategies;
 
 namespace Y51_SE2Online.SyncEngine;
 
@@ -25,6 +26,7 @@ internal static class NameSync
         harmony.Patch(AccessTools.Method(typeof(ControlPanelGroupModelServer), "GroupOnPropertyChanged"), new HarmonyMethod(typeof(NameSync), nameof(GroupChangedPrefix)));
         harmony.Patch(AccessTools.Method(Panel, "OnGroupAdded"), new HarmonyMethod(typeof(NameSync), nameof(GroupAddedPrefix)));
         harmony.Patch(AccessTools.Method(Panel, "OnGroupRemoved"), new HarmonyMethod(typeof(NameSync), nameof(GroupRemovedPrefix)));
+        harmony.Patch(AccessTools.Method(Panel, "OnGroupMoved"), new HarmonyMethod(typeof(NameSync), nameof(GroupMovedPrefix)));
         harmony.Patch(AccessTools.Method(Panel, "OnBlockAddedToGroup"), new HarmonyMethod(typeof(NameSync), nameof(BlockAddedPrefix)));
         harmony.Patch(AccessTools.Method(Panel, "OnBlockRemovedFromGroup"), new HarmonyMethod(typeof(NameSync), nameof(BlockRemovedPrefix)));
     }
@@ -37,22 +39,45 @@ internal static class NameSync
         return false;
     }
 
+    internal readonly struct RepeatKey
+    {
+        public readonly string Op;
+        public readonly object Grid;
+        public readonly object Target;
+        public readonly object Group;
+
+        public RepeatKey(string op, object grid, object target, object group)
+        {
+            Op = op;
+            Grid = grid;
+            Target = target;
+            Group = group;
+        }
+
+        // Compare by reference instead of boxed ValueTuple.Equals so R2R IEquatable<Entity> dispatch is never entered.
+        public bool Matches(in RepeatKey other) =>
+            string.Equals(Op, other.Op, StringComparison.Ordinal)
+            && ReferenceEquals(Grid, other.Grid)
+            && ReferenceEquals(Target, other.Target)
+            && ReferenceEquals(Group, other.Group);
+    }
+
     // The panel subscribes these handlers once per viewer, so one change calls them once per viewer: the first call
     // updates every viewer's model and the remaining calls of the same dispatch are skipped.
     // ponytail: duplicates are told apart by arguments within 50 ms; an identical second change inside that window is lost.
-    [ThreadStatic] private static (object Key, int Left, long At) _repeats;
+    [ThreadStatic] private static (RepeatKey Key, int Left, long At) _repeats;
 
-    private static bool Repeat(object key)
+    private static bool Repeat(in RepeatKey key)
     {
         var last = _repeats;
-        if (last.Left <= 0 || !Equals(last.Key, key) || Stopwatch.GetTimestamp() - last.At > Stopwatch.Frequency / 20) return false;
+        if (last.Left <= 0 || !last.Key.Matches(in key) || Stopwatch.GetTimestamp() - last.At > Stopwatch.Frequency / 20) return false;
         _repeats.Left--;
         return true;
     }
 
-    private static void ForEachViewer(StreamedControlPanelSessionComponent panel, Entity grid, object key, Action<ControlPanelListModel, ControlPanelGridModel> apply)
+    private static void ForEachViewer(StreamedControlPanelSessionComponent panel, Entity grid, in RepeatKey key, Action<ControlPanelListModel, ControlPanelGridModel> apply)
     {
-        if (Repeat(key)) return;
+        if (Repeat(in key)) return;
         int viewers = 0;
         foreach (var (list, grids) in panel._models)
         {
@@ -65,7 +90,7 @@ internal static class NameSync
 
     private static bool GroupAddedPrefix(StreamedControlPanelSessionComponent __instance, Entity grid, GridGroup group)
     {
-        ForEachViewer(__instance, grid, ("group+", grid, group), (list, gridModel) =>
+        ForEachViewer(__instance, grid, new RepeatKey("group+", grid, null, group), (list, gridModel) =>
         {
             var model = StreamedControlPanelSessionComponent.CreateEmptyGroupModel(group, gridModel);
             if (group.ParentGroup == null) gridModel.RootGroups.Add(model);
@@ -78,13 +103,28 @@ internal static class NameSync
 
     private static bool GroupRemovedPrefix(StreamedControlPanelSessionComponent __instance, Entity grid, GridGroup group)
     {
-        ForEachViewer(__instance, grid, ("group-", grid, group), (list, gridModel) => __instance.TryRemoveGroupModel(gridModel, list, group));
+        ForEachViewer(__instance, grid, new RepeatKey("group-", grid, null, group), (list, gridModel) => __instance.TryRemoveGroupModel(gridModel, list, group));
+        return false;
+    }
+
+    private static bool GroupMovedPrefix(StreamedControlPanelSessionComponent __instance, Entity grid, GridGroup group, GridGroup oldParent)
+    {
+        ForEachViewer(__instance, grid, new RepeatKey("group>", grid, oldParent, group), (_, gridModel) =>
+        {
+            var groupModel = StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == group);
+            if (groupModel == null) return;
+            var from = oldParent == null ? gridModel.RootGroups : StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == oldParent)?.SubGroups;
+            var to = group.ParentGroup == null ? gridModel.RootGroups : StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == group.ParentGroup)?.SubGroups;
+            if (from == null || to == null) return;
+            from.Remove(groupModel);
+            to.Add(groupModel);
+        });
         return false;
     }
 
     private static bool BlockAddedPrefix(StreamedControlPanelSessionComponent __instance, Entity grid, Entity block, GridGroup group)
     {
-        ForEachViewer(__instance, grid, ("block+", grid, block, group), (list, gridModel) =>
+        ForEachViewer(__instance, grid, new RepeatKey("block+", grid, block, group), (list, gridModel) =>
         {
             var blockModel = __instance.TryGetBlockModel(block, list);
             var groupModel = StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == group);
@@ -95,11 +135,13 @@ internal static class NameSync
         return false;
     }
 
-    private static bool BlockRemovedPrefix(StreamedControlPanelSessionComponent __instance, Entity grid, Entity block, GridGroup group)
+    private static bool BlockRemovedPrefix(StreamedControlPanelSessionComponent __instance, Entity grid, SkipOnReplicationFail<Entity> block, GridGroup group)
     {
-        ForEachViewer(__instance, grid, ("block-", grid, block, group), (list, gridModel) =>
+        Entity blockEntity = block.Value;
+        if (blockEntity == null) return false;
+        ForEachViewer(__instance, grid, new RepeatKey("block-", grid, blockEntity, group), (list, gridModel) =>
         {
-            var blockModel = __instance.TryGetBlockModel(block, list);
+            var blockModel = __instance.TryGetBlockModel(blockEntity, list);
             var groupModel = StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == group);
             if (blockModel == null || groupModel == null) return;
             blockModel.GroupModel = group.ParentGroup == null ? null : StreamedControlPanelSessionComponent.TryGetGroupModel(gridModel, m => m.Group == group.ParentGroup);
