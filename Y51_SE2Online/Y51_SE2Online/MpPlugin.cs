@@ -657,6 +657,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 	{
 		try
 		{
+			VoiceChat.Shutdown();
 			NetSession.Current?.Stop("game shutting down Steam");
 		}
 		catch (Exception)
@@ -670,6 +671,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		_disposed = true;
 		try
 		{
+			VoiceChat.Shutdown();
 			NetSession.Current?.Stop("plugin disposed");
 			Keen.Game2.Simulation.GameFeatureConfig.MultiplayerEnabled = LaunchArgs.Contains("-enableMultiplayer");
 			MpMenu.Dispose();
