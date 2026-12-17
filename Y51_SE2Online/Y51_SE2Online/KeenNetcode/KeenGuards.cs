@@ -220,6 +220,45 @@ internal static class KeenGuards
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DetachLinkPrefix))));
 		Guard("process drive type", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.VRage.Platform.Windows.EngineComponents.WinSystemEngineComponent"), "GetProcessDriveType"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(DriveTypeFinalizer))));
+		Guard("havok disposed collider queries", () =>
+		{
+			var instanceAlivePrefix = new HarmonyMethod(typeof(KeenGuards), nameof(HavokColliderAlivePrefix));
+			var castColliderPrefix = new HarmonyMethod(typeof(KeenGuards), nameof(HavokCastColliderPrefix));
+			var queryColliderPrefix = new HarmonyMethod(typeof(KeenGuards), nameof(HavokQueryColliderPrefix));
+			foreach (Type colliderType in new[]
+			{
+				typeof(Keen.VRage.Physics.Havok.Colliders.HavokShape),
+				typeof(Keen.VRage.Physics.Havok.Colliders.Large.LargeColliderBase)
+			})
+			{
+				foreach (string method in new[] { "CastRay", "QueryAabb", "QueryPoint", "AppendGeometry" })
+					harmony.Patch(RequireMethod(colliderType, method), prefix: instanceAlivePrefix);
+				harmony.Patch(RequireMethod(colliderType, "CastCollider"), prefix: castColliderPrefix);
+				harmony.Patch(RequireMethod(colliderType, "QueryCollider"), prefix: queryColliderPrefix);
+			}
+			Type dispatcherType = typeof(HkColliderQueryDispatcher);
+			var aabbPrefix = new HarmonyMethod(typeof(KeenGuards), nameof(HkQueryAabbNativePrefix));
+			harmony.Patch(RequireMethod(dispatcherType, nameof(HkColliderQueryDispatcher.CastRay)),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(HkCastRayNativePrefix)));
+			harmony.Patch(RequireMethod(dispatcherType, nameof(HkColliderQueryDispatcher.CastShape)),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(HkCastShapeNativePrefix)));
+			harmony.Patch(RequireMethod(dispatcherType, nameof(HkColliderQueryDispatcher.NearestPointsToPoint)),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(HkNearestPointNativePrefix)));
+			harmony.Patch(RequireMethod(dispatcherType, nameof(HkColliderQueryDispatcher.NearestPointsToCollider)),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(HkNearestColliderNativePrefix)));
+			foreach (string method in new[]
+			{
+				nameof(HkColliderQueryDispatcher.QueryAabb),
+				nameof(HkColliderQueryDispatcher.QueryGeometry),
+				nameof(HkColliderQueryDispatcher.QueryLeaves)
+			})
+				harmony.Patch(RequireMethod(dispatcherType, method), prefix: aabbPrefix);
+		});
+		Guard("wait for saving caller thread", () => harmony.Patch(
+			RequireMethod(typeof(Keen.Game2.Game.SessionComponents.WorldSessionComponent),
+				nameof(Keen.Game2.Game.SessionComponents.WorldSessionComponent.WaitForSavingToFinish), Type.EmptyTypes),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(WaitForSavingPrefix)),
+			postfix: new HarmonyMethod(typeof(KeenGuards), nameof(WaitForSavingPostfix))));
 		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
@@ -1308,5 +1347,137 @@ internal static class KeenGuards
 			dataPointers[1] += strides[1];
 		}
 		return false;
+	}
+
+	// Native HkColliderQueryDispatcher in VRage.Physics.Native.dll dereferences args->m_collider without a null check
+	// (movzx eax, byte ptr [rbx+18h]), causing a fatal 0xC0000005 access violation whenever a worker job queries a
+	// HavokShape or LargeColliderBase section whose handle was concurrently disposed during block fracture or despawn.
+	internal static bool IsColliderDisposed(object collider)
+	{
+		if (collider == null) return true;
+		if (collider is Keen.VRage.Physics.Havok.Util.HkReferenceObjectWrapper wrapper)
+			return wrapper.IsDisposed;
+		if (collider is Keen.VRage.Physics.Havok.Colliders.Large.LargeColliderBase large)
+			return System.Threading.Volatile.Read(ref large._referenceCount) <= 0;
+		return false;
+	}
+
+	private static bool HavokColliderAlivePrefix(object __instance, MethodBase __originalMethod)
+	{
+		if (!IsColliderDisposed(__instance)) return true;
+		GameLog.Instance.WarnOnce("havok-disposed-collider-" + __originalMethod.Name,
+			$"keen guards: skipped {__originalMethod.DeclaringType?.Name}.{__originalMethod.Name} on a disposed Havok collider");
+		return false;
+	}
+
+	private static bool HavokCastColliderPrefix(object __instance, in Keen.VRage.Physics.Queries.ColliderCastArgs args)
+	{
+		if (!IsColliderDisposed(__instance) && !IsColliderDisposed(args.Collider)) return true;
+		GameLog.Instance.WarnOnce("havok-disposed-collider-CastCollider",
+			"keen guards: skipped CastCollider because the target or swept Havok collider was already disposed");
+		return false;
+	}
+
+	private static bool HavokQueryColliderPrefix(object __instance, in Keen.VRage.Physics.Queries.ColliderQueryArgs args)
+	{
+		if (!IsColliderDisposed(__instance) && !IsColliderDisposed(args.Collider)) return true;
+		GameLog.Instance.WarnOnce("havok-disposed-collider-QueryCollider",
+			"keen guards: skipped QueryCollider because the target or queried Havok collider was already disposed");
+		return false;
+	}
+
+	private static unsafe bool HkCastRayNativePrefix(HkColliderQueryDispatcher.HkColliderCastRayArgs* args)
+	{
+		if (args != null && args->__Instance.m_collider != IntPtr.Zero) return true;
+		GameLog.Instance.WarnOnce("havok-native-query-CastRay",
+			"keen guards: skipped HkColliderQueryDispatcher.CastRay with a null native shape handle");
+		return false;
+	}
+
+	private static unsafe bool HkCastShapeNativePrefix(HkColliderQueryDispatcher.HkColliderCastColliderArgs* args)
+	{
+		if (args != null && args->__Instance.m_collider != IntPtr.Zero && args->__Instance.m_castedCollider != IntPtr.Zero) return true;
+		GameLog.Instance.WarnOnce("havok-native-query-CastShape",
+			"keen guards: skipped HkColliderQueryDispatcher.CastShape with a null native shape handle");
+		return false;
+	}
+
+	private static unsafe bool HkQueryAabbNativePrefix(HkColliderQueryDispatcher.HkColliderQueryAABBArgs* args, MethodBase __originalMethod)
+	{
+		if (args != null && args->__Instance.m_collider != IntPtr.Zero) return true;
+		GameLog.Instance.WarnOnce("havok-native-query-" + __originalMethod.Name,
+			$"keen guards: skipped HkColliderQueryDispatcher.{__originalMethod.Name} with a null native shape handle");
+		return false;
+	}
+
+	private static unsafe bool HkNearestPointNativePrefix(HkColliderQueryDispatcher.HkColliderNearestPointsArgs* args)
+	{
+		if (args != null && args->__Instance.m_collider != IntPtr.Zero) return true;
+		GameLog.Instance.WarnOnce("havok-native-query-NearestPointsToPoint",
+			"keen guards: skipped HkColliderQueryDispatcher.NearestPointsToPoint with a null native shape handle");
+		return false;
+	}
+
+	private static unsafe bool HkNearestColliderNativePrefix(HkColliderQueryDispatcher.HkColliderNearestPointsToColliderArgs* args)
+	{
+		if (args != null && args->__Instance.m_collider != IntPtr.Zero && args->__Instance.m_queryCollider != IntPtr.Zero) return true;
+		GameLog.Instance.WarnOnce("havok-native-query-NearestPointsToCollider",
+			"keen guards: skipped HkColliderQueryDispatcher.NearestPointsToCollider with a null native shape handle");
+		return false;
+	}
+
+	private readonly struct SaveWaitCaller
+	{
+		public readonly int ThreadId;
+		public readonly Keen.VRage.Library.Threading.ContinuationQueue Queue;
+
+		public SaveWaitCaller(int threadId, Keen.VRage.Library.Threading.ContinuationQueue queue)
+		{
+			ThreadId = threadId;
+			Queue = queue;
+		}
+	}
+
+	// InProcessServerThread.RunSession installs _mainThreadSyncContext on the In-Process Server Thread, and Keen's
+	// ContinuationQueueContinuation.ShouldContinueDirectly checks current.Queue == queue without checking ManagedThreadId.
+	// When WorldSessionComponent.RunGuardedSaveAsync completes _isSavingCompletionSource on the In-Process Server Thread,
+	// Main Thread callers such as GameAppComponent.TransitionToGame / LoadGameAsync resume inline on the server thread and
+	// crash Avalonia with "Call from invalid thread". Hop back onto the caller's ContinuationQueue via MoveTo().
+	private static void WaitForSavingPrefix(out SaveWaitCaller __state)
+	{
+		__state = new SaveWaitCaller(Environment.CurrentManagedThreadId,
+			Keen.VRage.Library.Threading.SynchronizationContext.Current?.Queue);
+	}
+
+	private static void WaitForSavingPostfix(SaveWaitCaller __state, ref Keen.VRage.Library.Threading.Task __result)
+	{
+		if (__state.Queue == null || __result.IsCompleted) return;
+		__result = ResumeSaveWaitOnCallerQueue(__result, __state.Queue, __state.ThreadId);
+	}
+
+	private static readonly Keen.VRage.Library.Threading.NamedLifetime SaveWaitLifetime = new("SE2OnlineSaveWait");
+
+	private static async Keen.VRage.Library.Threading.Task ResumeSaveWaitOnCallerQueue(
+		Keen.VRage.Library.Threading.Task saveTask,
+		Keen.VRage.Library.Threading.ContinuationQueue callerQueue,
+		int callerThreadId)
+	{
+		await Keen.VRage.Library.Threading.Task.SetLifetime(SaveWaitLifetime);
+		ExceptionDispatchInfo captured = null;
+		try
+		{
+			await saveTask;
+		}
+		catch (Exception ex)
+		{
+			captured = ExceptionDispatchInfo.Capture(ex);
+		}
+		if (Environment.CurrentManagedThreadId != callerThreadId)
+		{
+			GameLog.Instance.WarnOnce("wait-for-save-thread",
+				"keen guards: WaitForSavingToFinish completed off the caller thread; hopping back to the caller queue");
+			await callerQueue.MoveTo();
+		}
+		captured?.Throw();
 	}
 }
