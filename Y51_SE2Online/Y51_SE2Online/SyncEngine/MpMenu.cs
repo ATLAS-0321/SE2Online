@@ -82,11 +82,13 @@ internal static class MpMenu
 
     private static void WorldExitPrefix()
     {
+        VoiceChat.LeaveSession();
         ClientWorld.PlayerLeft();
         MpPlugin.Controller?.WorldExiting(MpClock.NowMs());
     }
     private static void ApplicationExitPrefix()
     {
+        VoiceChat.Shutdown();
         NetSession.Current?.Stop("game exiting");
         WorldExitPrefix();
     }
@@ -668,6 +670,7 @@ internal static class MpMenu
         _adminScreen = null;
         _communityScreen?.Dispose();
         _communityScreen = null;
+        VoiceChat.Shutdown();
         ChatUi.Close();
         KeyHook.Want(false);
     }
