@@ -34,7 +34,15 @@ internal sealed partial class NetSession
 
 	private volatile bool _stop;
 
+	private int _stopSignaled;
+
 	private string _stopReason = "stopped";
+
+	private static readonly bool s_isWine = OperatingSystem.IsWindows()
+		&& NativeLibrary.TryLoad("ntdll.dll", out IntPtr ntdll)
+		&& NativeLibrary.TryGetExport(ntdll, "wine_get_version", out _);
+
+	internal static bool IsWine => s_isWine;
 
 	private HostAdvertiser? _advertiser;
 	private DirectoryPublisher _directory;
@@ -345,15 +353,15 @@ internal sealed partial class NetSession
 
 	public void Stop(string reason, int timeoutMs = 3000)
 	{
-		if (!_stop)
+		if (Interlocked.Exchange(ref _stopSignaled, 1) == 0)
 		{
 			_stopReason = reason;
 			_stop = true;
 			_steamReady.Set();
-			if (Thread.CurrentThread != _thread && _thread.IsAlive && !_thread.Join(timeoutMs) && timeoutMs > 0)
-			{
-				_log.Warn($"net: thread did not stop within {timeoutMs} ms");
-			}
+		}
+		if (timeoutMs > 0 && Thread.CurrentThread != _thread && _thread.IsAlive && !_thread.Join(timeoutMs))
+		{
+			_log.Warn($"net: thread did not stop within {timeoutMs} ms");
 		}
 	}
 
@@ -362,7 +370,8 @@ internal sealed partial class NetSession
 		bool timerRaised = false;
 		try
 		{
-			if (OperatingSystem.IsWindows())
+			// Under Wine/Proton, Linux schedules with high-resolution timers natively and winmm's timer period calls can block during teardown.
+			if (OperatingSystem.IsWindows() && !IsWine)
 			{
 				timerRaised = TimeBeginPeriod(1u) == 0;
 				_log.Info("net: timer resolution 1 ms " + (timerRaised ? "requested" : "refused") + " for the net loop");

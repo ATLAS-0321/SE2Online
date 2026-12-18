@@ -37,6 +37,7 @@ internal static class VoiceChat
 
 	private const int PrebufferMs = 80, IdleReleaseMs = 4000, TalkingShownMs = 400;
 
+	private static readonly object Gate = new();
 	private static readonly ConcurrentQueue<(ushort Speaker, Vec3D At, byte[] Frame)> Inbox = new();
 	private static readonly Dictionary<ushort, Speaker> Speakers = new();
 	private static readonly Dictionary<nint, Speaker> BySound = new();
@@ -45,6 +46,7 @@ internal static class VoiceChat
 	private static readonly byte[] CaptureBuffer = new byte[8192];
 	private static byte[] _pcm = new byte[48000];
 	private static bool _installed, _recording, _failed;
+	private static volatile bool _stopped;
 	private static uint _rate;
 	private static long _selfTalkingMs;
 	private static object _audio;
@@ -57,25 +59,49 @@ internal static class VoiceChat
 	public static void Tick(bool inSession, bool free)
 	{
 		// A dedicated server only relays voice (HostSession, net thread); it has no player, microphone or Steam client.
-		if (_failed || Dedicated.DedicatedRuntime.Requested) return;
-		try
+		if (_failed || _stopped || Dedicated.DedicatedRuntime.Requested) return;
+		lock (Gate)
 		{
-			if (!_installed)
+			if (_failed || _stopped) return;
+			try
 			{
-				_installed = true;
-				VoiceMessage.Received += (speaker, at, frame) => { if (Inbox.Count < 512) Inbox.Enqueue((speaker, at, frame)); };
+				if (!_installed)
+				{
+					_installed = true;
+					VoiceMessage.Received += (speaker, at, frame) => { if (!_stopped && Inbox.Count < 512) Inbox.Enqueue((speaker, at, frame)); };
+				}
+				var settings = MpMenu.Settings;
+				bool active = inSession && settings.VoiceEnabled && MpPlugin.SteamAvailable && RadiusOn;
+				// Typing in chat never transmits, even when a letter of the message is the push-to-talk key.
+				Capture(active && !ChatUi.InputOpen && (settings.VoiceOpenMic ? free : PushToTalkHeld(settings.VoiceKey)));
+				Play(active, settings);
 			}
-			var settings = MpMenu.Settings;
-			bool active = inSession && settings.VoiceEnabled && MpPlugin.SteamAvailable && RadiusOn;
-			// Typing in chat never transmits, even when a letter of the message is the push-to-talk key.
-			Capture(active && !ChatUi.InputOpen && (settings.VoiceOpenMic ? free : PushToTalkHeld(settings.VoiceKey)));
-			Play(active, settings);
+			catch (Exception ex)
+			{
+				_failed = true;
+				GameLog.Instance.Error("voice: switched off for this game after an error (the game is unaffected): " + ex);
+				try { Release(); } catch (Exception) { }
+			}
 		}
-		catch (Exception ex)
+	}
+
+	/// <summary>Stops active FMOD voice streams and Steam capture immediately when leaving a world.</summary>
+	public static void LeaveSession()
+	{
+		lock (Gate)
 		{
-			_failed = true;
-			GameLog.Instance.Error("voice: switched off for this game after an error (the game is unaffected): " + ex);
-			try { Release(); } catch (Exception) { }
+			Release();
+		}
+	}
+
+	/// <summary>Permanently detaches FMOD stream callbacks and Steam voice capture before engine/CLR shutdown.</summary>
+	public static void Shutdown()
+	{
+		lock (Gate)
+		{
+			_stopped = true;
+			Release();
+			_audio = null;
 		}
 	}
 
@@ -129,9 +155,7 @@ internal static class VoiceChat
 		long now = MpClock.NowMs();
 		if (!active)
 		{
-			while (Inbox.TryDequeue(out _)) { }
-			if (Speakers.Count > 0) Release();
-			Talking = Array.Empty<string>();
+			Release();
 			return;
 		}
 		if (_rate == 0) _rate = Math.Clamp(SteamUser.GetVoiceOptimalSampleRate(), 11025u, 48000u);
@@ -250,18 +274,34 @@ internal static class VoiceChat
 		return RESULT.OK;
 	}
 
-	private static void Remove(ushort id)
+	private static void Remove(ushort id, bool fmodAlive = true)
 	{
 		if (!Speakers.Remove(id, out var speaker)) return;
-		speaker.Channel.stop();
+		// Detach from BySound first so FMOD's native stream callback immediately outputs silence without touching speaker.
 		lock (BySound) BySound.Remove(speaker.Sound.handle);
-		speaker.Sound.release();
+		if (!fmodAlive) return;
+		try { speaker.Channel.stop(); } catch (Exception) { }
+		try { speaker.Sound.release(); } catch (Exception) { }
 	}
 
 	private static void Release()
 	{
-		foreach (ushort id in Speakers.Keys.ToList()) Remove(id);
-		if (_recording) { _recording = false; SteamUser.StopVoiceRecording(); }
+		while (Inbox.TryDequeue(out _)) { }
+		if (Speakers.Count > 0)
+		{
+			bool fmodAlive = false;
+			try { fmodAlive = _audio != null && TryCore(out _); } catch (Exception) { }
+			foreach (ushort id in Speakers.Keys.ToList()) Remove(id, fmodAlive);
+		}
+		if (_recording)
+		{
+			_recording = false;
+			if (MpPlugin.SteamAvailable)
+			{
+				try { SteamUser.StopVoiceRecording(); } catch (Exception) { }
+			}
+		}
+		Talking = Array.Empty<string>();
 	}
 
 	private static bool TryAudio()
