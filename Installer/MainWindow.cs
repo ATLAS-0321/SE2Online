@@ -44,7 +44,7 @@ public sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "Space Engineers 2 Online 1.0.0 Beta 7 Installer (needs the Space Engineers 2 Playtest)";
+        Title = "Space Engineers 2 Online 1.0.0 Beta 8 Installer (needs the Space Engineers 2 Playtest)";
         Width = 1180; Height = 880; CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://SE2OnlineInstaller/Assets/icon.png")));
@@ -120,7 +120,7 @@ public sealed class MainWindow : Window
         titleRow.Children.Add(new TextBlock { Text = "Multiplayer", Classes = { "title" }, VerticalAlignment = VerticalAlignment.Center });
         var header = new StackPanel { Spacing = 10 };
         header.Children.Add(titleRow);
-        header.Children.Add(new TextBlock { Text = "Space Engineers 2 Online 1.0.0 beta 7 / Install the multiplayer plugin into the Space Engineers 2 Playtest", Classes = { "crumb" } });
+        header.Children.Add(new TextBlock { Text = "Space Engineers 2 Online 1.0.0 beta 8 / Install the multiplayer plugin into the Space Engineers 2 Playtest", Classes = { "crumb" } });
 
         var page = new Grid { RowDefinitions = new RowDefinitions("Auto,24,*,20,Auto"), Margin = new Thickness(56, 34, 56, 26) };
         page.Children.Add(header);
