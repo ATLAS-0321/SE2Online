@@ -187,6 +187,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("trade station prices settle one by one", () => KeenNetcode.TradeScreenGuard.Install(_harmony));
 		Optional("world saves survive a reference to an unsaved entity", () => KeenNetcode.SaveGuard.Install(_harmony));
 		Optional("log noise: repeated not-serializable notes", () => KeenNetcode.LogNoise.Install(_harmony));
+		Optional("cross-platform transport type model", () => TransportTypeModel.Install(_harmony));
 		Optional("co-op on the game's own connection", () => KeenCoop.Install(_harmony, GameLog.Instance));
 		Optional("log of blocks switching on and off", () => KeenNetcode.WorkingFlipLog.Install(_harmony));
 		Optional("cockpit grid status HUD throttle", () => KeenNetcode.GridStatusHudThrottle.Install(_harmony));
