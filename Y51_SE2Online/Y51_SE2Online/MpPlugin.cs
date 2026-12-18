@@ -215,6 +215,7 @@ public sealed class MpPlugin : IPlugin, IDisposable
 		Optional("other plugins' hotkeys wait while typing", () => TypingGuard.Install(_harmony));
 		Optional("SE2 Online loading screen", () => LoadScreenOverlay.Install(_harmony));
 		Optional("client clock", () => KeenNetcode.ClientClock.Install(_harmony));
+		Optional("local Linux camera yaw", () => LocalCameraYaw.Install(_harmony));
 		Optional("own character movement", () => KeenNetcode.OwnMotion.Install(_harmony));
 		Optional("animation timing", () => KeenNetcode.AnimPlayout.Install(_harmony));
 		Optional("own character animation", () => KeenNetcode.OwnAnimation.Install(_harmony));
