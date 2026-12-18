@@ -62,6 +62,8 @@ internal static class InGameRespawn
             harmony.Patch(AccessTools.PropertyGetter(typeof(RespawnScreenViewModel), nameof(RespawnScreenViewModel.HasValidSelection)), postfix: new HarmonyMethod(typeof(InGameRespawn), nameof(ValidPostfix)));
             harmony.Patch(AccessTools.Method(typeof(RespawnScreenViewModel), nameof(RespawnScreenViewModel.ConfirmRespawn)), prefix: new HarmonyMethod(typeof(InGameRespawn), nameof(ConfirmPrefix)));
             harmony.Patch(AccessTools.PropertyGetter(typeof(RespawnScreenViewModel), nameof(RespawnScreenViewModel.HasRespawnPoints)), postfix: new HarmonyMethod(typeof(InGameRespawn), nameof(PointsPostfix)));
+            harmony.Patch(AccessTools.PropertyGetter(typeof(RespawnPoint), nameof(RespawnPoint.IsAvailable)),
+                postfix: new HarmonyMethod(typeof(InGameRespawn), nameof(PointAvailablePostfix)));
         }
         catch (Exception ex)
         {
@@ -216,6 +218,15 @@ internal static class InGameRespawn
     // 4.2's respawn screen is a list of options (RespawnOptionViewModel); every card of the host's menu becomes one, and the
     // list item it is answers which card was picked.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RespawnOptionViewModel, SpawnOption> Cards = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RespawnPoint, SpawnOption> HostPoints = new();
+
+    private static void PointAvailablePostfix(RespawnPoint __instance, ref bool __result)
+    {
+        // The game normally requires a local entity ID here. These points come from
+        // the host's menu, and the host validates the choice when it is submitted.
+        if (HostPoints.TryGetValue(__instance, out var card))
+            __result = Current(KeenRespawn.Menu, card) is { Available: true };
+    }
 
     private static void OnModel(object? sender, PropertyChangedEventArgs e)
     {
@@ -235,6 +246,7 @@ internal static class InGameRespawn
             {
                 if (!card.Available) continue;
                 var point = new RespawnPoint { Name = SpawnGroups.Label(card), GridName = card.Grid, Distance = (float)Math.Max(0, card.Distance) };
+                HostPoints.Add(point, card);
                 var item = vm.Attach(new RespawnOptionViewModel(card.Home ? RespawnRequestType.Home : RespawnRequestType.Default, point,
                     OnlineUi.Raw(SpawnGroups.Label(card)), vm._screenConfiguration.DistanceToYouLabel, vm._factory));
                 Cards.Add(item, card);
