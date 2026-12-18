@@ -51,7 +51,7 @@ internal static class ProjectionProbe
 	public static void Install(Harmony harmony)
 	{
 		if (!Requested) return;
-		foreach (string name in new[] { "OnChildAdded", "OnChildUpdated", "OnChildRemoved" })
+		foreach (string name in new[] { "OnAddChildChange", "OnUpdateChildChange", "OnRemoveChildChange" })
 			harmony.Patch(AccessTools.Method(typeof(ProjectionSourceComponent), name), prefix: new HarmonyMethod(typeof(ProjectionProbe), nameof(RefPrefix)),
 				finalizer: new HarmonyMethod(typeof(ProjectionProbe), nameof(RefFinalizer)));
 		harmony.Patch(AccessTools.Method(typeof(PreviewHostComponent), nameof(PreviewHostComponent.RemoveBlockDataFromPreview)),

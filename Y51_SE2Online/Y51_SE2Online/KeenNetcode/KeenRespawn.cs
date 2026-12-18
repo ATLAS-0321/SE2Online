@@ -41,7 +41,9 @@ internal static class KeenRespawn
 
     internal static void Install(Harmony harmony)
     {
-        harmony.Patch(AccessTools.Method(typeof(ClientRespawnSessionComponent), nameof(ClientRespawnSessionComponent.RequestRespawnScreenAsync)), prefix: new HarmonyMethod(typeof(KeenRespawn), nameof(RespawnScreenPrefix)));
+        // First spawn and respawn after death call the overload taking the already requested respawn possibilities.
+        harmony.Patch(AccessTools.Method(typeof(ClientRespawnSessionComponent), nameof(ClientRespawnSessionComponent.RequestRespawnScreenAsync), Type.EmptyTypes), prefix: new HarmonyMethod(typeof(KeenRespawn), nameof(RespawnScreenPrefix)));
+        harmony.Patch(AccessTools.Method(typeof(ClientRespawnSessionComponent), nameof(ClientRespawnSessionComponent.RequestRespawnScreenAsync), new[] { typeof(Task<Keen.Game2.Simulation.GameSystems.Respawn.RespawnPossibilityType>) }), prefix: new HarmonyMethod(typeof(KeenRespawn), nameof(RespawnScreenPrefix)));
         harmony.Patch(AccessTools.Method(typeof(ClientRespawnSessionComponent), nameof(ClientRespawnSessionComponent.OnLocalPlayerDeath)), prefix: new HarmonyMethod(typeof(KeenRespawn), nameof(DeathPrefix)));
         harmony.Patch(AccessTools.Method(typeof(ClientRespawnSessionComponent), "OnBeforeSessionUnloaded"), postfix: new HarmonyMethod(typeof(KeenRespawn), nameof(BeforeSessionUnloadedPostfix)));
         InGameRespawn.Install(harmony);

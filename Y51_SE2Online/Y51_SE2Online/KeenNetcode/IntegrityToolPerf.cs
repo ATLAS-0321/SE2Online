@@ -63,13 +63,16 @@ internal static class IntegrityToolPerf
 			if ((codes[i].opcode == OpCodes.Call || codes[i].opcode == OpCodes.Callvirt)
 				&& codes[i].operand is MethodInfo mi
 				&& string.Equals(mi.Name, "CloneEOB", StringComparison.Ordinal)
-				&& ((mi.IsStatic && mi.GetParameters().Length == 1) || (!mi.IsStatic && mi.GetParameters().Length == 0))
+				&& ((mi.IsStatic && mi.GetParameters().Length >= 1) || (!mi.IsStatic && mi.GetParameters().Length == 0))
 				&& mi.ReturnType != typeof(void)
 				&& codes[i + 1].opcode == OpCodes.Pop)
 			{
-				// Replace `call CloneEOB` with `nop`, leaving the immediately following `pop` to discard the receiver.
-				codes[i].opcode = OpCodes.Nop;
+				// Replace `call CloneEOB` with pops of all but its first argument (4.2 passes a cloning context too),
+				// leaving the immediately following `pop` to discard the receiver.
+				int extra = mi.IsStatic ? mi.GetParameters().Length - 1 : 0;
+				codes[i].opcode = extra > 0 ? OpCodes.Pop : OpCodes.Nop;
 				codes[i].operand = null;
+				for (int k = 1; k < extra; k++) codes.Insert(i + 1, new CodeInstruction(OpCodes.Pop));
 				removed++;
 			}
 		}
