@@ -7,7 +7,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>SE2OnlineInstaller</AssemblyName>
     <RootNamespace>SE2OnlineInstaller</RootNamespace>
-    <Version>1.0.0-beta8</Version>
+    <Version>1.0.0-beta9</Version>
     <Product>Space Engineers 2 Online Installer</Product>
     <Company>yellow51</Company>
     <Copyright>yellow51. MIT License.</Copyright>
