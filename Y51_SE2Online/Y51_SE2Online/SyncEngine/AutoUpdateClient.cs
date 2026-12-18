@@ -67,7 +67,7 @@ internal static class AutoUpdateClient
 
     // Only the plugin itself and its Content; docs, the Pulsar copy and the server scripts stay as the player left them.
     private static bool ClientFile(string path)
-        => path is "Y51_SE2Online.dll" or "0Harmony.dll" or "Y51_SE2Online.pdb" or "Y51_SE2Online.deps.json" or "discord_partner_sdk.dll"
+        => path is "Y51_SE2Online.dll" or "0Harmony.dll" or "Y51_SE2Online.pdb" or "Y51_SE2Online.deps.json" or "discord_partner_sdk.dll" or "y51seal.dll" or "liby51seal.so"
            || (path.StartsWith("Content/", StringComparison.Ordinal) && !path.EndsWith(".old", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Downloads, verifies and installs <paramref name="package"/>; false means the player should update by hand.</summary>
