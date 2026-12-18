@@ -173,13 +173,13 @@ internal static class MotionSmoothing
 		foreach (var character in session.GetEntitiesOfType<CharacterLifeComponent>())
 			if (!own.Contains(character) && (me == 0 || SyncEngine.TeamPermissions.OwnerOf(character) != me)) characters.Add(character.DEntity);
 		_characters = characters;
-		if (PlayOwnOff)
+		if (PlayOwnOff || OperatingSystem.IsLinux())
 		{
 			var mine = new HashSet<DEntity>();
 			foreach (var e in own)
 			{
-				mine.Add(e.DEntity);
-				if (SyncEngine.WorldSocial.GridOf(e) is { } grid) mine.Add(grid.DEntity);
+				if (PlayOwnOff || e.TryGet<CharacterLifeComponent>() != null) mine.Add(e.DEntity);
+				if (PlayOwnOff && SyncEngine.WorldSocial.GridOf(e) is { } grid) mine.Add(grid.DEntity);
 			}
 			if (OwnMotion.OwnEntity is { } ownChar) mine.Add(ownChar.DEntity);
 			_mine = mine;
@@ -399,7 +399,7 @@ internal static class MotionSmoothing
 			Clock.Arrive(state.ServerTime.Ticks);
 			if (MpClock.NowMs() < _playoutRetryMs) return false;
 			if (!ReferenceEquals(target.Scene, MpPlugin.App?.ClientSession?.Scene) || ReferenceEquals(target, OwnMotion.Driving)) return false;
-			if (PlayOwnOff && _mine.Contains(target.DEntity)) { if (Tracks.ContainsKey(target)) Drop(target); return false; }
+			if (_mine.Contains(target.DEntity)) { if (Tracks.ContainsKey(target)) Drop(target); return false; }
 			bool first = (state.Flags & MotionStateFlags.Teleported) != 0;
 			// The sample that attaches a body's playback goes to the game as before, and starts its track too (the next one
 			// would otherwise be held for a delay).
