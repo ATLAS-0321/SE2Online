@@ -17,7 +17,9 @@ namespace Y51_SE2Online.KeenNetcode;
 /// </summary>
 internal static class Streaming
 {
-	private static readonly System.Reflection.MethodInfo? SetEnforced = AccessTools.PropertySetter(typeof(SceneSubsetCoreConfiguration), nameof(SceneSubsetCoreConfiguration.EnforceSceneSubset));
+	private static readonly System.Reflection.MethodInfo SetEnforced = AccessTools.PropertySetter(typeof(SceneSubsetCoreConfiguration), nameof(SceneSubsetCoreConfiguration.EnforceSceneSubset));
+
+	private static readonly System.Reflection.MethodInfo SetSubsetEnforcement = AccessTools.PropertySetter(typeof(SceneSubsetServerSessionComponent), nameof(SceneSubsetServerSessionComponent.EnforcementEnabled));
 
 	private static readonly AccessTools.FieldRef<SceneSubsetServerSessionComponent, SceneSubsetCoreConfiguration> Config =
 		AccessTools.FieldRefAccess<SceneSubsetServerSessionComponent, SceneSubsetCoreConfiguration>("_configuration");
@@ -53,7 +55,7 @@ internal static class Streaming
 		if (session.SessionComponents.TryGet<SceneSubsetServerSessionComponent>() is not { } subset) return;
 		if (ReferenceEquals(subset, _applied) && (radius > 0 ? radius == _radius : _radius < 0)) return;
 		bool enforce = radius > 0;
-		if (Config(subset).EnforceSceneSubset != enforce)
+		if (Config(subset).EnforceSceneSubset != enforce || subset.EnforcementEnabled != enforce)
 		{
 			// Switched on or off once per world, when its host session starts: a later switch would leave the objects of the
 			// other mode without a path to new players (on: in the broadcast set; off: never in it).
@@ -64,6 +66,7 @@ internal static class Streaming
 				return;
 			}
 			SetEnforced?.Invoke(Config(subset), new object[] { enforce });
+			SetSubsetEnforcement?.Invoke(subset, new object[] { enforce });
 			if (enforce) AdoptLoadedWorld(session, subset, remoteClients, log);
 		}
 		subset.Tuning.MembershipExitMargin = enforce ? radius * (StreamingRules.OutFactor - 1) : 1000;

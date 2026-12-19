@@ -1,7 +1,9 @@
 using System;
 using System.Buffers;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Threading;
 using HarmonyLib;
 using Keen.Game2.Client.WorldObjects.CubeBlocks.MechanicalBlocks.Wheels;
 using Keen.Game2.Simulation.GameSystems.Discoveries;
@@ -206,6 +208,37 @@ internal static class KeenGuards
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DetachLinkPrefix))));
 		Guard("process drive type", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.VRage.Platform.Windows.EngineComponents.WinSystemEngineComponent"), "GetProcessDriveType"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(DriveTypeFinalizer))));
+		Guard("in-process replay data dead entity", () =>
+		{
+			InitCommandBufferAccessors();
+			Type dataCbType = typeof(Keen.VRage.Multiplayer.Transport.InProcess.DataCommandBuffer);
+			harmony.Patch(RequireMethod(dataCbType, "ReplayServer"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DataCommandReplayServerPrefix)));
+			harmony.Patch(RequireMethod(dataCbType, "ReplayClient"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DataCommandReplayClientPrefix)));
+		});
+		Guard("scene command buffer dead entity", () =>
+		{
+			InitCommandBufferAccessors();
+			Type sceneCbType = AccessTools.Inner(typeof(Keen.VRage.DCS.Scenes.Scene), "CommandBuffer")
+				?? throw new TypeLoadException("Keen.VRage.DCS.Scenes.Scene+CommandBuffer");
+			harmony.Patch(RequireMethod(sceneCbType, "Replay", new[] { typeof(Keen.VRage.DCS.Scenes.Scene) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SceneCommandBufferReplayPrefix)));
+		});
+		Guard("bundle orphan entity parents", () =>
+		{
+			Type legacyClientType = typeof(Keen.VRage.Multiplayer.Replications.InProcess.LegacyClientSessionComponent);
+			Type replDataType = typeof(Keen.VRage.Multiplayer.Replications.InProcess.ServerToClientEntityReplicationData);
+			harmony.Patch(RequireMethod(legacyClientType, "InitializeObjectsAsync", new[] { replDataType }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(ClientEntityBatchPrefix)));
+			harmony.Patch(RequireMethod(legacyClientType, "CollectPairedSubtree", new[] { typeof(Entity) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(CollectPairedSubtreePrefix)));
+			harmony.Patch(RequireMethod(typeof(Keen.VRage.Core.Game.Systems.Session), nameof(Keen.VRage.Core.Game.Systems.Session.MarkEntityForClose), new[] { typeof(Entity), typeof(bool) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(MarkEntityForClosePrefix)));
+			harmony.Patch(RequireMethod(typeof(Keen.VRage.Core.Game.Systems.GameEntitySerializer), nameof(Keen.VRage.Core.Game.Systems.GameEntitySerializer.BuildFromBundleAsync),
+				new[] { typeof(Keen.VRage.Core.Game.Systems.GameEntitySerializer.BundleInitArgs), typeof(bool) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(BuildFromBundleAsyncPrefix)));
+		});
 		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
@@ -1172,5 +1205,401 @@ internal static class KeenGuards
 			dataPointers[1] += strides[1];
 		}
 		return false;
+	}
+
+	private static AccessTools.FieldRef<Keen.VRage.DCS.Utils.CommandBufferBase, System.Collections.Generic.List<byte[]>> _cbCommittedBuffers;
+	private static AccessTools.FieldRef<Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects, System.Collections.Generic.List<ValueTuple<object>>> _cbObjects;
+	private static AccessTools.FieldRef<Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects, int> _cbObjectOffset;
+
+	private static void InitCommandBufferAccessors()
+	{
+		_cbCommittedBuffers ??= AccessTools.FieldRefAccess<Keen.VRage.DCS.Utils.CommandBufferBase, System.Collections.Generic.List<byte[]>>("_committedBuffers");
+		_cbObjects ??= AccessTools.FieldRefAccess<Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects, System.Collections.Generic.List<ValueTuple<object>>>("_objects");
+		_cbObjectOffset ??= AccessTools.FieldRefAccess<Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects, int>("_objectIndexOffset");
+	}
+
+	private static int ReadActiveBufferBytes(byte[] buffer)
+	{
+		int committed = Unsafe.ReadUnaligned<int>(ref buffer[4]);
+		if (committed != 0) return committed;
+		int running = Unsafe.ReadUnaligned<int>(ref buffer[0]);
+		if (running <= buffer.Length) return running;
+		SpinWait spin = default;
+		while ((committed = Volatile.Read(ref Unsafe.As<byte, int>(ref buffer[4]))) == 0)
+			spin.SpinOnce();
+		return committed;
+	}
+
+	private static void SetActiveBufferBytes(byte[] buffer, int activeBytes)
+	{
+		if (Unsafe.ReadUnaligned<int>(ref buffer[4]) != 0)
+			Unsafe.WriteUnaligned(ref buffer[4], activeBytes);
+		Unsafe.WriteUnaligned(ref buffer[0], activeBytes);
+	}
+
+	private static void DataCommandReplayServerPrefix(
+		Keen.VRage.Multiplayer.Transport.InProcess.DataCommandBuffer __instance,
+		Keen.VRage.Multiplayer.Transport.InProcess.ReplicationTranslationCloningContext translationContext,
+		Keen.VRage.DCS.Scenes.Scene scene)
+	{
+		if (__instance == null || scene == null) return;
+		PruneDeadDataCommands(__instance, translationContext, scene);
+	}
+
+	private static void DataCommandReplayClientPrefix(
+		Keen.VRage.Multiplayer.Transport.InProcess.DataCommandBuffer __instance,
+		Keen.VRage.DCS.Scenes.Scene scene)
+	{
+		if (__instance == null || scene == null) return;
+		PruneDeadDataCommands(__instance, null, scene);
+	}
+
+	private static void PruneDeadDataCommands(
+		Keen.VRage.Multiplayer.Transport.InProcess.DataCommandBuffer cb,
+		Keen.VRage.Multiplayer.Transport.InProcess.ReplicationTranslationCloningContext translationContext,
+		Keen.VRage.DCS.Scenes.Scene scene)
+	{
+		var buffers = _cbCommittedBuffers(cb);
+		var objects = _cbObjects(cb);
+		int indexOffset = _cbObjectOffset(cb);
+		int dropped = 0;
+
+		for (int i = 0; i < buffers.Count; i++)
+		{
+			byte[] buf = buffers[i];
+			int activeBytes = ReadActiveBufferBytes(buf);
+			if (activeBytes <= 8) continue;
+
+			int pos = 8;
+			int writePos = -1;
+			while (pos < activeBytes)
+			{
+				if (pos + 12 > activeBytes) break;
+				int objectId = Unsafe.ReadUnaligned<int>(ref buf[pos]);
+				int dataSize = Unsafe.ReadUnaligned<int>(ref buf[pos + 8]);
+				int recordLen = 12 + (dataSize >= 0 ? dataSize : 0);
+				if (recordLen < 12 || pos + recordLen > activeBytes) break;
+
+				int listIdx = objectId - indexOffset;
+				Entity rawEntity = (uint)listIdx < (uint)objects.Count ? objects[listIdx].Item1 as Entity : null;
+				bool keep;
+				if (translationContext != null)
+				{
+					bool skip = false;
+					Entity mapped = rawEntity == null
+						? null
+						: translationContext.TryRemap(rawEntity,
+							Keen.VRage.Multiplayer.Replications.FailureStrategies.ReplicationFailureStrategy.Skip,
+							ref skip) as Entity;
+					keep = skip || (mapped != null && !EntityAllocator.IsStub(mapped) && scene.IsEntityAlive(mapped.DEntity));
+				}
+				else
+				{
+					keep = rawEntity != null && !EntityAllocator.IsStub(rawEntity) && scene.IsEntityAlive(rawEntity.DEntity);
+				}
+
+				if (!keep)
+				{
+					if (writePos < 0) writePos = pos;
+					dropped++;
+				}
+				else if (writePos >= 0)
+				{
+					System.Buffer.BlockCopy(buf, pos, buf, writePos, recordLen);
+					writePos += recordLen;
+				}
+				pos += recordLen;
+			}
+
+			if (writePos >= 0 && pos == activeBytes)
+				SetActiveBufferBytes(buf, writePos);
+		}
+
+		if (dropped > 0)
+			GameLog.Instance.WarnOnce("inprocess-replay-data-dead",
+				$"keen guards: skipped {dropped} in-process data command(s) targeting entities no longer in the scene");
+	}
+
+	private static void SceneCommandBufferReplayPrefix(Keen.VRage.DCS.Utils.CommandBufferBase __instance, Keen.VRage.DCS.Scenes.Scene scene)
+	{
+		if (__instance == null || scene == null) return;
+		var buffers = _cbCommittedBuffers(__instance);
+		int dSize = Unsafe.SizeOf<DEntity>();
+		int dropped = 0;
+
+		for (int i = 0; i < buffers.Count; i++)
+		{
+			byte[] buf = buffers[i];
+			int activeBytes = ReadActiveBufferBytes(buf);
+			if (activeBytes <= 8) continue;
+
+			int pos = 8;
+			int writePos = -1;
+			bool malformed = false;
+			while (pos < activeBytes)
+			{
+				if (pos + 1 + dSize > activeBytes) { malformed = true; break; }
+				byte cmd = buf[pos];
+				DEntity target = Unsafe.ReadUnaligned<DEntity>(ref buf[pos + 1]);
+				int recordLen;
+				switch (cmd)
+				{
+				case 0:
+					if (pos + 1 + dSize + 12 > activeBytes) { malformed = true; recordLen = 0; break; }
+					int payloadLen = Unsafe.ReadUnaligned<int>(ref buf[pos + 1 + dSize + 8]);
+					if (payloadLen < 0 || pos + 1 + dSize + 12 + payloadLen > activeBytes) { malformed = true; recordLen = 0; break; }
+					recordLen = 1 + dSize + 12 + payloadLen;
+					break;
+				case 1:
+					recordLen = 1 + dSize + 8;
+					if (pos + recordLen > activeBytes) malformed = true;
+					break;
+				case 2:
+					recordLen = 1 + dSize + 4;
+					if (pos + recordLen > activeBytes) malformed = true;
+					break;
+				case 3:
+					recordLen = 1 + dSize;
+					break;
+				default:
+					malformed = true;
+					recordLen = 0;
+					break;
+				}
+				if (malformed) break;
+
+				bool keep = !target.IsEmpty && scene.IsEntityAlive(target);
+				if (!keep)
+				{
+					if (writePos < 0) writePos = pos;
+					dropped++;
+				}
+				else if (writePos >= 0)
+				{
+					System.Buffer.BlockCopy(buf, pos, buf, writePos, recordLen);
+					writePos += recordLen;
+				}
+				pos += recordLen;
+			}
+
+			if (!malformed && writePos >= 0 && pos == activeBytes)
+				SetActiveBufferBytes(buf, writePos);
+		}
+
+		if (dropped > 0)
+			GameLog.Instance.WarnOnce("scene-cb-dead-entity",
+				$"keen guards: skipped {dropped} deferred scene command(s) for entities destroyed before replay");
+	}
+
+	private static bool IsUsableBundleParent(Entity parent)
+		=> parent != null
+			&& !EntityAllocator.IsStub(parent)
+			&& parent.Data.Scene is { } scene
+			&& scene.IsEntityAlive(parent.DEntity)
+			&& parent.TryGet<Keen.VRage.Core.Game.Components.HierarchyComponent>() != null;
+
+	private static void CollectBundleBuilderSubtree(
+		Keen.VRage.DCS.ObjectBuilders.EntityObjectBuilder builder,
+		System.Collections.Generic.List<Keen.VRage.DCS.ObjectBuilders.EntityObjectBuilder> output)
+	{
+		output.Add(builder);
+		var obs = builder.ObjectBuilders;
+		if (obs == null) return;
+		foreach (object componentOb in obs)
+		{
+			if (componentOb is Keen.VRage.Core.Game.Components.HierarchyComponentObjectBuilder hierarchyOb && hierarchyOb.Children != null)
+			{
+				for (int i = 0; i < hierarchyOb.Children.Count; i++)
+					CollectBundleBuilderSubtree(hierarchyOb.Children[i], output);
+				break;
+			}
+		}
+	}
+
+	private static void UnpairPrunedClientStub(
+		Keen.VRage.Multiplayer.Replications.InProcess.LegacyClientSessionComponent clientComp,
+		Keen.VRage.Multiplayer.Transport.OutOfProcess.Client.OutOfProcessClientPeerTransportSessionComponent oopClient,
+		Entity stub)
+	{
+		if (stub == null) return;
+		oopClient?.RemoveMapping(stub);
+		if (clientComp?._context?.ReplayContext is { } replay && replay.HasPairingLocal(stub))
+			clientComp._pairingsToRemove.Add(stub);
+	}
+
+	// If the server replicates a child entity whose parent is missing on this client (null after EntityIdFinalizer), still an
+	// unbuilt stub, or already destroyed, GameEntitySerializer.SpawnEntity either spawns the child as a scene root (throwing
+	// NullReferenceException in CubeBlockComponent.RegisterBlockIntoGridIfNeeded) or crashes on parent.Get<HierarchyComponent>().
+	// Prune orphan child entries before EntityRefs are captured and before BuildFromBundleAsync spawns the bundle.
+	private static void ClientEntityBatchPrefix(
+		Keen.VRage.Multiplayer.Replications.InProcess.LegacyClientSessionComponent __instance,
+		Keen.VRage.Multiplayer.Replications.InProcess.ServerToClientEntityReplicationData initialPayload)
+	{
+		if (initialPayload?.EntityParents is not { Count: > 0 } parents) return;
+		System.Collections.Generic.List<Entity> orphans = null;
+		foreach (var kv in parents)
+		{
+			if (!IsUsableBundleParent(kv.Value))
+				(orphans ??= new System.Collections.Generic.List<Entity>()).Add(kv.Key);
+		}
+		if (orphans == null) return;
+
+		var oopClient = __instance?.Entity != null && !EntityAllocator.IsStub(__instance.Entity)
+			? __instance.Entity.TryGet<Keen.VRage.Multiplayer.Transport.OutOfProcess.Client.OutOfProcessClientPeerTransportSessionComponent>()
+			: null;
+		var bundle = initialPayload.EntityBundle;
+		System.Collections.Generic.List<Keen.VRage.DCS.ObjectBuilders.EntityObjectBuilder> subtree = null;
+		int pruned = 0;
+
+		foreach (Entity orphan in orphans)
+		{
+			parents.Remove(orphan);
+			var rootOb = bundle?.TryGetOB(orphan);
+			if (rootOb != null)
+			{
+				(subtree ??= new System.Collections.Generic.List<Keen.VRage.DCS.ObjectBuilders.EntityObjectBuilder>()).Clear();
+				CollectBundleBuilderSubtree(rootOb, subtree);
+				for (int i = subtree.Count - 1; i >= 0; i--)
+				{
+					int idx = bundle.IndexOf(subtree[i]);
+					if (idx < 0) continue;
+					Entity paired = bundle.Entities[idx];
+					bundle.RemoveAt(idx);
+					pruned++;
+					if (paired != null)
+					{
+						initialPayload.EntitiesInBatch?.Remove(paired);
+						initialPayload.EntityData?.Remove(paired);
+						initialPayload.EntityRefs?.Remove(paired);
+						parents.Remove(paired);
+						UnpairPrunedClientStub(__instance, oopClient, paired);
+					}
+				}
+			}
+			else
+			{
+				pruned++;
+			}
+
+			initialPayload.EntitiesInBatch?.Remove(orphan);
+			initialPayload.EntityData?.Remove(orphan);
+			initialPayload.EntityRefs?.Remove(orphan);
+			UnpairPrunedClientStub(__instance, oopClient, orphan);
+		}
+
+		if (bundle != null && bundle.Roots == 0 && bundle.Entities.Count > 0)
+		{
+			for (int i = 0; i < bundle.Entities.Count; i++)
+			{
+				Entity extra = bundle.Entities[i];
+				if (extra == null) continue;
+				initialPayload.EntitiesInBatch?.Remove(extra);
+				initialPayload.EntityData?.Remove(extra);
+				initialPayload.EntityRefs?.Remove(extra);
+				parents.Remove(extra);
+				UnpairPrunedClientStub(__instance, oopClient, extra);
+			}
+			bundle.Clear();
+		}
+
+		if (pruned > 0)
+			GameLog.Instance.WarnOnce("client-batch-orphan-parent",
+				$"keen guards: skipped {pruned} replicated child entity/entities whose parent is missing or no longer in the scene");
+	}
+
+	private static bool CollectPairedSubtreePrefix(
+		Keen.VRage.Multiplayer.Replications.InProcess.LegacyClientSessionComponent __instance,
+		Entity entity)
+	{
+		if (entity != null && !EntityAllocator.IsStub(entity)) return true;
+		if (entity != null && __instance?._context != null)
+		{
+			if (__instance._context.ReplayContext != null && __instance._context.ReplayContext.HasPairingLocal(entity))
+				__instance._pairingsToRemove.Add(entity);
+			if (__instance._context is Keen.VRage.Multiplayer.Replications.InProcess.ClientSceneContext clientCtx)
+				clientCtx.RemovePendingStagedEntity(entity);
+		}
+		return false;
+	}
+
+	private static bool MarkEntityForClosePrefix(Entity entity)
+		=> entity != null
+			&& !EntityAllocator.IsStub(entity)
+			&& entity.Data.Scene is { } scene
+			&& scene.IsEntityAlive(entity.DEntity);
+
+	private static bool BuildFromBundleAsyncPrefix(
+		ref Keen.VRage.Core.Game.Systems.GameEntitySerializer.BundleInitArgs args,
+		ref Keen.VRage.Library.Threading.Task<Entity[]> __result)
+	{
+		var bundle = args.Bundle;
+		if (args.EntityParents is { Count: > 0 } parents)
+		{
+			System.Collections.Generic.List<Entity> orphans = null;
+			foreach (var kv in parents)
+			{
+				if (!IsUsableBundleParent(kv.Value))
+					(orphans ??= new System.Collections.Generic.List<Entity>()).Add(kv.Key);
+			}
+			if (orphans != null)
+			{
+				System.Collections.Generic.List<Keen.VRage.DCS.ObjectBuilders.EntityObjectBuilder> subtree = null;
+				int pruned = 0;
+				foreach (Entity orphan in orphans)
+				{
+					parents.Remove(orphan);
+					var rootOb = bundle?.TryGetOB(orphan);
+					if (rootOb != null)
+					{
+						(subtree ??= new System.Collections.Generic.List<Keen.VRage.DCS.ObjectBuilders.EntityObjectBuilder>()).Clear();
+						CollectBundleBuilderSubtree(rootOb, subtree);
+						for (int i = subtree.Count - 1; i >= 0; i--)
+						{
+							int idx = bundle.IndexOf(subtree[i]);
+							if (idx < 0) continue;
+							Entity paired = bundle.Entities[idx];
+							bundle.RemoveAt(idx);
+							pruned++;
+							if (paired != null)
+							{
+								args.EntityBuilders?.Remove(paired);
+								parents.Remove(paired);
+							}
+						}
+					}
+					else
+					{
+						pruned++;
+					}
+					args.EntityBuilders?.Remove(orphan);
+				}
+
+				if (bundle != null && bundle.Roots == 0 && bundle.Entities.Count > 0)
+				{
+					for (int i = 0; i < bundle.Entities.Count; i++)
+					{
+						Entity extra = bundle.Entities[i];
+						if (extra != null)
+						{
+							args.EntityBuilders?.Remove(extra);
+							parents.Remove(extra);
+						}
+					}
+					bundle.Clear();
+				}
+
+				if (pruned > 0)
+					GameLog.Instance.WarnOnce("bundle-orphan-parent",
+						$"keen guards: skipped {pruned} bundle child entity/entities whose parent is missing or no longer in the scene");
+			}
+		}
+
+		if (bundle != null && (bundle.Roots == 0 || bundle.Entities.Count == 0))
+		{
+			if (bundle.Entities.Count > 0) bundle.Clear();
+			__result = Keen.VRage.Library.Threading.Task.FromResult(Array.Empty<Entity>());
+			return false;
+		}
+		return true;
 	}
 }

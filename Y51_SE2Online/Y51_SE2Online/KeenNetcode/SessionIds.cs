@@ -21,8 +21,21 @@ internal sealed class SessionIds(Session session, bool server)
 
 	public Session Session => session;
 
-	/// <summary>The entity's id, or 0 when it has not been replicated to anyone (no player can refer to it then).</summary>
-	public uint GetOrAssign(Entity entity) => TryGet(entity, out uint id) ? id : 0;
+	/// <summary>
+	/// The entity's network id, registering one on the server when the entity lives in the scene so admin actions,
+	/// distant subset-culled grids and newly spawned bodies have a stable id before any player replicates them.
+	/// </summary>
+	public uint GetOrAssign(Entity entity)
+	{
+		if (TryGet(entity, out uint id))
+			return id;
+		if (!server || SyncEngine.EngineCodec.IsDead(entity) || SyncEngine.EngineCodec.IsClosing(session, entity))
+			return 0;
+		if (session.SessionComponents.TryGet<OutOfProcessServerPeerTransportSessionComponent>() is not { NetworkIdMapper: not null } serverTransport)
+			return 0;
+		NetworkId nid = serverTransport.GetOrRegisterNetworkId(entity);
+		return nid.Value > 0 && nid.Value <= uint.MaxValue ? (uint)nid.Value : 0;
+	}
 
 	public bool TryGet(Entity entity, out uint id)
 	{
