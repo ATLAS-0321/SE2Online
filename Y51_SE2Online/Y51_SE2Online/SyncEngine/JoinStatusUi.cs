@@ -150,7 +150,7 @@ internal sealed class JoinStatusUi
 
 	/// <summary>Whether the loading screen stays up: while the world arrives and the game builds it, then (Playing) until the
 	/// world around the player is ready (<see cref="WorldReadiness"/>), once per join.</summary>
-	private static bool Holding(JoinStage stage) => MpPlugin.Controller?.Current?.Join == true
+	private static bool Holding(JoinStage stage) => MpPlugin.Controller is { State: OnlineSessionState.Joining, Current.Join: true }
 		&& (stage is >= JoinStage.Receiving and < JoinStage.Playing || stage == JoinStage.Playing && !WaitOff && ClientWorld.Current != null && ClientWorld.Joins != _doneFor);
 
 	private static void ReleaseHold(SharedUIComponent shared, JoinProgress progress, long now)
@@ -264,7 +264,9 @@ internal sealed class JoinStatusUi
 			}
 			bool loading = UpdateLoading(shared, native);
 			// Cancelling leaves the join; never reopen a dialog for a session that is going away.
-			bool joining = MpPlugin.Controller?.Current?.Join == true;
+			bool cancelledPrompt = ClientSession.SealPrompt is { Task: { IsCompletedSuccessfully: true, Result: false } }
+				|| WorkshopMods.Pending is { Answer.Task: { IsCompletedSuccessfully: true, Result: false } };
+			bool joining = !cancelledPrompt && MpPlugin.Controller is { State: OnlineSessionState.Joining, Current.Join: true };
 			if (joining && WorkshopMods.Pending is { Answer.Task.IsCompleted: false } ask)
 			{
 				JoinMenuScreen.Close();
@@ -486,6 +488,12 @@ internal sealed class JoinStatusUi
 			if (_dialog == dialog) _dialog = null;
 		};
 		DialogsShown++;
+	}
+
+	internal void Close()
+	{
+		_prompt = null;
+		CloseDialog();
 	}
 
 	private void CloseDialog()

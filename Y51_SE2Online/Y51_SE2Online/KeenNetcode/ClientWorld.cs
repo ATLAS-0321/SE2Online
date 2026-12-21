@@ -86,6 +86,7 @@ internal sealed class ClientWorld
 			s_orphanJoinEnded = false;
 			Progress.SetRejoin(o.Rejoin && !o.KeenAttached, o.Rejoin && !o.KeenAttached);
 			Joins++;
+			s_ui?.Close();
 			s_ui = new JoinStatusUi(log);
 			Current = new ClientWorld(log, o);
 		}
@@ -129,6 +130,7 @@ internal sealed class ClientWorld
 		WaterGridsMessage.Enabled = false;
 		WaterMirror.Reset();
 		JoinMenuScreen.Close();
+		s_ui?.Close();
 		Progress.Set(JoinStage.Idle, MpClock.NowMs());
 	}
 
