@@ -3,14 +3,17 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Keen.VRage.Core.Game.Components;
 using Keen.VRage.DCS.Builders;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.ObjectBuilders;
 using Keen.VRage.Library.Threading;
 using Keen.VRage.Library.UI;
 using Keen.VRage.Library.Utils;
 using Keen.VRage.Multiplayer;
 using Keen.VRage.Multiplayer.NetworkStories;
 using Keen.VRage.Multiplayer.Replications;
+using Keen.VRage.Multiplayer.Replications.InProcess;
 using Keen.VRage.Multiplayer.Transport;
 using Y51_SE2Online.Core;
 using Y51_SE2Online.Sync;
@@ -138,7 +141,7 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 		Creations++;
 		System.Threading.Interlocked.Increment(ref _building);
 		KTask operation;
-		try { operation = _client.GetHandler<TObject, TPayload>().InitializeObjectsAsync(objects, payload!); }
+		try { operation = StartInitializeObjects(batch, objects, payload!, fresh); }
 		catch (Exception ex) when (ex is not OperationCanceledException && ex.CanHandle())
 		{
 			operation = KTask.FromException(ex);
@@ -178,15 +181,138 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 		}
 	}
 
-	private void CleanupFreshObjects(List<(object Instance, NetworkId Id)>? fresh, bool stubsOnly)
+	private void CleanupFreshObjects(List<(object Instance, NetworkId Id)> fresh, bool stubsOnly)
 	{
 		if (fresh == null) return;
 		foreach (var (instance, id) in fresh)
 		{
-			if (stubsOnly && (instance is not Entity entity || !EntityAllocator.IsStub(entity))) continue;
+			// EntityAllocator.DestroyEntity leaves CompositionData non-null on entities destroyed by
+			// GameEntitySerializer.UnrollFailedSpawnIfNeeded(), so EntityAllocator.IsStub returns false on them even though
+			// their DEntity was already removed from the Scene. EngineCodec.IsDead covers both unbuilt stubs and unrolled dead entities.
+			if (stubsOnly && (instance is not Entity entity || !SyncEngine.EngineCodec.IsDead(entity))) continue;
 			if (Host.Ids.TryGetObject(id) is { } current && ReferenceEquals(current, instance))
 				Host.Ids.Remove(id);
 			Host.UnmapFromReplay(instance);
+		}
+	}
+
+	private KTask StartInitializeObjects<TObject, TPayload>(ulong batch, TObject[] objects, TPayload payload,
+		List<(object Instance, NetworkId Id)> fresh) where TObject : class
+	{
+		if (payload is ServerToClientEntityReplicationData entityData)
+		{
+			int pruned = PruneOrphanEntityChildren(entityData, fresh);
+			if (pruned > 0)
+			{
+				KeenNetcode.UnitFailureLog.Note("orphan child skipped", "Entity batch",
+					$"{pruned} child entity/entities in batch #{batch} had a missing, unbuilt, or destroyed parent");
+				GameLog.Instance.WarnOnce("engine-client-orphan-parent",
+					$"engine {Name}: skipped {pruned} child entity/entities in batch #{batch} whose parent is missing or no longer in the scene");
+			}
+		}
+		return _client.GetHandler<TObject, TPayload>().InitializeObjectsAsync(objects, payload);
+	}
+
+	private bool IsUsableEntityParent(Entity parent)
+		=> parent != null
+			&& !EntityAllocator.IsStub(parent)
+			&& !SyncEngine.EngineCodec.IsDead(parent)
+			&& !Host.Ids.IsLeaving(parent)
+			&& parent.TryGet<HierarchyComponent>() != null;
+
+	internal int PruneOrphanEntityChildren(ServerToClientEntityReplicationData data, List<(object Instance, NetworkId Id)> fresh)
+	{
+		if (data?.EntityParents is not { Count: > 0 } parents) return 0;
+		List<Entity> orphans = null;
+		foreach (var kv in parents)
+		{
+			if (!IsUsableEntityParent(kv.Value))
+				(orphans ??= new List<Entity>()).Add(kv.Key);
+		}
+		if (orphans == null) return 0;
+
+		var bundle = data.EntityBundle;
+		List<EntityObjectBuilder> subtree = null;
+		int pruned = 0;
+
+		foreach (Entity orphan in orphans)
+		{
+			parents.Remove(orphan);
+			EntityObjectBuilder rootOb = bundle?.TryGetOB(orphan);
+			if (rootOb != null)
+			{
+				(subtree ??= new List<EntityObjectBuilder>()).Clear();
+				CollectBuilderSubtree(rootOb, subtree);
+				for (int i = subtree.Count - 1; i >= 0; i--)
+				{
+					int idx = bundle.IndexOf(subtree[i]);
+					if (idx < 0) continue;
+					Entity paired = bundle.Entities[idx];
+					bundle.RemoveAt(idx);
+					pruned++;
+					if (paired != null)
+					{
+						data.EntitiesInBatch?.Remove(paired);
+						data.EntityData?.Remove(paired);
+						parents.Remove(paired);
+						UnpairFreshInstance(fresh, paired);
+					}
+				}
+			}
+			else
+			{
+				pruned++;
+			}
+
+			data.EntitiesInBatch?.Remove(orphan);
+			data.EntityData?.Remove(orphan);
+			UnpairFreshInstance(fresh, orphan);
+		}
+
+		if (bundle != null && bundle.Roots == 0 && bundle.Entities.Count > 0)
+		{
+			for (int i = 0; i < bundle.Entities.Count; i++)
+			{
+				Entity extra = bundle.Entities[i];
+				if (extra == null) continue;
+				data.EntitiesInBatch?.Remove(extra);
+				data.EntityData?.Remove(extra);
+				parents.Remove(extra);
+				UnpairFreshInstance(fresh, extra);
+			}
+			bundle.Clear();
+		}
+
+		return pruned;
+	}
+
+	private static void CollectBuilderSubtree(EntityObjectBuilder builder, List<EntityObjectBuilder> output)
+	{
+		output.Add(builder);
+		var obs = builder.ObjectBuilders;
+		if (obs == null) return;
+		foreach (object componentOb in obs)
+		{
+			if (componentOb is HierarchyComponentObjectBuilder hierarchyOb && hierarchyOb.Children != null)
+			{
+				for (int i = 0; i < hierarchyOb.Children.Count; i++)
+					CollectBuilderSubtree(hierarchyOb.Children[i], output);
+				break;
+			}
+		}
+	}
+
+	private void UnpairFreshInstance(List<(object Instance, NetworkId Id)> fresh, Entity instance)
+	{
+		if (fresh == null || instance == null) return;
+		for (int i = fresh.Count - 1; i >= 0; i--)
+		{
+			if (!ReferenceEquals(fresh[i].Instance, instance)) continue;
+			NetworkId id = fresh[i].Id;
+			if (Host.Ids.TryGetObject(id) is { } current && ReferenceEquals(current, instance))
+				Host.Ids.Remove(id);
+			Host.UnmapFromReplay(instance);
+			fresh.RemoveAt(i);
 		}
 	}
 
@@ -287,7 +413,7 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 			}
 			Creations++;
 			KTask operation;
-			try { operation = _client.GetHandler<TObject, TPayload>().InitializeObjectsAsync(objects, payload); }
+			try { operation = StartInitializeObjects(batch, objects, payload, fresh); }
 			catch (Exception ex) when (ex is not OperationCanceledException && ex.CanHandle())
 			{
 				operation = KTask.FromException(ex);
@@ -342,14 +468,16 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 		await KTask.SetLifetime(_client);
 		// Confirmed even when building it failed: the server holds staged spawns (world areas, a fast travel destination)
 		// until every player confirms, and an unconfirmed batch held them for everyone.
+		bool faulted = false;
 		try { await operation; }
 		catch (Exception ex) when (Keen.VRage.Library.Utils.ExceptionUnrollHelper.CanHandle(ex))
 		{
+			faulted = true;
 			CleanupFreshObjects(fresh, stubsOnly: true);
 			KeenNetcode.UnitFailureLog.NoteError("object batch build failed", batchKind + " batch", ex);
 			GameLog.Instance.Warn($"engine {Name}: building object batch #{batch} failed ({ex.GetType().Name}: {ex.Message}); confirmed anyway so the server does not wait for it; those objects are missing in this game until it rejoins");
 		}
-		if (entities != null)
+		if (!faulted && entities != null)
 		{
 			EntityBatchesBuilt++;
 			lock (_staged)
@@ -357,7 +485,7 @@ internal sealed class Y51ClientTransport : Y51PeerTransport, IClientPeerTranspor
 					if (e != null && !SyncEngine.EngineCodec.IsDead(e) && e.Data.Has<Keen.VRage.DCS.CoreData.StagingTag>()) _staged.Add(e);
 		}
 		// The batch's entities are in the scene now: their motion that came while they were built applies in this frame.
-		ApplyParked();
+		if (!faulted) ApplyParked();
 		Acknowledge(batch);
 	}
 
