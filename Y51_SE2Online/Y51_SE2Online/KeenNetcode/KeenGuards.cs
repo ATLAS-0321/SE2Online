@@ -2,7 +2,9 @@ using System;
 using System.Buffers;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Threading;
 using HarmonyLib;
 using Keen.Game2.Client.WorldObjects.CubeBlocks.MechanicalBlocks.Wheels;
 using Keen.Game2.Simulation.GameSystems.Discoveries;
@@ -259,6 +261,23 @@ internal static class KeenGuards
 				nameof(Keen.Game2.Game.SessionComponents.WorldSessionComponent.WaitForSavingToFinish), Type.EmptyTypes),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(WaitForSavingPrefix)),
 			postfix: new HarmonyMethod(typeof(KeenGuards), nameof(WaitForSavingPostfix))));
+		Guard("in-process replay data dead entity", () =>
+		{
+			InitCommandBufferAccessors();
+			Type dataCbType = typeof(Keen.VRage.Multiplayer.Transport.InProcess.DataCommandBuffer);
+			harmony.Patch(RequireMethod(dataCbType, "ReplayServer"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DataCommandReplayServerPrefix)));
+			harmony.Patch(RequireMethod(dataCbType, "ReplayClient"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DataCommandReplayClientPrefix)));
+		});
+		Guard("scene command buffer dead entity", () =>
+		{
+			InitCommandBufferAccessors();
+			Type sceneCbType = AccessTools.Inner(typeof(Keen.VRage.DCS.Scenes.Scene), "CommandBuffer")
+				?? throw new TypeLoadException("Keen.VRage.DCS.Scenes.Scene+CommandBuffer");
+			harmony.Patch(RequireMethod(sceneCbType, "Replay", new[] { typeof(Keen.VRage.DCS.Scenes.Scene) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SceneCommandBufferReplayPrefix)));
+		});
 		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
@@ -1479,5 +1498,198 @@ internal static class KeenGuards
 			await callerQueue.MoveTo();
 		}
 		captured?.Throw();
+	}
+
+	private static AccessTools.FieldRef<Keen.VRage.DCS.Utils.CommandBufferBase, System.Collections.Generic.List<byte[]>> _cbCommittedBuffers;
+	private static AccessTools.FieldRef<Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects, System.Collections.Generic.List<ValueTuple<object>>> _cbObjects;
+	private static AccessTools.FieldRef<Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects, int> _cbObjectOffset;
+
+	private static void InitCommandBufferAccessors()
+	{
+		_cbCommittedBuffers ??= AccessTools.FieldRefAccess<Keen.VRage.DCS.Utils.CommandBufferBase, System.Collections.Generic.List<byte[]>>("_committedBuffers");
+		_cbObjects ??= AccessTools.FieldRefAccess<Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects, System.Collections.Generic.List<ValueTuple<object>>>("_objects");
+		_cbObjectOffset ??= AccessTools.FieldRefAccess<Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects, int>("_objectIndexOffset");
+	}
+
+	private static int ReadActiveBufferBytes(byte[] buffer)
+	{
+		int committed = Unsafe.ReadUnaligned<int>(ref buffer[4]);
+		if (committed != 0) return committed;
+		int running = Unsafe.ReadUnaligned<int>(ref buffer[0]);
+		if (running <= buffer.Length) return running;
+		SpinWait spin = default;
+		while ((committed = Volatile.Read(ref Unsafe.As<byte, int>(ref buffer[4]))) == 0)
+			spin.SpinOnce();
+		return committed;
+	}
+
+	private static void SetActiveBufferBytes(byte[] buffer, int activeBytes)
+	{
+		if (Unsafe.ReadUnaligned<int>(ref buffer[4]) != 0)
+			Unsafe.WriteUnaligned(ref buffer[4], activeBytes);
+		Unsafe.WriteUnaligned(ref buffer[0], activeBytes);
+	}
+
+	// InProcessServerPeerTransportSessionComponent.ReplayData and InProcessClientPeerTransportSessionComponent.ReplayData
+	// replay DataCommandBuffer entries directly via DataMarshal.GetDataPointer without checking Scene.IsEntityAlive. When a
+	// paired entity's DEntity was already destroyed in the target scene, Scene.GetDataPointer throws NullReferenceException.
+	// Compact only the dead-entity records out of _committedBuffers so every live entity's command in the batch still runs.
+	private static void DataCommandReplayServerPrefix(
+		Keen.VRage.Multiplayer.Transport.InProcess.DataCommandBuffer __instance,
+		Keen.VRage.Multiplayer.Transport.InProcess.ReplicationTranslationCloningContext translationContext,
+		Keen.VRage.DCS.Scenes.Scene scene)
+	{
+		if (__instance == null || translationContext == null || scene == null) return;
+		ScrubDataCommandBuffer(__instance, translationContext, scene);
+	}
+
+	private static void DataCommandReplayClientPrefix(
+		Keen.VRage.Multiplayer.Transport.InProcess.DataCommandBuffer __instance,
+		Keen.VRage.DCS.Scenes.Scene scene)
+	{
+		if (__instance == null || scene == null) return;
+		ScrubDataCommandBuffer(__instance, null, scene);
+	}
+
+	private static void ScrubDataCommandBuffer(
+		Keen.VRage.DCS.Utils.CommandBufferBase.WithObjects cb,
+		Keen.VRage.Multiplayer.Transport.InProcess.ReplicationTranslationCloningContext translationContext,
+		Keen.VRage.DCS.Scenes.Scene scene)
+	{
+		var buffers = _cbCommittedBuffers(cb);
+		var objects = _cbObjects(cb);
+		int indexOffset = _cbObjectOffset(cb);
+		int dropped = 0;
+
+		for (int i = 0; i < buffers.Count; i++)
+		{
+			byte[] buf = buffers[i];
+			int activeBytes = ReadActiveBufferBytes(buf);
+			if (activeBytes <= 8) continue;
+
+			int pos = 8;
+			int writePos = -1;
+			while (pos < activeBytes)
+			{
+				if (pos + 12 > activeBytes) break;
+				int objectId = Unsafe.ReadUnaligned<int>(ref buf[pos]);
+				int dataSize = Unsafe.ReadUnaligned<int>(ref buf[pos + 8]);
+				int recordLen = 12 + (dataSize >= 0 ? dataSize : 0);
+				if (recordLen < 12 || pos + recordLen > activeBytes) break;
+
+				int listIdx = objectId - indexOffset;
+				Entity rawEntity = (uint)listIdx < (uint)objects.Count ? objects[listIdx].Item1 as Entity : null;
+				bool keep;
+				if (translationContext != null)
+				{
+					bool skip = false;
+					Entity mapped = rawEntity == null
+						? null
+						: translationContext.TryRemap(rawEntity,
+							Keen.VRage.Multiplayer.Replications.FailureStrategies.ReplicationFailureStrategy.Skip,
+							ref skip) as Entity;
+					keep = skip || (mapped != null && !EntityAllocator.IsStub(mapped) && scene.IsEntityAlive(mapped.DEntity));
+				}
+				else
+				{
+					keep = rawEntity != null && !EntityAllocator.IsStub(rawEntity) && scene.IsEntityAlive(rawEntity.DEntity);
+				}
+
+				if (!keep)
+				{
+					if (writePos < 0) writePos = pos;
+					dropped++;
+				}
+				else if (writePos >= 0)
+				{
+					System.Buffer.BlockCopy(buf, pos, buf, writePos, recordLen);
+					writePos += recordLen;
+				}
+				pos += recordLen;
+			}
+
+			if (writePos >= 0 && pos == activeBytes)
+				SetActiveBufferBytes(buf, writePos);
+		}
+
+		if (dropped > 0)
+			GameLog.Instance.WarnOnce("inprocess-replay-data-dead",
+				$"keen guards: skipped {dropped} in-process data command(s) targeting entities no longer in the scene");
+	}
+
+	// When GameEntitySerializer.BuildFromBundleAsync unrolls a failed parallel spawn via UnrollFailedSpawnIfNeeded,
+	// entities that recorded deferred C_ADD_DATA / C_RECORD_WRITE / C_REMOVE_DATA / C_REMOVE_ENTITY commands into a worker
+	// Scene.CommandBuffer are destroyed immediately, leaving their DEntity slots with a null ArchetypeRef. On the next
+	// Scene.Tick, Scene.CommandBuffer.Replay calls Scene.TryGetDataPointer without checking IsEntityAlive and crashes in
+	// Scene.Archetype.TypeIndex. Fast-scan and drop only dead-DEntity commands in-place so live commands still replay.
+	private static void SceneCommandBufferReplayPrefix(Keen.VRage.DCS.Utils.CommandBufferBase __instance, Keen.VRage.DCS.Scenes.Scene scene)
+	{
+		if (__instance == null || scene == null) return;
+		var buffers = _cbCommittedBuffers(__instance);
+		int dSize = Unsafe.SizeOf<DEntity>();
+		int dropped = 0;
+
+		for (int i = 0; i < buffers.Count; i++)
+		{
+			byte[] buf = buffers[i];
+			int activeBytes = ReadActiveBufferBytes(buf);
+			if (activeBytes <= 8) continue;
+
+			int pos = 8;
+			int writePos = -1;
+			bool malformed = false;
+			while (pos < activeBytes)
+			{
+				if (pos + 1 + dSize > activeBytes) { malformed = true; break; }
+				byte cmd = buf[pos];
+				DEntity target = Unsafe.ReadUnaligned<DEntity>(ref buf[pos + 1]);
+				int recordLen;
+				switch (cmd)
+				{
+				case 0:
+					if (pos + 1 + dSize + 12 > activeBytes) { malformed = true; recordLen = 0; break; }
+					int payloadLen = Unsafe.ReadUnaligned<int>(ref buf[pos + 1 + dSize + 8]);
+					if (payloadLen < 0 || pos + 1 + dSize + 12 + payloadLen > activeBytes) { malformed = true; recordLen = 0; break; }
+					recordLen = 1 + dSize + 12 + payloadLen;
+					break;
+				case 1:
+					recordLen = 1 + dSize + 8;
+					if (pos + recordLen > activeBytes) malformed = true;
+					break;
+				case 2:
+					recordLen = 1 + dSize + 4;
+					if (pos + recordLen > activeBytes) malformed = true;
+					break;
+				case 3:
+					recordLen = 1 + dSize;
+					break;
+				default:
+					malformed = true;
+					recordLen = 0;
+					break;
+				}
+				if (malformed) break;
+
+				bool keep = !target.IsEmpty && scene.IsEntityAlive(target);
+				if (!keep)
+				{
+					if (writePos < 0) writePos = pos;
+					dropped++;
+				}
+				else if (writePos >= 0)
+				{
+					System.Buffer.BlockCopy(buf, pos, buf, writePos, recordLen);
+					writePos += recordLen;
+				}
+				pos += recordLen;
+			}
+
+			if (!malformed && writePos >= 0 && pos == activeBytes)
+				SetActiveBufferBytes(buf, writePos);
+		}
+
+		if (dropped > 0)
+			GameLog.Instance.WarnOnce("scene-cb-dead-entity",
+				$"keen guards: skipped {dropped} deferred scene command(s) for entities destroyed before replay");
 	}
 }
