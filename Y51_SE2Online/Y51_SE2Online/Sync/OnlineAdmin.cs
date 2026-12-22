@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 namespace Y51_SE2Online.Sync;
 
@@ -254,11 +255,41 @@ public sealed class AccessList
     private void Save()
     {
         Revision++;
-        if (_path == null) return;
-        string tmp = _path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(tmp, _path, true);
+        if (_path != null) Write(Text(), ++_saves);
     }
+
+    /// <summary>Saves without waiting for the disk: for notes nobody waits on, made on threads the world runs on. One that
+    /// cannot be written is made good by the next.</summary>
+    private void SaveSoon()
+    {
+        Revision++;
+        if (_path == null) return;
+        string text = Text();
+        long save = ++_saves;
+        Task.Run(() =>
+        {
+            try { Write(text, save); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        });
+    }
+
+    private string Text() => JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+
+    // Saves are numbered in the order they were asked for: one that comes late never puts an older list over a newer one.
+    private void Write(string text, long save)
+    {
+        lock (_fileSync)
+        {
+            if (save <= _written) return;
+            string tmp = _path + ".tmp";
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, _path, true);
+            _written = save;
+        }
+    }
+
+    private readonly object _fileSync = new();
+    private long _saves, _written;
 
     public bool IsAdmin(ulong id) { lock (_sync) return Admins.Any(a => a.SteamId == id); }
 
@@ -291,7 +322,7 @@ public sealed class AccessList
                 if (now > entry.LastSeenUnixMs) { entry.LastSeenUnixMs = now; changed = true; }
             }
             if (Seen.Count > 20000) { Seen = Seen.OrderByDescending(s => s.LastSeenUnixMs).Take(20000).ToList(); changed = true; }
-            if (changed && (force || now - _seenSavedMs >= 60_000)) { _seenSavedMs = now; Save(); }
+            if (changed && (force || now - _seenSavedMs >= 60_000)) { _seenSavedMs = now; SaveSoon(); }
         }
     }
 
