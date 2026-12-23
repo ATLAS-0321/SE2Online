@@ -210,6 +210,15 @@ internal static class KeenGuards
 		});
 		Guard("octree block removal", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent), "Remove"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeRemoveFinalizer))));
+		Guard("octree split consistency", () =>
+		{
+			var octreeType = typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent);
+			harmony.Patch(RequireMethod(octreeType, "CollectDisconnectedBlocks"),
+				postfix: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeCollectDisconnectedPostfix)));
+			harmony.Patch(RequireMethod(octreeType, "SplitDisconnectedBlocks"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeSplitDisconnectedPrefix)),
+				finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(OctreeSplitDisconnectedFinalizer)));
+		});
 		Guard("toolbar block valid", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.Toolbars.Targets.ToolbarActionBlock), "UpdateValid"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(ToolbarBlockValidFinalizer))));
 		Guard("toolbar group valid", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.GameSystems.Toolbars.Targets.ToolbarActionGroup), "UpdateValid"),
@@ -1175,12 +1184,297 @@ internal static class KeenGuards
 
 	// The same mismatched removal then reaches Remove itself, which clears _transformedGroupsByBlock at the bogus leaf
 	// block index (analytics group aa5f12bab127f96a, client). Dropping the rest of that removal lets UpdateBlockChanges
-	// still insert this commit's added blocks and recheck the grid.
-	private static Exception? OctreeRemoveFinalizer(Exception? __exception)
+	// still insert this commit's added blocks and recheck the grid; for any removed block whose leaves are all gone,
+	// also free its _cubeBlocks slot so CubeBlockCount stays accurate for later splits.
+	private static Exception? OctreeRemoveFinalizer(Exception? __exception,
+		Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent __instance,
+		ReadOnlySpan<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent> cubeBlocks)
 	{
 		if (__exception is not (ArgumentOutOfRangeException or IndexOutOfRangeException)) return __exception;
+		if (__instance != null)
+		{
+			for (int i = 0; i < cubeBlocks.Length; i++)
+			{
+				if (cubeBlocks[i] != null)
+					CleanupUnreferencedOctreeBlock(__instance, cubeBlocks[i]);
+			}
+		}
 		GameLog.Instance.WarnOnce("octree-remove", $"keen guards: a grid block removal hit a mismatched octree leaf ({__exception.GetType().Name}); rest of that removal skipped");
 		return null;
+	}
+
+	private static void CleanupUnreferencedOctreeBlock(
+		Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent octree,
+		Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent block)
+	{
+		if (octree._cubeBlocks == null || octree._nodes == null) return;
+		var all = octree._cubeBlocks.AsSpan();
+		int blockIndex = -1;
+		for (int i = 0; i < all.Length; i++)
+		{
+			if (ReferenceEquals(all[i], block))
+			{
+				blockIndex = i;
+				break;
+			}
+		}
+		if (blockIndex < 0 || OctreeContainsBlockIndex(octree, 0, blockIndex)) return;
+		if ((uint)blockIndex < (uint)octree._transformedGroupsByBlock.Count)
+			octree._transformedGroupsByBlock[blockIndex] = null;
+		octree._cubeBlocks.Free(blockIndex);
+		octree._dirtyNodes.Add(0);
+		octree.ReleaseEmptyNodes();
+	}
+
+	private static bool OctreeContainsBlockIndex(
+		Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent octree,
+		int nodeIndex,
+		int blockIndex)
+	{
+		if (nodeIndex < 0 || nodeIndex >= octree._nodes.UsedLength) return false;
+		var node = octree._nodes[nodeIndex];
+		if (node.IsEmpty) return false;
+		if (node.NodeData.IsLeafNode)
+		{
+			try { return octree.ReadLeafData(node).Block == blockIndex; }
+			catch { return true; }
+		}
+		int firstChild = node.FirstChild;
+		for (int i = 0; i < 8; i++)
+		{
+			if (OctreeContainsBlockIndex(octree, firstChild + i, blockIndex))
+				return true;
+		}
+		return false;
+	}
+
+	private const int MaxSplitRecursionDepth = 32;
+
+	[ThreadStatic]
+	private static int _splitRecursionDepth;
+
+	// BlockOctreeComponent.ComputeConnectivity only unions octree subtrees that share a cardinal face, so a single
+	// indivisible block whose OccupiedGridCellsGroups span non-adjacent cells (or a corrupted octree) can appear in
+	// multiple union-find groups. CollectDisconnectedBlocks then places the same block into multiple split sets or splits
+	// 100% of a child grid's blocks into a clone of itself, causing synchronous infinite recursion through
+	// CubeGridSplitterComponent.AfterSplitGrid -> CommitBlockChangesImpl until StackOverflowException (0xC00000FD).
+	private static void OctreeCollectDisconnectedPostfix(
+		Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent __instance,
+		Keen.VRage.Library.Collections.PooledList<System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>> disconnectedBlocksOut)
+	{
+		if (__instance == null || disconnectedBlocksOut == null || disconnectedBlocksOut.Count == 0) return;
+		SanitizeOctreeSplitGroups(__instance, disconnectedBlocksOut);
+	}
+
+	private static bool OctreeSplitDisconnectedPrefix(
+		Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent __instance,
+		Keen.VRage.Library.Collections.PooledList<System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>> disconnectedBlocks,
+		out bool __state)
+	{
+		__state = false;
+		if (__instance == null || disconnectedBlocks == null || disconnectedBlocks.Count == 0) return true;
+		if (_splitRecursionDepth >= MaxSplitRecursionDepth)
+		{
+			disconnectedBlocks.Clear();
+			GameLog.Instance.WarnOnce("octree-split-depth",
+				$"keen guards: aborted nested grid split at depth {_splitRecursionDepth} to prevent stack overflow");
+			return false;
+		}
+
+		var seen = new System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>();
+		bool modified = false;
+		for (int i = disconnectedBlocks.Count - 1; i >= 0; i--)
+		{
+			var set = disconnectedBlocks[i];
+			if (set == null || set.Count == 0)
+			{
+				disconnectedBlocks.RemoveAt(i);
+				modified = true;
+				continue;
+			}
+			System.Collections.Generic.List<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>? toDrop = null;
+			foreach (var block in set)
+			{
+				if (block == null || !seen.Add(block))
+				{
+					toDrop ??= new();
+					toDrop.Add(block!);
+				}
+			}
+			if (toDrop != null)
+			{
+				foreach (var dup in toDrop) set.Remove(dup);
+				modified = true;
+			}
+			if (set.Count == 0)
+			{
+				disconnectedBlocks.RemoveAt(i);
+				modified = true;
+			}
+		}
+
+		if (modified)
+			GameLog.Instance.WarnOnce("octree-split-dedup", "keen guards: removed duplicate block entries from a grid split batch");
+
+		int liveBlockCount = __instance.CubeBlockCount;
+		if (seen.Count == 0 || seen.Count >= liveBlockCount)
+		{
+			disconnectedBlocks.Clear();
+			GameLog.Instance.WarnOnce("octree-split-all-blocks",
+				$"keen guards: cancelled a grid split that would detach all {seen.Count} block(s) from the grid");
+			return false;
+		}
+
+		_splitRecursionDepth++;
+		__state = true;
+		return true;
+	}
+
+	private static Exception? OctreeSplitDisconnectedFinalizer(Exception? __exception, bool __state)
+	{
+		if (__state) _splitRecursionDepth--;
+		return __exception;
+	}
+
+	private static void SanitizeOctreeSplitGroups(
+		Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees.BlockOctreeComponent octree,
+		Keen.VRage.Library.Collections.PooledList<System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>> disconnectedBlocks)
+	{
+		if (octree.CubeBlockCount <= 1)
+		{
+			disconnectedBlocks.Clear();
+			GameLog.Instance.WarnOnce("octree-split-single-block",
+				"keen guards: cancelled a grid split on a grid with one or fewer blocks");
+			return;
+		}
+
+		var dict = octree._disconnectedGroupsDictionary;
+		if (dict == null || dict.KeyCount == 0) return;
+		if (dict.KeyCount == 1)
+		{
+			disconnectedBlocks.Clear();
+			GameLog.Instance.WarnOnce("octree-split-single-group",
+				"keen guards: cancelled a grid split with only one octree group");
+			return;
+		}
+
+		var groups = new System.Collections.Generic.List<System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>>(dict.KeyCount);
+		using (var buffer = Keen.VRage.Library.Memory.Buffer.Inline16<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>("KeenGuards.SanitizeOctreeSplit"))
+		{
+			foreach (var kv in dict)
+			{
+				var set = new System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>();
+				foreach (int unionIdx in kv.Value)
+				{
+					if (!octree._unionIndexToNodeIndex.TryGetValue(unionIdx, out int nodeIndex)) continue;
+					octree.CollectAllCubeBlocks(nodeIndex, buffer);
+					var data = buffer.Data;
+					for (int i = 0; i < data.Length; i++)
+					{
+						if (data[i] != null) set.Add(data[i]);
+					}
+					buffer.Clear();
+				}
+				if (set.Count > 0) groups.Add(set);
+			}
+		}
+
+		if (groups.Count <= 1)
+		{
+			disconnectedBlocks.Clear();
+			GameLog.Instance.WarnOnce("octree-split-single-group",
+				"keen guards: cancelled a grid split whose octree subtrees resolved to a single block group");
+			return;
+		}
+
+		int[] parent = new int[groups.Count];
+		for (int i = 0; i < parent.Length; i++) parent[i] = i;
+		int Find(int x)
+		{
+			while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+			return x;
+		}
+
+		var blockToGroup = new System.Collections.Generic.Dictionary<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent, int>();
+		bool mergedAny = false;
+		for (int g = 0; g < groups.Count; g++)
+		{
+			foreach (var block in groups[g])
+			{
+				if (blockToGroup.TryGetValue(block, out int firstGroup))
+				{
+					int ra = Find(firstGroup);
+					int rb = Find(g);
+					if (ra != rb)
+					{
+						parent[rb] = ra;
+						mergedAny = true;
+					}
+				}
+				else
+				{
+					blockToGroup[block] = g;
+				}
+			}
+		}
+
+		if (!mergedAny)
+		{
+			var outSeen = new System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>();
+			bool valid = true;
+			for (int i = 0; i < disconnectedBlocks.Count; i++)
+			{
+				var set = disconnectedBlocks[i];
+				if (set == null || set.Count == 0) { valid = false; break; }
+				foreach (var block in set)
+				{
+					if (block == null || !outSeen.Add(block)) { valid = false; break; }
+				}
+				if (!valid) break;
+			}
+			if (valid && outSeen.Count > 0 && outSeen.Count < blockToGroup.Count)
+				return;
+		}
+
+		var merged = new System.Collections.Generic.Dictionary<int, System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>>();
+		for (int g = 0; g < groups.Count; g++)
+		{
+			int root = Find(g);
+			if (!merged.TryGetValue(root, out var target))
+			{
+				target = new System.Collections.Generic.HashSet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>();
+				merged[root] = target;
+			}
+			foreach (var block in groups[g]) target.Add(block);
+		}
+
+		if (merged.Count <= 1)
+		{
+			disconnectedBlocks.Clear();
+			GameLog.Instance.WarnOnce("octree-split-shared-block",
+				"keen guards: cancelled a grid split whose disconnected octree subtrees shared the same block(s)");
+			return;
+		}
+
+		int keepRoot = -1;
+		int keepCount = -1;
+		foreach (var kv in merged)
+		{
+			if (kv.Value.Count > keepCount)
+			{
+				keepCount = kv.Value.Count;
+				keepRoot = kv.Key;
+			}
+		}
+
+		disconnectedBlocks.Clear();
+		foreach (var kv in merged)
+		{
+			if (kv.Key != keepRoot && kv.Value.Count > 0)
+				disconnectedBlocks.Add(kv.Value);
+		}
+		GameLog.Instance.WarnOnce("octree-split-merged",
+			$"keen guards: merged overlapping octree split subtrees into {merged.Count} disjoint block group(s)");
 	}
 
 	// ToolbarActionBlock.UpdateValid reads _toolbar.Block.Grid without checks; welding a block to functional fired it
