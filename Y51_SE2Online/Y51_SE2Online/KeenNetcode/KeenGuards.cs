@@ -84,8 +84,20 @@ internal static class KeenGuards
 		});
 		Guard("destroy body", () => harmony.Patch(AccessTools.Method(typeof(HavokLargeWorldManager), "DestroyBody", new[] { typeof(DEntity), typeof(bool) }),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DestroyBodyPrefix))));
-		Guard("shared motion removal", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.VRage.Physics.Havok.Constraints.HavokSharedMotionConstraintManager"), "ReconcileEdge"),
-			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(SharedMotionFinalizer))));
+		Guard("shared motion removal", () =>
+		{
+			var smcType = typeof(Keen.VRage.Physics.Havok.Constraints.HavokSharedMotionConstraintManager);
+			harmony.Patch(RequireMethod(smcType, "ReconcileEdge", new[] { typeof(DEntity), typeof(DEntity) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SharedMotionReconcilePrefix)),
+				finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(SharedMotionFinalizer)));
+			var multiType = typeof(Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent);
+			harmony.Patch(RequireMethod(multiType, "ResolveStaticAnchor", new[] { typeof(DEntity) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SharedMotionResolveAnchorPrefix)));
+			harmony.Patch(RequireMethod(multiType, "RemoveFromGroup", new[] { typeof(DEntity), typeof(bool) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SharedMotionRemoveFromGroupPrefix)));
+			harmony.Patch(RequireMethod(multiType, "ProcessSharedMotionTypeChanges", Type.EmptyTypes),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SharedMotionProcessTypesPrefix)));
+		});
 		Guard("steam display name", () => harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Steam.EngineComponents.SteamSocialInteractionServiceComponent), "GetDisplayName"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(DisplayNameFinalizer))));
 		Guard("replay signals", () => harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Multiplayer.Transport.InProcess.InProcessServerPeerTransportSessionComponent), "ReplaySignals"),
@@ -349,6 +361,219 @@ internal static class KeenGuards
 		return null;
 	}
 
+	// During cluster migration (HavokWorldHelper.MigrateBodies -> OnBodyBecameSimulated -> ReconcileEdge), _connections
+	// can still hold a shared-motion edge whose peer DEntity was already destroyed or unloaded on the client, causing
+	// AreOnSameWorld -> GetContext(b).TryGet<BodyProxy>() to throw NullReferenceException (analytics group aa5f12bab127f96a).
+	// Purge the stale edge, pending anchors, and any active group membership safely without touching Scene on the dead entity.
+	private static bool SharedMotionReconcilePrefix(
+		Keen.VRage.Physics.Havok.Constraints.HavokSharedMotionConstraintManager __instance,
+		DEntity a,
+		DEntity b)
+	{
+		var multi = __instance?._multiEntity;
+		if (multi == null) return true;
+
+		bool aAlive = IsSharedMotionEntityReadable(multi, a);
+		bool bAlive = IsSharedMotionEntityReadable(multi, b);
+		if (aAlive && bAlive) return true;
+
+		RemoveSharedMotionEdgeSafe(__instance, a, b);
+		if (aAlive)
+		{
+			__instance.ClearPendingAnchor(a, b);
+		}
+		else
+		{
+			DropPendingAnchorDirect(__instance, a, b);
+			multi.RemoveFromGroup(a, destroyingBody: true);
+		}
+
+		if (bAlive)
+		{
+			__instance.ClearPendingAnchor(b, a);
+		}
+		else
+		{
+			DropPendingAnchorDirect(__instance, b, a);
+			multi.RemoveFromGroup(b, destroyingBody: true);
+		}
+
+		GameLog.Instance.WarnOnce("shared-motion-dead-edge",
+			"keen guards: purged a shared-motion constraint edge referencing a dead entity during reconciliation");
+		return false;
+	}
+
+	private static bool SharedMotionResolveAnchorPrefix(
+		Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent __instance,
+		DEntity body)
+	{
+		if (__instance == null || IsSharedMotionEntityReadable(__instance, body)) return true;
+
+		if (__instance._groups != null)
+		{
+			for (int i = 0; i < __instance._groups.UsedLength; i++)
+			{
+				ref var group = ref __instance._groups[i];
+				if (group.Bodies.Count == 0 || !group.Bodies.Contains(body)) continue;
+				if (group.ForceStaticAnchorCount > 0) group.ForceStaticAnchorCount--;
+				break;
+			}
+		}
+
+		GameLog.Instance.WarnOnce("shared-motion-dead-anchor",
+			"keen guards: skipped ResolveStaticAnchor for a dead shared-motion entity");
+		return false;
+	}
+
+	private static bool SharedMotionRemoveFromGroupPrefix(
+		Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent __instance,
+		DEntity entity,
+		bool destroyingBody)
+	{
+		if (__instance == null || IsSharedMotionEntityReadable(__instance, entity)) return true;
+
+		__instance._bodiesWithTransformChanges.Remove<DEntity>(entity);
+		__instance._bodyMotionTypeChanges.Remove(entity);
+
+		if (__instance._groups != null)
+		{
+			for (int i = 0; i < __instance._groups.UsedLength; i++)
+			{
+				ref var group = ref __instance._groups[i];
+				if (group.Bodies.Count == 0 || !group.Bodies.Remove(entity)) continue;
+
+				if (group.Bodies.Count == 1 && group.ForceStaticAnchorCount == 0)
+				{
+					DEntity lone = group.Bodies.First();
+					__instance.RemoveFromGroup(lone);
+				}
+				else if (group.Bodies.Count == 0)
+				{
+					FreeSharedMotionGroup(__instance, i, ref group);
+				}
+				else
+				{
+					using var deadMembers = new Buffer<DEntity>(4, Allocator.Heap, "SharedMotionDeadPurge");
+					var en = group.Bodies.GetEnumerator();
+					while (en.MoveNext())
+					{
+						if (!IsSharedMotionEntityReadable(__instance, en.Current))
+							deadMembers.Add(en.Current);
+					}
+					for (int d = 0; d < deadMembers.Count; d++)
+					{
+						group.Bodies.Remove(deadMembers[d]);
+						__instance._bodiesWithTransformChanges.Remove<DEntity>(deadMembers[d]);
+						__instance._bodyMotionTypeChanges.Remove(deadMembers[d]);
+					}
+
+					if (group.Bodies.Count == 1 && group.ForceStaticAnchorCount == 0)
+					{
+						DEntity lone = group.Bodies.First();
+						__instance.RemoveFromGroup(lone);
+					}
+					else if (group.Bodies.Count == 0)
+					{
+						FreeSharedMotionGroup(__instance, i, ref group);
+					}
+					else
+					{
+						__instance.ConvergeGroupMotionType(i, ref group);
+						__instance._massRecalculations.Add(i);
+					}
+				}
+				break;
+			}
+		}
+
+		GameLog.Instance.WarnOnce("shared-motion-dead-remove",
+			"keen guards: purged a dead entity from shared-motion group tracking");
+		return false;
+	}
+
+	private static void SharedMotionProcessTypesPrefix(
+		Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent __instance)
+	{
+		if (__instance == null || __instance._bodyMotionTypeChanges.Count == 0) return;
+		using var dead = new Buffer<DEntity>(4, Allocator.Heap, "SharedMotionDeadTypeChanges");
+		var en = __instance._bodyMotionTypeChanges.GetEnumerator();
+		while (en.MoveNext())
+		{
+			if (!IsSharedMotionEntityReadable(__instance, en.Current))
+				dead.Add(en.Current);
+		}
+		for (int i = 0; i < dead.Count; i++)
+			__instance.RemoveFromGroup(dead[i], destroyingBody: true);
+	}
+
+	private static void FreeSharedMotionGroup(
+		Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent multi,
+		int groupIndex,
+		ref Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionGroupInfo group)
+	{
+		group.Bodies.Dispose();
+		multi._groups.Free(groupIndex);
+		multi._groupsThatNeedMotionCreation.Remove(groupIndex);
+		multi._massRecalculations.Remove(groupIndex);
+		multi._groupsWithVelocityChanges.Remove(groupIndex);
+		multi._groupsWithGravityChanges.Remove(groupIndex);
+	}
+
+	private static bool IsSharedMotionEntityReadable(
+		Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent multi,
+		DEntity entity)
+	{
+		if (entity.IsEmpty) return false;
+		var ctx = multi.GetContext(entity);
+		var scene = ctx.Scene;
+		if (scene == null || !scene.IsEntityAlive(entity)) return false;
+		try
+		{
+			_ = ctx.Has<BodyProxy>();
+			return true;
+		}
+		catch (NullReferenceException)
+		{
+			return false;
+		}
+	}
+
+	private static void RemoveSharedMotionEdgeSafe(
+		Keen.VRage.Physics.Havok.Constraints.HavokSharedMotionConstraintManager mgr,
+		DEntity a,
+		DEntity b)
+	{
+		RemoveHalfEdge(ref mgr._connections, a, b);
+		RemoveHalfEdge(ref mgr._connections, b, a);
+	}
+
+	private static void RemoveHalfEdge(ref Map<DEntity, Set<DEntity>> map, DEntity from, DEntity to)
+	{
+		ref var set = ref map.GetValueRefOrNullRef(from);
+		if (Unsafe.IsNullRef(ref set)) return;
+		set.Remove(to);
+		if (set.Count == 0)
+		{
+			set.Dispose();
+			map.Remove(from);
+		}
+	}
+
+	private static void DropPendingAnchorDirect(
+		Keen.VRage.Physics.Havok.Constraints.HavokSharedMotionConstraintManager mgr,
+		DEntity anchor,
+		DEntity peer)
+	{
+		ref var set = ref mgr._pendingAnchors.GetValueRefOrNullRef(anchor);
+		if (Unsafe.IsNullRef(ref set)) return;
+		set.Remove(peer);
+		if (set.Count == 0)
+		{
+			set.Dispose();
+			mgr._pendingAnchors.Remove(anchor);
+		}
+	}
+
 	// A cluster reorder can move part of a shared-motion group to one cluster and then drag the rest from another
 	// origin ("SMC group member ... is not on the migration's origin world"); Keen still hands those bodies to
 	// HkSession.TryMoveBodies, which dies natively on a body the origin world does not hold. Members outside the
@@ -356,11 +581,21 @@ internal static class KeenGuards
 	private static unsafe void GroupMembersPostfix(Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent __instance,
 		ReadOnlySpan<Keen.VRage.Physics.Havok.Core.HknpBodyId> triggeringEntities, BufferReference<Keen.VRage.Physics.Havok.Core.HknpBodyId> entitiesToMigrate)
 	{
-		if (triggeringEntities.Length == 0 || !__instance.GetContext(triggeringEntities[0]).TryGet<BodyProxy>(out var origin)) return;
+		if (triggeringEntities.Length == 0
+			|| !IsSharedMotionEntityReadable(__instance, triggeringEntities[0])
+			|| !__instance.GetContext(triggeringEntities[0]).TryGet<BodyProxy>(out var origin)) return;
 		int skipped = 0;
 		for (int i = entitiesToMigrate.Count - 1; i >= triggeringEntities.Length; i--)
 		{
-			if (__instance.GetContext(entitiesToMigrate[i]).TryGet<BodyProxy>(out var proxy) && proxy.World == origin.World) continue;
+			DEntity candidate = entitiesToMigrate[i];
+			if (!IsSharedMotionEntityReadable(__instance, candidate))
+			{
+				entitiesToMigrate.RemoveAt(i);
+				__instance.RemoveFromGroup(candidate, destroyingBody: true);
+				skipped++;
+				continue;
+			}
+			if (__instance.GetContext(candidate).TryGet<BodyProxy>(out var proxy) && proxy.World == origin.World) continue;
 			entitiesToMigrate.RemoveAt(i);
 			skipped++;
 		}
