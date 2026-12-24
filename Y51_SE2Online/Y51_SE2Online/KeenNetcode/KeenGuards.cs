@@ -168,6 +168,9 @@ internal static class KeenGuards
 			foreach (string method in new[] { "ToggleConstraintMotor", "UpdateMotorTargetPosition", "UpdateMotors" })
 				harmony.Patch(AccessTools.Method(hingeType, method), finalizer: motorFinalizer);
 		});
+		Guard("physics constraint body check", () => harmony.Patch(
+			RequireMethod(typeof(Keen.VRage.Physics.Components.PhysicsConstraintBaseComponent), "TryAddConstraint", new[] { typeof(DEntity) }),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(TryAddConstraintPrefix))));
 		Guard("relative dampers target", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.Characters.CharacterMovementComponent), "UpdateTargetDistances"),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(TargetDistancesPrefix))));
 		Guard("octree operation data mismatch", () => harmony.Patch(
@@ -1158,6 +1161,164 @@ internal static class KeenGuards
 		GameLog.Instance.WarnOnce("mech-constraint-motor-skip",
 			"keen guards: skipped motor update on a mechanical block whose constraint was downgraded to shared-motion");
 		return null;
+	}
+
+	// PhysicsConstraintBaseComponent.TryAddConstraint only asserts _physics.HasBody(target) and then inserts into _constrained
+	// before calling HavokLargeWorldManager.AllocateConstraint. When a magnetic plate locks onto an entity without a physics
+	// body (or whose body/cluster state violates AllocateConstraint's static/simulation checks), AllocateConstraint throws
+	// "Cannot add a constraint between two static bodies." and crashes the server (analytics group aa5f12bab127f96a).
+	// Validate both endpoints before _constrained is mutated so MagneticBlockComponent cleanly treats the lock as failed.
+	private static unsafe bool TryAddConstraintPrefix(
+		Keen.VRage.Physics.Components.PhysicsConstraintBaseComponent __instance,
+		DEntity target,
+		ref bool __result)
+	{
+		if (__instance == null || __instance._physics == null || __instance.Entity == null)
+		{
+			__result = false;
+			return false;
+		}
+
+		var scene = __instance.Entity.Data.Scene;
+		if (scene == null || target.IsEmpty || !scene.IsEntityAlive(target))
+		{
+			__result = false;
+			GameLog.Instance.WarnOnce("constraint-target-dead",
+				"keen guards: skipped physics constraint for a missing or dead target entity");
+			return false;
+		}
+
+		var targetCtx = new DEntityContext(scene, target);
+		bool targetHasBody;
+		bool targetHasEntity;
+		try
+		{
+			targetHasEntity = Entity.TryGetFromDataEntity(targetCtx) != null;
+			targetHasBody = targetHasEntity && __instance._physics.HasBody(target);
+		}
+		catch (NullReferenceException)
+		{
+			targetHasEntity = false;
+			targetHasBody = false;
+		}
+
+		if (!targetHasEntity)
+		{
+			__result = false;
+			GameLog.Instance.WarnOnce("constraint-target-no-entity",
+				"keen guards: skipped physics constraint for a target without an attached Entity");
+			return false;
+		}
+
+		if (!targetHasBody)
+		{
+			__result = false;
+			GameLog.Instance.WarnOnce("constraint-target-no-body",
+				"keen guards: skipped physics constraint because the target entity has no physics body");
+			return false;
+		}
+
+		var selfPair = __instance.Entity.GetClosestParentOrSelfWith<Keen.VRage.Physics.Components.RigidBodyComponent>();
+		if (!selfPair.HasValue || selfPair.Value.Item1 == null)
+		{
+			__result = false;
+			GameLog.Instance.WarnOnce("constraint-self-no-rb",
+				"keen guards: skipped physics constraint because the owning entity has no RigidBodyComponent");
+			return false;
+		}
+
+		DEntity selfEntity = selfPair.Value.Item1.DEntity;
+		if (selfEntity == target)
+		{
+			__result = false;
+			GameLog.Instance.WarnOnce("constraint-self-loop",
+				"keen guards: skipped physics constraint targeting the owning physics body itself");
+			return false;
+		}
+
+		var selfCtx = new DEntityContext(scene, selfEntity);
+		bool selfHasBody;
+		bool bothHaveTransform;
+		try
+		{
+			selfHasBody = !selfEntity.IsEmpty && scene.IsEntityAlive(selfEntity) && __instance._physics.HasBody(selfEntity);
+			bothHaveTransform = selfHasBody && selfCtx.Has<WorldTransform>() && targetCtx.Has<WorldTransform>();
+		}
+		catch (NullReferenceException)
+		{
+			selfHasBody = false;
+			bothHaveTransform = false;
+		}
+
+		if (!selfHasBody || !bothHaveTransform)
+		{
+			__result = false;
+			GameLog.Instance.WarnOnce("constraint-self-no-body",
+				"keen guards: skipped physics constraint because the owning or target entity lacks a physics body or transform");
+			return false;
+		}
+
+		if (__instance._physics is HavokSessionComponent havok && havok.WorldManager is HavokLargeWorldManager)
+		{
+			if (!CanAllocateLargeWorldConstraint(selfCtx, targetCtx, out string reasonKey, out string reasonText))
+			{
+				__result = false;
+				GameLog.Instance.WarnOnce(reasonKey, $"keen guards: skipped physics constraint ({reasonText})");
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static unsafe bool CanAllocateLargeWorldConstraint(
+		DEntityContext ctxA,
+		DEntityContext ctxB,
+		out string reasonKey,
+		out string reasonText)
+	{
+		reasonKey = "";
+		reasonText = "";
+		bool staticA = ctxA.Has<HavokLargeWorldManager.StaticData>();
+		bool staticB = ctxB.Has<HavokLargeWorldManager.StaticData>();
+		if (staticA && staticB) return true;
+
+		if (!ctxA.Has<DynamicTag>() && !ctxB.Has<DynamicTag>())
+		{
+			reasonKey = "constraint-two-static";
+			reasonText = "neither body is dynamic and not both have StaticData";
+			return false;
+		}
+
+		bool simA = ctxA.TryGet<BodyProxy>(out var proxyA);
+		bool simB = ctxB.TryGet<BodyProxy>(out var proxyB);
+		if (!(simA || simB))
+		{
+			reasonKey = "constraint-unsimulated";
+			reasonText = "neither body is on a Havok simulation";
+			return false;
+		}
+
+		var world = proxyA.World;
+		if (!simA || !simB || proxyA.World != proxyB.World)
+		{
+			if (!(staticA || staticB))
+			{
+				reasonKey = "constraint-cross-cluster";
+				reasonText = "dynamic bodies are on different Havok clusters";
+				return false;
+			}
+			if (staticA) world = proxyB.World;
+		}
+
+		if (world == null)
+		{
+			reasonKey = "constraint-null-world";
+			reasonText = "resolved Havok simulation world is null";
+			return false;
+		}
+
+		return true;
 	}
 
 	// BlockOctreeComponent.LogOperationDataMismatch indexes _cubeBlocks with leaf data indices that can already be freed
