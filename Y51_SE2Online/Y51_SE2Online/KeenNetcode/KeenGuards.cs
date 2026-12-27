@@ -98,10 +98,17 @@ internal static class KeenGuards
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(InProcessCompletionPrefix))));
 		Guard("sort grids", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.Game2.Client.UI.TerminalScreen.ControlPanel.ControlPanelTreeViewModel"), "SortGrids"),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SortGridsPrefix))));
-		if (AccessTools.TypeByName("Keen.VRage.Render12.SceneSystem.SceneManager") is { } sceneManager)
+		if (!Y51_SE2Online.Dedicated.DedicatedRuntime.Headless
+			&& (Type.GetType("Keen.VRage.Render12.SceneSystem.SceneManager, VRage.Render12", throwOnError: false)
+				?? AccessTools.TypeByName("Keen.VRage.Render12.SceneSystem.SceneManager")) is { } sceneManager)
+		{
+			var renderFinalizer = new HarmonyMethod(typeof(KeenGuards), nameof(RenderEntityFinalizer));
 			foreach (var method in AccessTools.GetDeclaredMethods(sceneManager))
-				if (method.Name.StartsWith("IRootEntity_", StringComparison.Ordinal) && !method.IsAbstract && !method.ContainsGenericParameters)
-					Guard("render entity " + method.Name, () => harmony.Patch(method, finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(RenderEntityFinalizer))));
+				if (method.ReturnType == typeof(void) && !method.IsAbstract && !method.ContainsGenericParameters
+					&& (method.Name is "DestroyEntityInternal" or "DestroyPooledInstancedModelEntity"
+						|| System.Linq.Enumerable.Any(method.CustomAttributes, a => a.AttributeType.Name == "EntityInstanceHandlerAttribute")))
+					Guard("render entity " + method.Name, () => harmony.Patch(method, finalizer: renderFinalizer));
+		}
 		if (AccessTools.TypeByName("Keen.VRage.Render12.SceneSystem.Components.FloraSectorEntityComponent") is { } floraSector)
 		{
 			Guard("flora gpu proxy", () =>
@@ -583,11 +590,13 @@ internal static class KeenGuards
 	}
 
 	// Leaving a world unloads its scenes on the main thread while the render thread still replays commands queued for
-	// their entities ("deactivate this root entity"); looking the entity up then hit the freed scene and the game closed
-	// on the way to the main menu. A command for an entity that no longer exists has nothing left to do.
+	// their entities (root, decal, child, model, particle, light, or water commands), or replays a late command for a
+	// render entity destroyed earlier in the frame; a command for an entity that no longer exists has nothing left to do.
 	private static Exception? RenderEntityFinalizer(Exception? __exception, System.Reflection.MethodBase __originalMethod)
 	{
-		if (__exception is not (NullReferenceException or EntryPointNotFoundException)) return __exception;
+		if (__exception is not (NullReferenceException or EntryPointNotFoundException
+			or Keen.VRage.Library.Diagnostics.AssertionException { AssertionMessage: "No attached Entity" }))
+			return __exception;
 		GameLog.Instance.WarnOnce("render-entity-gone", $"keen guards: render command {__originalMethod.Name} for an entity whose world was already unloaded; skipped");
 		return null;
 	}
