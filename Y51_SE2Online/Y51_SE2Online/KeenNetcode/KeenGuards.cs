@@ -278,6 +278,11 @@ internal static class KeenGuards
 			harmony.Patch(RequireMethod(sceneCbType, "Replay", new[] { typeof(Keen.VRage.DCS.Scenes.Scene) }),
 				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SceneCommandBufferReplayPrefix)));
 		});
+		Guard("damage overlay hide", () => harmony.Patch(
+			RequireMethod(typeof(Keen.Game2.Client.UI.Damage.DamageUIOverlaySessionComponent),
+				nameof(Keen.Game2.Client.UI.Damage.DamageUIOverlaySessionComponent.Hide),
+				new[] { typeof(Keen.Game2.Client.UI.Damage.DamageOverlayScreenViewModel) }),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DamageOverlayHidePrefix))));
 		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
@@ -1691,5 +1696,31 @@ internal static class KeenGuards
 		if (dropped > 0)
 			GameLog.Instance.WarnOnce("scene-cb-dead-entity",
 				$"keen guards: skipped {dropped} deferred scene command(s) for entities destroyed before replay");
+	}
+
+	// DamageUIOverlaySessionComponent.HideAll clears _shownOverlays while an active DamageOverlayScreenViewModel fade-out
+	// timer can still fire OnFadeOutFinished -> Hide(this); TryGetValue then leaves ScreenHandle at default (ScreenView == null)
+	// and screenHandle.Dispose() crashes with NullReferenceException (reports aac9e5e7, 638e171e, aef4df0b).
+	private static bool DamageOverlayHidePrefix(
+		Keen.Game2.Client.UI.Damage.DamageUIOverlaySessionComponent __instance,
+		Keen.Game2.Client.UI.Damage.DamageOverlayScreenViewModel viewModel)
+	{
+		if (__instance == null || viewModel == null || __instance._shownOverlays == null) return false;
+		if (!__instance._shownOverlays.TryGetValue(viewModel, out var handle))
+		{
+			GameLog.Instance.WarnOnce("damage-overlay-hide-gone",
+				"keen guards: skipped hiding a damage overlay after HideAll or an earlier close already cleared it");
+			return false;
+		}
+		if (handle.ScreenView != null) return true;
+		__instance._shownOverlays.Remove(viewModel);
+		if (viewModel.Definition != null
+			&& __instance._overlaysPerDefinition != null
+			&& __instance._overlaysPerDefinition.TryGetValue(viewModel.Definition, out var active)
+			&& ReferenceEquals(active, viewModel))
+			__instance._overlaysPerDefinition.Remove(viewModel.Definition);
+		GameLog.Instance.WarnOnce("damage-overlay-hide-null-screen",
+			"keen guards: removed a damage overlay entry with no ScreenView instead of disposing a default ScreenHandle");
+		return false;
 	}
 }
