@@ -216,8 +216,21 @@ internal static class KeenGuards
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(ToolbarGroupValidFinalizer))));
 		Guard("contract delayed gps", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Client.GameSystems.Contracts.ContractModelClientSessionComponent), "SetDelayedGPS"),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DelayedGpsPrefix))));
-		Guard("shared motion split", () => harmony.Patch(AccessTools.Method(typeof(Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent), "CollectGroupMembers"),
-			postfix: new HarmonyMethod(typeof(KeenGuards), nameof(GroupMembersPostfix))));
+		Guard("shared motion split", () =>
+		{
+			harmony.Patch(RequireMethod(typeof(Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent), "CollectGroupMembers"),
+				postfix: new HarmonyMethod(typeof(KeenGuards), nameof(GroupMembersPostfix)));
+			var lwmType = typeof(HavokLargeWorldManager);
+			harmony.Patch(RequireMethod(lwmType, "MigrateBodies"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(MigrateBodiesPrefix)),
+				finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(MigrateBodiesFinalizer)));
+			harmony.Patch(RequireMethod(lwmType, "ReorderClusters"),
+				postfix: new HarmonyMethod(typeof(KeenGuards), nameof(ReorderClustersPostfix)));
+			harmony.Patch(RequireMethod(lwmType, "UpdateAddedEntityCluster"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(UpdateAddedEntityClusterPrefix)));
+			harmony.Patch(RequireMethod(lwmType, "UpdateStaticEntityCluster"),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(UpdateStaticEntityClusterPrefix)));
+		});
 		Guard("conveyor detach", () => harmony.Patch(AccessTools.Method(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.ResourceDistribution.Conveyors.ConveyorGraph), "DetachLink"),
 			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(DetachLinkPrefix))));
 		Guard("process drive type", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.VRage.Platform.Windows.EngineComponents.WinSystemEngineComponent"), "GetProcessDriveType"),
@@ -349,6 +362,230 @@ internal static class KeenGuards
 		return null;
 	}
 
+	[ThreadStatic]
+	private static unsafe Keen.VRage.Physics.Havok.Core.HknpWorld* _activeMigrationOriginWorld;
+
+	private static unsafe bool TryFindClusterByWorld(HavokLargeWorldManager mgr, Keen.VRage.Physics.Havok.Core.HknpWorld* world, out int clusterIndex)
+	{
+		if (world != null)
+		{
+			var span = mgr._clusters.AsSpan();
+			for (int i = 0; i < span.Length; i++)
+			{
+				if (span[i].IsValid && span[i].World == world)
+				{
+					clusterIndex = span[i].Index;
+					return true;
+				}
+			}
+		}
+		clusterIndex = -1;
+		return false;
+	}
+
+	private static unsafe void ReconcileBodyClusterMembership(HavokLargeWorldManager mgr, DEntity entity, Keen.VRage.Physics.Havok.Core.HknpWorld* actualWorld)
+	{
+		var span = mgr._clusters.AsSpan();
+		int actualIdx = -1;
+		for (int i = 0; i < span.Length; i++)
+		{
+			if (!span[i].IsValid) continue;
+			if (span[i].World == actualWorld)
+				actualIdx = span[i].Index;
+			else
+				span[i].DynamicEntities.Remove(entity);
+		}
+		var scene = mgr._session?.Scene;
+		if (scene == null || !scene.IsEntityAlive(entity)) return;
+		var ctx = mgr.GetContext(entity);
+		if (actualIdx >= 0)
+		{
+			ctx.Set(new ClusterIndex(actualIdx));
+			if (ctx.Has<DynamicTag>())
+				mgr.GetCluster(actualIdx).DynamicEntities.Add(entity);
+		}
+		else
+		{
+			ctx.TryRemove<ClusterIndex>();
+		}
+	}
+
+	// When ReorderClusters splits a shared-motion group across two candidate clusters (for example A -> C2 and B -> C3),
+	// the first MigrateBodies(C0 -> C2, [A]) pulls B along into C2 via CollectGroupMembers and updates B's BodyProxy.World
+	// to C2.World, while leaving B pre-registered in C3.DynamicEntities and queued as triggeringEntities[0] of the second
+	// MigrateBodies(C0 -> C3, [B]). GroupMembersPostfix previously checked only indices >= triggeringEntities.Length and
+	// inferred origin.World from triggeringEntities[0] (whose BodyProxy.World was already C2.World), letting HkSession.TryMoveBodies
+	// run on C0.World for a body C0.World no longer held (native 0xC0000005 in reports 61436782 and 78bc1639).
+	private static unsafe bool MigrateBodiesPrefix(
+		HavokLargeWorldManager __instance,
+		in HavokLargeWorldManager.ClusterInfo origin,
+		in HavokLargeWorldManager.ClusterInfo destination,
+		Span<Keen.VRage.Physics.Havok.Core.HknpBodyId> triggeringEntities,
+		bool triggeredByMovement)
+	{
+		var scene = __instance?._session?.Scene;
+		if (scene == null) return true;
+		bool allValidInOrigin = origin.IsValid && destination.IsValid && origin.World != destination.World;
+		if (allValidInOrigin)
+		{
+			for (int i = 0; i < triggeringEntities.Length; i++)
+			{
+				DEntity d = triggeringEntities[i];
+				if (!scene.IsEntityAlive(d)
+					|| !__instance.GetContext(d).TryGet<BodyProxy>(out var bp)
+					|| bp.World != origin.World)
+				{
+					allValidInOrigin = false;
+					break;
+				}
+			}
+		}
+
+		if (allValidInOrigin)
+		{
+			_activeMigrationOriginWorld = origin.World;
+			return true;
+		}
+
+		using var validTriggers = new Buffer<Keen.VRage.Physics.Havok.Core.HknpBodyId>(
+			triggeringEntities.Length, Keen.VRage.Library.Memory.Allocator.Heap, "MigrateBodiesGuard");
+		int skipped = 0;
+		for (int i = 0; i < triggeringEntities.Length; i++)
+		{
+			Keen.VRage.Physics.Havok.Core.HknpBodyId bodyId = triggeringEntities[i];
+			DEntity dEntity = bodyId;
+			if (!scene.IsEntityAlive(dEntity))
+			{
+				origin.DynamicEntities?.Remove(dEntity);
+				destination.DynamicEntities?.Remove(dEntity);
+				skipped++;
+				continue;
+			}
+			var ctx = __instance.GetContext(dEntity);
+			if (!ctx.TryGet<BodyProxy>(out var proxy) || proxy.World == null)
+			{
+				origin.DynamicEntities?.Remove(dEntity);
+				destination.DynamicEntities?.Remove(dEntity);
+				ctx.TryRemove<ClusterIndex>();
+				skipped++;
+				continue;
+			}
+			if (!origin.IsValid || proxy.World != origin.World || !destination.IsValid || origin.World == destination.World)
+			{
+				origin.DynamicEntities?.Remove(dEntity);
+				ReconcileBodyClusterMembership(__instance, dEntity, proxy.World);
+				skipped++;
+				continue;
+			}
+			validTriggers.Add(bodyId);
+		}
+
+		if (skipped > 0)
+			GameLog.Instance.WarnOnce("havok-migrate-origin-mismatch",
+				$"keen guards: skipped {skipped} triggering physics body migration(s) whose native world no longer matched the origin cluster");
+
+		if (validTriggers.Count == 0)
+			return false;
+
+		_activeMigrationOriginWorld = origin.World;
+		try
+		{
+			using var buffer = new Buffer<Keen.VRage.Physics.Havok.Core.HknpBodyId>(
+				validTriggers.Count, Keen.VRage.Library.Memory.Allocator.Heap, "MigrateBodies");
+			buffer.AddRange(validTriggers.Data);
+			__instance._session.SharedMotion?.CollectGroupMembers(validTriggers.Data, buffer);
+			for (int i = validTriggers.Count; i < buffer.Count; i++)
+				__instance._session.SharedMotion?.ValidateEntityWorld(buffer[i], origin.World);
+			HavokWorldHelper.MigrateBodies(origin.World, destination.World, destination.Index, __instance._session, buffer.Data, triggeredByMovement);
+			for (int j = validTriggers.Count; j < buffer.Count; j++)
+			{
+				DEntity member = buffer[j];
+				__instance._session.SharedMotion?.ValidateEntityAfterMigration(member, in destination.Bounds, destination.World);
+				ReconcileBodyClusterMembership(__instance, member, destination.World);
+			}
+			__instance._session.SharedMotion?.RefreshMigratedGroups(buffer.Data, destination.World);
+		}
+		finally
+		{
+			_activeMigrationOriginWorld = null;
+		}
+		return false;
+	}
+
+	private static unsafe Exception? MigrateBodiesFinalizer(Exception? __exception)
+	{
+		_activeMigrationOriginWorld = null;
+		return __exception;
+	}
+
+	// Clean up any destination cluster created by ReorderClusters whose dynamic bodies were all pulled into a sibling
+	// cluster by SharedMotion migration, leaving 0 dynamic entities behind.
+	private static unsafe void ReorderClustersPostfix(HavokLargeWorldManager __instance)
+	{
+		var scene = __instance?._session?.Scene;
+		if (scene == null) return;
+		var span = __instance._clusters.AsSpan();
+		for (int i = 0; i < span.Length; i++)
+		{
+			if (!span[i].IsValid || span[i].DynamicEntities.Count != 0) continue;
+			int emptyIdx = span[i].Index;
+			var emptyWorld = span[i].World;
+			var emptyBounds = span[i].Bounds;
+			using Buffer<DEntity> statics = default;
+			__instance._staticObjectTree.Query(in emptyBounds, statics);
+			foreach (DEntity s in statics)
+			{
+				if (!scene.IsEntityAlive(s)) continue;
+				var ctx = __instance.GetContext(s);
+				if (ctx.TryGet<BodyProxy>(out var bp) && bp.World == emptyWorld)
+					__instance.DestroyBody(s, removeStaticData: false);
+			}
+			ref var cluster = ref __instance.GetCluster(emptyIdx);
+			if (cluster.IsValid && cluster.DynamicEntities.Count == 0 && cluster.World->getNumBodies() == 0)
+				__instance.RemoveCluster(ref cluster);
+		}
+	}
+
+	private static unsafe bool UpdateAddedEntityClusterPrefix(HavokLargeWorldManager __instance, DEntity entity, ref ClusterIndex clusterIndex)
+	{
+		var scene = __instance?._session?.Scene;
+		if (scene == null || __instance._suppressClusterReorder) return true;
+		if (!scene.IsEntityAlive(entity)) return false;
+		var ctx = __instance.GetContext(entity);
+		if (!ctx.TryGet<BodyProxy>(out var proxy) || proxy.World == null) return false;
+		var span = __instance._clusters.AsSpan();
+		if ((uint)clusterIndex.Index < (uint)span.Length
+			&& span[clusterIndex.Index].IsValid
+			&& span[clusterIndex.Index].World == proxy.World)
+			return true;
+		if (TryFindClusterByWorld(__instance, proxy.World, out int actualIdx))
+		{
+			ReconcileBodyClusterMembership(__instance, entity, proxy.World);
+			clusterIndex = new ClusterIndex(actualIdx);
+			return true;
+		}
+		return false;
+	}
+
+	private static unsafe bool UpdateStaticEntityClusterPrefix(HavokLargeWorldManager __instance, DEntity entity, Optional<ClusterIndex> clusterIndex)
+	{
+		var scene = __instance?._session?.Scene;
+		if (scene == null || __instance._suppressClusterReorder || !clusterIndex.HasValue) return true;
+		if (!scene.IsEntityAlive(entity)) return false;
+		var ctx = __instance.GetContext(entity);
+		if (!ctx.TryGet<BodyProxy>(out var proxy) || proxy.World == null) return false;
+		var span = __instance._clusters.AsSpan();
+		int idx = clusterIndex.Value.Index;
+		if ((uint)idx < (uint)span.Length && span[idx].IsValid && span[idx].World == proxy.World)
+			return true;
+		if (TryFindClusterByWorld(__instance, proxy.World, out int actualIdx))
+		{
+			clusterIndex.Value = new ClusterIndex(actualIdx);
+			return true;
+		}
+		return false;
+	}
+
 	// A cluster reorder can move part of a shared-motion group to one cluster and then drag the rest from another
 	// origin ("SMC group member ... is not on the migration's origin world"); Keen still hands those bodies to
 	// HkSession.TryMoveBodies, which dies natively on a body the origin world does not hold. Members outside the
@@ -356,11 +593,23 @@ internal static class KeenGuards
 	private static unsafe void GroupMembersPostfix(Keen.VRage.Physics.Havok.MotionSharing.MultiEntitySharedMotionSessionComponent __instance,
 		ReadOnlySpan<Keen.VRage.Physics.Havok.Core.HknpBodyId> triggeringEntities, BufferReference<Keen.VRage.Physics.Havok.Core.HknpBodyId> entitiesToMigrate)
 	{
-		if (triggeringEntities.Length == 0 || !__instance.GetContext(triggeringEntities[0]).TryGet<BodyProxy>(out var origin)) return;
+		Keen.VRage.Physics.Havok.Core.HknpWorld* originWorld = _activeMigrationOriginWorld;
+		if (originWorld == null)
+		{
+			if (triggeringEntities.Length == 0) return;
+			var ctx0 = __instance.GetContext(triggeringEntities[0]);
+			if ((ctx0.Scene != null && !ctx0.Scene.IsEntityAlive(triggeringEntities[0]))
+				|| !ctx0.TryGet<BodyProxy>(out var origin)) return;
+			originWorld = origin.World;
+		}
 		int skipped = 0;
 		for (int i = entitiesToMigrate.Count - 1; i >= triggeringEntities.Length; i--)
 		{
-			if (__instance.GetContext(entitiesToMigrate[i]).TryGet<BodyProxy>(out var proxy) && proxy.World == origin.World) continue;
+			DEntity candidate = entitiesToMigrate[i];
+			var candidateCtx = __instance.GetContext(candidate);
+			if ((candidateCtx.Scene == null || candidateCtx.Scene.IsEntityAlive(candidate))
+				&& candidateCtx.TryGet<BodyProxy>(out var proxy)
+				&& proxy.World == originWorld) continue;
 			entitiesToMigrate.RemoveAt(i);
 			skipped++;
 		}
