@@ -102,7 +102,9 @@ internal static class KeenGuards
 			foreach (var method in AccessTools.GetDeclaredMethods(sceneManager))
 				if (method.Name.StartsWith("IRootEntity_", StringComparison.Ordinal) && !method.IsAbstract && !method.ContainsGenericParameters)
 					Guard("render entity " + method.Name, () => harmony.Patch(method, finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(RenderEntityFinalizer))));
-		if (AccessTools.TypeByName("Keen.VRage.Render12.SceneSystem.Components.FloraSectorEntityComponent") is { } floraSector)
+		if (!Y51_SE2Online.Dedicated.DedicatedRuntime.Headless
+			&& (Type.GetType("Keen.VRage.Render12.SceneSystem.Components.FloraSectorEntityComponent, VRage.Render12", throwOnError: false)
+				?? AccessTools.TypeByName("Keen.VRage.Render12.SceneSystem.Components.FloraSectorEntityComponent")) is { } floraSector)
 		{
 			Guard("flora gpu proxy", () =>
 			{
@@ -110,6 +112,20 @@ internal static class KeenGuards
 				harmony.Patch(AccessTools.Method(floraSector, "UpdateProxiesOnGpu"), prefix: new HarmonyMethod(typeof(KeenGuards), nameof(FloraProxyUpdatePrefix)));
 			});
 			Guard("flora instance buffers", () => harmony.Patch(AccessTools.Method(floraSector, "PrepareInstanceBuffers"), finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(FloraInstanceBuffersFinalizer))));
+			Guard("flora camera nan", () =>
+			{
+				var octreeType = AccessTools.Inner(floraSector, "InstanceSparseOctree")
+					?? throw new TypeLoadException(floraSector.FullName + "+InstanceSparseOctree");
+				harmony.Patch(RequireMethod(octreeType, "UpdateCamera", new[] { typeof(RelativeTransform) }),
+					prefix: new HarmonyMethod(typeof(KeenGuards), nameof(FloraOctreeUpdateCameraPrefix)));
+				harmony.Patch(RequireMethod(octreeType, "UpdateVisibility", new[] { typeof(Vector3) }),
+					prefix: new HarmonyMethod(typeof(KeenGuards), nameof(FloraOctreeUpdateVisibilityPrefix)));
+				harmony.Patch(RequireMethod(octreeType, "ComputeLevelCellCoords", new[] { typeof(Vector3), typeof(int) }),
+					prefix: new HarmonyMethod(typeof(KeenGuards), nameof(FloraComputeLevelCellCoordsPrefix)));
+				var camFinalizer = new HarmonyMethod(typeof(KeenGuards), nameof(FloraCameraUpdateFinalizer));
+				harmony.Patch(RequireMethod(floraSector, "UpdateCameraPosition"), finalizer: camFinalizer);
+				harmony.Patch(RequireMethod(floraSector, "UpdateVisibility"), finalizer: camFinalizer);
+			});
 		}
 		Guard("camera sync", () => harmony.Patch(AccessTools.Method(AccessTools.TypeByName("Keen.Game2.Client.GameSystems.CameraSystems.CameraSystemComponent"), "TrySyncCameraData"),
 			finalizer: new HarmonyMethod(typeof(KeenGuards), nameof(CameraSyncFinalizer))));
@@ -711,6 +727,43 @@ internal static class KeenGuards
 	{
 		if (__exception is not NullReferenceException) return __exception;
 		GameLog.Instance.WarnOnce("flora-instance-buffers", "keen guards: a flora batch's instance list was gone while building its GPU buffer; retried next frame");
+		return null;
+	}
+
+	// On the render thread, FloraSectorEntityComponent.UpdateCameraPosition / UpdateVisibility compute a planet-relative camera
+	// transform and pass it to InstanceSparseOctree.UpdateCamera / UpdateVisibility -> ComputeLevelCellCoords -> Vector3I.Sign,
+	// which throws ArithmeticException when the render camera or planet root transform contains NaN during load or transition
+	// (report fc3caae5). Skip non-finite camera updates so octree state stays intact, and sanitize ComputeLevelCellCoords if
+	// BuildOctree constructs an octree before a finite camera position exists.
+	private static bool FloraOctreeUpdateCameraPrefix(RelativeTransform cameraTransform)
+	{
+		if (cameraTransform.IsValid()) return true;
+		GameLog.Instance.WarnOnce("flora-octree-camera-nan",
+			"keen guards: skipped FloraSectorEntityComponent.InstanceSparseOctree.UpdateCamera with a non-finite camera transform");
+		return false;
+	}
+
+	private static bool FloraOctreeUpdateVisibilityPrefix(Vector3 cameraRelativePosition)
+	{
+		if (cameraRelativePosition.IsValid()) return true;
+		GameLog.Instance.WarnOnce("flora-octree-visibility-nan",
+			"keen guards: skipped FloraSectorEntityComponent.InstanceSparseOctree.UpdateVisibility with a non-finite camera position");
+		return false;
+	}
+
+	private static void FloraComputeLevelCellCoordsPrefix(ref Vector3 position)
+	{
+		if (position.IsValid()) return;
+		position = Vector3.Zero;
+		GameLog.Instance.WarnOnce("flora-octree-cell-nan",
+			"keen guards: sanitized non-finite flora octree cell position to zero");
+	}
+
+	private static Exception? FloraCameraUpdateFinalizer(Exception? __exception)
+	{
+		if (__exception is not (NullReferenceException or ArithmeticException)) return __exception;
+		GameLog.Instance.WarnOnce("flora-camera-root-gone",
+			$"keen guards: skipped a flora camera/visibility update while its render root or camera transform was invalid ({__exception.GetType().Name})");
 		return null;
 	}
 
