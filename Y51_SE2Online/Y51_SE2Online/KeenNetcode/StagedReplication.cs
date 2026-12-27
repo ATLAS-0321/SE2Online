@@ -33,13 +33,17 @@ internal static class StagedReplication
 
 	// The client adds whatever batch it queued when the batch was built, ignoring the signal's list. An entity the server
 	// destroyed while it was staged stays in that queued set, and adding it to the scene allocates a Havok body on its
-	// freed grid shape (native access violation in CalcAabb).
+	// freed grid shape (native access violation in CalcAabb). Offline worlds run InProcess.ClientSceneContext too (report b2849807).
 	private static bool ClientCompletePrefix(Keen.VRage.Multiplayer.Replications.InProcess.ClientSceneContext __instance)
 	{
-		if (!MpPlugin.Online) return true;
-		if (!__instance._pendingStagedEntityBatches.TryPeek(out var batch)) return false;
+		if (__instance?._pendingStagedEntityBatches == null || !__instance._pendingStagedEntityBatches.TryPeek(out var batch)) return false;
 		int removed = batch.RemoveWhere(e => EngineCodec.IsDead(e) || !e.Data.Has<Keen.VRage.DCS.CoreData.StagingTag>());
 		if (removed > 0) GameLog.Instance.WarnOnce("staged-client-dead", $"replication: {removed} staged entities were removed before their batch completed; left out");
+		if (batch.Count == 0)
+		{
+			__instance._pendingStagedEntityBatches.Dequeue();
+			return false;
+		}
 		return true;
 	}
 
