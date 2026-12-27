@@ -26,9 +26,22 @@ internal static class SaveGuard
 
 	public static void Install(Harmony harmony)
 	{
-		harmony.Patch(AccessTools.Method(typeof(EntityContainerSerializer<WorldSessionSaveGameMetaData>), "ThrowInvalidEntities")
-			?? throw new MissingMethodException("EntityContainerSerializer.ThrowInvalidEntities"),
-			prefix: new HarmonyMethod(typeof(SaveGuard), nameof(Prefix)));
+		var prefix = new HarmonyMethod(typeof(SaveGuard), nameof(Prefix));
+		// Value-type generic instantiations do not share method bodies in .NET: patch blueprint and offloaded area/encounter
+		// container serializers alongside world saves so capturing a blueprint or offloaded sector on a live multiplayer grid
+		// does not crash on a stale/unsaved entity reference (reports 7be782a3, 6538ad21).
+		foreach (var serializerType in new[]
+		{
+			typeof(EntityContainerSerializer<WorldSessionSaveGameMetaData>),
+			typeof(EntityContainerSerializer<Keen.Game2.Client.GameSystems.Blueprints.BlueprintMetadata>),
+			typeof(EntityContainerSerializer<Keen.Game2.Simulation.GameSystems.ManagedAreas.ManagedWorldAreaMetadata>),
+			typeof(EntityContainerSerializer<Keen.Game2.Simulation.GameSystems.Encounters.EncounterMetadata>)
+		})
+		{
+			harmony.Patch(AccessTools.Method(serializerType, "ThrowInvalidEntities")
+				?? throw new MissingMethodException(serializerType.FullName, "ThrowInvalidEntities"),
+				prefix: prefix);
+		}
 	}
 
 	private static bool Prefix(IEnumerable<Entity> invalidEntities)
@@ -46,6 +59,7 @@ internal static class SaveGuard
 
 	private static string Describe(Entity e)
 	{
+		if (e == null) return "<null>";
 		string text = e.DEntity + " [" + string.Join(",", e.Components.IsDefaultOrEmpty ? Enumerable.Empty<string>() : e.Components.Select(c => c.GetType().Name)) + "]";
 		if (EngineCodec.IsDead(e)) return text + " removed from the world";
 		try
