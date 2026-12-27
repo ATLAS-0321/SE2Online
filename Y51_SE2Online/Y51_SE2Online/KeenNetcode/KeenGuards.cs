@@ -278,6 +278,9 @@ internal static class KeenGuards
 			harmony.Patch(RequireMethod(sceneCbType, "Replay", new[] { typeof(Keen.VRage.DCS.Scenes.Scene) }),
 				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SceneCommandBufferReplayPrefix)));
 		});
+		Guard("wind turbine indicator missing dynamic data", () => harmony.Patch(
+			RequireMethod(typeof(Keen.Game2.Client.WorldObjects.CubeBlocks.Production.WindTurbineIndicatorComponent), "UpdateState", Type.EmptyTypes),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(WindTurbineIndicatorUpdateStatePrefix))));
 		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
@@ -1691,5 +1694,26 @@ internal static class KeenGuards
 		if (dropped > 0)
 			GameLog.Instance.WarnOnce("scene-cb-dead-entity",
 				$"keen guards: skipped {dropped} deferred scene command(s) for entities destroyed before replay");
+	}
+
+	// WindTurbineIndicatorComponent.UpdateState() checks TryGetReadPtr<WindTurbinePlacementData>() and then unconditionally
+	// calls Data.Get<WindTurbineDynamicData>(), which throws "Data not found" on a client when placement data arrives or
+	// PostInit/OnWorkingChanged/OnFunctionalChanged runs before WindTurbineDynamicData is replicated (report 20338df1).
+	private static bool WindTurbineIndicatorUpdateStatePrefix(
+		Keen.Game2.Client.WorldObjects.CubeBlocks.Production.WindTurbineIndicatorComponent __instance)
+	{
+		if (__instance?.Entity?.Data.Scene is not { } scene
+			|| !scene.IsEntityAlive(__instance.Entity.DEntity)
+			|| __instance._block == null)
+			return false;
+		var data = __instance.Data;
+		if (!data.Has<Keen.Game2.Simulation.WorldObjects.CubeBlocks.Production.WindTurbineComponent.WindTurbinePlacementData>()
+			|| data.Has<Keen.Game2.Simulation.WorldObjects.CubeBlocks.Production.WindTurbineComponent.WindTurbineDynamicData>())
+			return true;
+		Keen.Game2.Simulation.WorldObjects.CubeBlocks.Production.WindTurbineComponent.WindTurbineDynamicData defaultDynamic = default;
+		__instance.UpdateState(in defaultDynamic, default);
+		GameLog.Instance.WarnOnce("wind-turbine-indicator-missing-dynamic",
+			"keen guards: WindTurbineIndicatorComponent.UpdateState ran before WindTurbineDynamicData arrived; defaulted indicator state until replicated");
+		return false;
 	}
 }
