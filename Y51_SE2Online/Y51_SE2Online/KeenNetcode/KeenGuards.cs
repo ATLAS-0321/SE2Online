@@ -278,6 +278,10 @@ internal static class KeenGuards
 			harmony.Patch(RequireMethod(sceneCbType, "Replay", new[] { typeof(Keen.VRage.DCS.Scenes.Scene) }),
 				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SceneCommandBufferReplayPrefix)));
 		});
+		Guard("armor subcollider stale block", () => harmony.Patch(
+			RequireMethod(typeof(Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss.GridPhysicsComponent),
+				nameof(Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss.GridPhysicsComponent.TryGetArmorBlockFromSubCollider)),
+			prefix: new HarmonyMethod(typeof(KeenGuards), nameof(TryGetArmorBlockPrefix))));
 		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
@@ -1691,5 +1695,73 @@ internal static class KeenGuards
 		if (dropped > 0)
 			GameLog.Instance.WarnOnce("scene-cb-dead-entity",
 				$"keen guards: skipped {dropped} deferred scene command(s) for entities destroyed before replay");
+	}
+
+	// GridPhysicsComponent.TryGetArmorBlockFromSubCollider -> GetBlockForColliderIndex iterates SectorColliders' Set<DEntity>
+	// and calls Entity.FromDataEntity((Scene, current)).Get<CubeBlockComponent>() without checking IsEntityAlive (report e85dae9d).
+	// When an armor block was destroyed before the sector remesh committed, skip the stale DEntity so remaining live blocks in
+	// the same merged armor subcollider still resolve normally.
+	private static bool TryGetArmorBlockPrefix(
+		Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss.GridPhysicsComponent __instance,
+		Keen.VRage.Physics.Colliders.SubColliderKey subColliderKey,
+		Vector3D worldPosition,
+		ref Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent __result)
+	{
+		__result = null;
+		if (__instance?.Entity?.Data.Scene is not { } scene
+			|| !scene.IsEntityAlive(__instance.Entity.DEntity)
+			|| !__instance.Data.Has<WorldTransform>())
+			return false;
+		if (!__instance.TryGetArmorColliderIndexAndArmorData(subColliderKey, out var armorData, out var key))
+			return false;
+
+		WorldTransform worldTransform = __instance.Data.GetWorldTransform();
+		Vector3 localPos = Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridCoords.WorldToLocal(worldPosition, worldTransform);
+		Vector3I gridCell = Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridCoords.LocalToGrid(localPos);
+		Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent closest = null;
+		float bestDistSq = float.MaxValue;
+		int skippedDead = 0;
+		SetEnumerator<DEntity> enumerator;
+		try
+		{
+			enumerator = armorData.SectorColliders.GetBlocksForColliderIndex((ushort)key).GetEnumerator();
+		}
+		catch (Exception ex) when (ex is System.Collections.Generic.KeyNotFoundException or IndexOutOfRangeException or ArgumentOutOfRangeException)
+		{
+			GameLog.Instance.WarnOnce("armor-subcollider-stale-key",
+				"keen guards: skipped an armor subcollider lookup whose collider index was already remeshed");
+			return false;
+		}
+		while (enumerator.MoveNext())
+		{
+			DEntity current = enumerator.Current;
+			if (current.IsEmpty
+				|| !scene.IsEntityAlive(current)
+				|| Keen.VRage.DCS.Components.Entity.TryGetFromDataEntity(new DEntityContext(scene, current)) is not { } blockEntity
+				|| blockEntity.TryGet<Keen.Game2.Simulation.WorldObjects.CubeBlocks.CubeBlockComponent>() is not { } cubeBlock)
+			{
+				skippedDead++;
+				continue;
+			}
+			if (cubeBlock.AABB.ContainsMaxInclusive(gridCell) != ContainmentType.Disjoint)
+			{
+				if (skippedDead > 0)
+					GameLog.Instance.WarnOnce("armor-subcollider-dead-block",
+						"keen guards: skipped a destroyed block entry still listed in a grid armor subcollider");
+				__result = cubeBlock;
+				return false;
+			}
+			float distSq = Vector3.DistanceSquared(localPos, Keen.Game2.Simulation.WorldObjects.CubeGrids.CubeGridCoords.GridToLocal(cubeBlock.AABB).Center);
+			if (distSq < bestDistSq || closest == null)
+			{
+				closest = cubeBlock;
+				bestDistSq = distSq;
+			}
+		}
+		if (skippedDead > 0)
+			GameLog.Instance.WarnOnce("armor-subcollider-dead-block",
+				"keen guards: skipped a destroyed block entry still listed in a grid armor subcollider");
+		__result = closest;
+		return false;
 	}
 }
