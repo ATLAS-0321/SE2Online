@@ -278,6 +278,28 @@ internal static class KeenGuards
 			harmony.Patch(RequireMethod(sceneCbType, "Replay", new[] { typeof(Keen.VRage.DCS.Scenes.Scene) }),
 				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(SceneCommandBufferReplayPrefix)));
 		});
+		Guard("preview host missing client prefab", () =>
+		{
+			harmony.Patch(RequireMethod(typeof(Keen.VRage.Multiplayer.Replications.InProcess.ReplicationStrategy),
+				nameof(Keen.VRage.Multiplayer.Replications.InProcess.ReplicationStrategy.GetClientPrefab),
+				new[] { typeof(Keen.VRage.DCS.Definitions.EntityCompositeDefinition) }),
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(GetClientPrefabPrefix)));
+			var previewHostType = typeof(Keen.Game2.Client.GameSystems.Render.PreviewHostComponent);
+			var allPreviewMethods = System.Linq.Enumerable.ToArray(
+				System.Linq.Enumerable.SelectMany(
+					System.Linq.Enumerable.Concat(new[] { previewHostType }, previewHostType.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic)),
+					AccessTools.GetDeclaredMethods));
+			var allocatePreview = System.Linq.Enumerable.Single(
+				allPreviewMethods,
+				m => m.Name.Contains("<CollectBlockRenderState>g__AllocatePreview|", StringComparison.Ordinal));
+			var collectSubparts = System.Linq.Enumerable.Single(
+				allPreviewMethods,
+				m => m.Name.Contains("<CollectBlockRenderState>g__CollectSubparts|", StringComparison.Ordinal));
+			harmony.Patch(allocatePreview,
+				transpiler: new HarmonyMethod(typeof(KeenGuards), nameof(PreviewAllocateClientPrefabTranspiler)));
+			harmony.Patch(collectSubparts,
+				prefix: new HarmonyMethod(typeof(KeenGuards), nameof(PreviewCollectSubpartsPrefix)));
+		});
 		ClientLifecycleGuards.Install(harmony, Guard);
 		GameLog.Instance.Info($"keen guards: {installed} of {total} installed");
 	}
@@ -1692,4 +1714,81 @@ internal static class KeenGuards
 			GameLog.Instance.WarnOnce("scene-cb-dead-entity",
 				$"keen guards: skipped {dropped} deferred scene command(s) for entities destroyed before replay");
 	}
+
+	// PreviewHostComponent.CollectBlockRenderState -> AllocatePreview calls _replication.GetClientPrefab(block.Definition).Get().
+	// When a blueprint/projection block composite is already a client composite or a standalone/mod composite without a
+	// server-to-client PrefabBindingDefinition, ReplicationStrategy.GetClientPrefab returns null and .Get() crashes with
+	// NullReferenceException (report a8b53cde). Resolve client composites via _clientToServerParings, fall back to
+	// DefaultPrefabsPostProcessor, and skip subpart collection cleanly if a composite has no registered prefab at all.
+	private static bool GetClientPrefabPrefix(
+		Keen.VRage.Multiplayer.Replications.InProcess.ReplicationStrategy __instance,
+		Keen.VRage.DCS.Definitions.EntityCompositeDefinition serverComposite,
+		ref Keen.VRage.Core.Game.Definitions.PrefabDefinition __result)
+	{
+		if (__instance != null && serverComposite != null)
+		{
+			if (__instance._serverToClientParings != null
+				&& __instance._serverToClientParings.TryGetValue(serverComposite, out var direct)
+				&& direct != null)
+			{
+				__result = direct;
+				return false;
+			}
+			if (__instance._clientToServerParings != null
+				&& __instance._clientToServerParings.TryGetValue(serverComposite, out var mappedServer)
+				&& __instance._serverToClientParings != null
+				&& __instance._serverToClientParings.TryGetValue(mappedServer, out var fromClient)
+				&& fromClient != null)
+			{
+				__result = fromClient;
+				return false;
+			}
+			if (Keen.VRage.Library.Utils.Singleton<Keen.VRage.Library.Definitions.DefinitionManager>.Instance is { } defMgr
+				&& defMgr.TryGetPostProcessor<Keen.VRage.Core.Game.Definitions.DefaultPrefabsPostProcessor>(out var postProc)
+				&& postProc?.DefaultPrefabs != null
+				&& postProc.DefaultPrefabs.TryGetValue(serverComposite, out var defaultPrefab)
+				&& defaultPrefab != null)
+			{
+				GameLog.Instance.WarnOnce("preview-client-prefab-fallback",
+					$"keen guards: composite '{serverComposite}' had no server-to-client prefab pairing; fell back to its default prefab");
+				__result = defaultPrefab;
+				return false;
+			}
+		}
+		GameLog.Instance.WarnOnce("preview-client-prefab-missing",
+			$"keen guards: composite '{serverComposite}' had neither a client prefab pairing nor a default prefab");
+		__result = null;
+		return false;
+	}
+
+	private static Keen.VRage.DCS.ObjectBuilders.EntityObjectBuilder GetPreviewPrefabOrNull(
+		Keen.VRage.Core.Game.Definitions.PrefabDefinition prefab)
+		=> prefab?.Get();
+
+	private static System.Collections.Generic.IEnumerable<CodeInstruction> PreviewAllocateClientPrefabTranspiler(
+		System.Collections.Generic.IEnumerable<CodeInstruction> instructions)
+	{
+		var list = new System.Collections.Generic.List<CodeInstruction>(instructions);
+		var helper = RequireMethod(typeof(KeenGuards), nameof(GetPreviewPrefabOrNull),
+			new[] { typeof(Keen.VRage.Core.Game.Definitions.PrefabDefinition) });
+		int replaced = 0;
+		for (int i = 1; i < list.Count; i++)
+		{
+			if (list[i - 1].operand is MethodInfo { Name: "GetClientPrefab" }
+				&& list[i].operand is MethodInfo { Name: "Get" } getMethod
+				&& getMethod.DeclaringType == typeof(Keen.VRage.Core.Game.Definitions.PrefabDefinition))
+			{
+				list[i] = new CodeInstruction(System.Reflection.Emit.OpCodes.Call, helper)
+					.WithLabels(list[i].labels)
+					.WithBlocks(list[i].blocks);
+				replaced++;
+			}
+		}
+		if (replaced == 0)
+			throw new InvalidOperationException("GetClientPrefab().Get() sequence not found in PreviewHostComponent.AllocatePreview");
+		return list;
+	}
+
+	private static bool PreviewCollectSubpartsPrefix(Keen.VRage.DCS.ObjectBuilders.EntityObjectBuilder parentProjection)
+		=> parentProjection != null;
 }
