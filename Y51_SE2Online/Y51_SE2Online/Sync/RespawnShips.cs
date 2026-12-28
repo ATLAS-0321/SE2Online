@@ -102,9 +102,19 @@ public static class RespawnShips
 
     public static List<RespawnBlueprint> DefaultBlueprints() => new()
     {
-        new() { Name = "Banana Boat", Path = "SE1 Banana Boat", Offer = new() { "space", "moon" }, Detail = "Ion ship with a survival kit, reactor, refinery, assembler, O2/H2 generator and gravity generator" },
-        new() { Name = "Atmospheric Lander", Path = "SE1 Atmospheric Lander", Offer = new() { "atmosphere" }, Detail = "Atmospheric lander with a survival kit, reactor, refinery, assembler, O2/H2 generator, ore detector and landing gear" },
+        new() { Name = "Banana Boat", Path = "SE1 Banana Boat", Offer = new() { "space", "moon" }, Detail = "Hydrogen ship with a survival kit, battery, solar panels, refinery, assembler, O2/H2 generator and gravity generator" },
+        new() { Name = "Atmospheric Lander", Path = "SE1 Atmospheric Lander", Offer = new() { "atmosphere" }, Detail = "Battery powered atmospheric lander, so land soon: survival kit, solar panels, refinery, assembler, O2/H2 generator, ore detector and landing gear" },
     };
+
+    // Saved server settings keep the card text of the reactor ships that were in these folders before 0.18.28.
+    private static readonly string[] OldDetails =
+    {
+        "Ion ship with a survival kit, reactor, refinery, assembler, O2/H2 generator and gravity generator",
+        "Atmospheric lander with a survival kit, reactor, refinery, assembler, O2/H2 generator, ore detector and landing gear",
+    };
+
+    private static string Detail(RespawnBlueprint b) => string.IsNullOrWhiteSpace(b.Detail) ? "Respawn ship with a medbay"
+        : OldDetails.Contains(b.Detail.Trim()) && DefaultBlueprints().Find(d => d.Path == b.Path) is { } now ? now.Detail : b.Detail.Trim();
 
     public static bool TryPlace(string? word, out SpawnPlace place) => Enum.TryParse(word, true, out place) && Enum.IsDefined(place) && !int.TryParse(word, out _);
 
@@ -127,7 +137,7 @@ public static class RespawnShips
         if (places.Length == 0) return null;
         string folder = b.Path.TrimEnd('/', '\\');
         string preview = System.IO.Path.GetFileName(folder);
-        return new RespawnShip(Guid.Empty, "bp:" + b.Name.Trim(), b.Name.Trim(), string.IsNullOrWhiteSpace(b.Detail) ? "Respawn ship with a medbay" : b.Detail.Trim(),
+        return new RespawnShip(Guid.Empty, "bp:" + b.Name.Trim(), b.Name.Trim(), Detail(b),
             Space: places.Contains(SpawnPlace.Space), Ion: false, Blueprint: b.Path, Preview: SafePreview(preview), Places: places);
     }
 
